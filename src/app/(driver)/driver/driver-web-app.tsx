@@ -1,0 +1,2136 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  BellRing,
+  Bike,
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  Headphones,
+  Lock,
+  LogOut,
+  MapPin,
+  Navigation,
+  Phone,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import {
+  LiveCameraCapture,
+  type CapturedPhotoPayload,
+} from "@/components/LiveCameraCapture";
+import { getCurrentPositionWithFallback } from "@/lib/browser-geo";
+import { haversineDistanceMeters } from "@/lib/geo";
+import { formatINR } from "@/lib/money";
+import { sanitizeTelHref } from "@/lib/orders/privacy";
+import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  ESCALATION_DESK_PHONE,
+  ESCALATION_DESK_TEL,
+} from "@/lib/support-constants";
+import {
+  playChimeBeep,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from "@/lib/web-alert";
+
+interface MeState {
+  user: { id: string; phone: string; full_name: string | null; role: string };
+}
+
+interface DriverOrder {
+  id: string;
+  order_code: string;
+  status: string;
+  delivery_address: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  distance_meters: number;
+  delivery_base_paise?: number;
+  delivery_fee_paise: number;
+  food_base_paise?: number;
+  food_subtotal_paise: number;
+  item_count: number;
+  payout_transfer_ref?: string | null;
+  payout_status?: string | null;
+  merchant_ready_at?: string | null;
+  driver_arrived_at?: string | null;
+  pickup_bill_photo_url?: string | null;
+  handover_photo_url?: string | null;
+  handover_photo_meta?: { lat?: number; lng?: number; captured_at?: string } | null;
+  dispute_open_bag_photo_url?: string | null;
+  all_items_confirmed?: boolean;
+  handover_mode?: string | null;
+  otp_unlocked_at?: string | null;
+  doorstep_dispute_json?: {
+    action: "PARTIAL_REFUND" | "FULL_REJECT";
+    affected_items: Array<{ item_name: string; qty: number }>;
+  } | null;
+  deadlock_escalated_at?: string | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  items?: Array<{
+    id: string;
+    item_name_snapshot: string;
+    qty: number;
+    unit_price_paise: number;
+  }>;
+  restaurant: {
+    id: string;
+    name: string;
+    area: string;
+    address: string;
+    lat: number;
+    lng: number;
+  } | null;
+}
+
+interface WalletPayload {
+  cached_balance_paise: number;
+  ledger: Array<{
+    id: string;
+    entry_type: string;
+    amount_paise: number;
+    note: string | null;
+    created_at: string;
+  }>;
+}
+
+function getTodayIstDateString(): string {
+  return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function getIstDateString(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  return new Date(ts + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function ledgerStatusBadge(entryType: string): {
+  label: string;
+  className: string;
+} {
+  if (entryType === "DRIVER_EARNING") {
+    return {
+      label: "Settled",
+      className: "bg-[#1BA672]/10 text-[#1BA672]",
+    };
+  }
+  if (entryType === "TRAVEL_COMP") {
+    return {
+      label: "Cancelled w/ Travel Comp",
+      className: "bg-[#FF2E7E]/10 text-[#FF2E7E]",
+    };
+  }
+  return {
+    label: "Pending",
+    className: "bg-[#F4F5F7] text-[#686B78]",
+  };
+}
+
+function getActiveStageIndex(status: string): number {
+  if (status === "DRIVER_ASSIGNED") return 0;
+  if (status === "DRIVER_AT_RESTAURANT" || status === "QR_SCANNED_PAID") return 1;
+  if (status === "OUT_FOR_DELIVERY") return 2;
+  return 0;
+}
+
+export function DriverWebApp({
+  devBypassEnabled = false,
+  initialUser,
+}: {
+  devBypassEnabled?: boolean;
+  initialUser?: MeState["user"] | null;
+}) {
+  const [me, setMe] = useState<MeState | null>(
+    initialUser ? { user: initialUser } : null
+  );
+  const [authLoaded, setAuthLoaded] = useState(initialUser !== undefined);
+
+  const [isOnline, setIsOnline] = useState(false);
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [goOfflineAfterDelivery, setGoOfflineAfterDelivery] = useState(false);
+  const [activeOrder, setActiveOrder] = useState<DriverOrder | null>(null);
+  const [availableJobs, setAvailableJobs] = useState<DriverOrder[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const alertsEnabledRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const seenJobIdsRef = useRef<Set<string>>(new Set());
+  const jobsInFlightRef = useRef(false);
+  const completingOrderIdRef = useRef<string | null>(null);
+  const prevActiveOrderRef = useRef<DriverOrder | null>(null);
+  const qrTimeoutRefIdRef = useRef<string | null>(null);
+
+  const [qrInput, setQrInput] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const qrScannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
+  const qrSubmittingRef = useRef(false);
+  const [qrReceipt, setQrReceipt] = useState<{
+    amount_paise: number;
+    restaurant_name: string;
+    order_code: string;
+    pg_transfer_ref: string | null;
+  } | null>(null);
+  const [qrTimeoutRefId, setQrTimeoutRefId] = useState<string | null>(null);
+
+  useEffect(() => {
+    alertsEnabledRef.current = alertsEnabled;
+  }, [alertsEnabled]);
+
+  useEffect(() => {
+    qrTimeoutRefIdRef.current = qrTimeoutRefId;
+  }, [qrTimeoutRefId]);
+
+  const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", ""]);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const otpValue = otpDigits.join("");
+
+  const [cameraMode, setCameraMode] = useState<
+    null | "pickup" | "handover" | "dispute"
+  >(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [dropDistanceMeters, setDropDistanceMeters] = useState<number | null>(
+    null
+  );
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(
+    null
+  );
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const [wallet, setWallet] = useState<WalletPayload | null>(null);
+
+  const [gpsShareStatus, setGpsShareStatus] = useState<
+    "idle" | "sharing" | "denied" | "error"
+  >("idle");
+  const [gpsRetryTick, setGpsRetryTick] = useState(0);
+  const lastGpsSentAtRef = useRef<number>(0);
+  const lastGpsSentCoordsRef = useRef<[number, number] | null>(null);
+
+  const loadMe = useCallback(async () => {
+    try {
+      const res = await fetch("/api/me", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (res.ok) setMe((await res.json()) as MeState);
+      else if (res.status === 401 || res.status === 403) setMe(null);
+    } catch {
+      // Preserve current session state on transient network errors
+    } finally {
+      setAuthLoaded(true);
+    }
+  }, []);
+
+  const loadEarnings = useCallback(async () => {
+    try {
+      const res = await fetch("/api/wallet", { cache: "no-store" });
+      if (res.ok) {
+        setWallet((await res.json()) as WalletPayload);
+      }
+    } catch {
+      // Quiet retry
+    }
+  }, []);
+
+  const loadJobs = useCallback(async () => {
+    if (jobsInFlightRef.current) return;
+    jobsInFlightRef.current = true;
+    try {
+      const res = await fetch("/api/driver/jobs", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = await res.json();
+      setIsOnline(Boolean(json.profile?.is_online));
+      const nextActive = (json.active_order ?? null) as DriverOrder | null;
+      const prevActive = prevActiveOrderRef.current;
+
+      // Clear stale "Arrived at restaurant..." banner once order advances to OUT_FOR_DELIVERY
+      if (
+        prevActive &&
+        nextActive &&
+        prevActive.id === nextActive.id &&
+        prevActive.status === "DRIVER_AT_RESTAURANT" &&
+        nextActive.status === "OUT_FOR_DELIVERY"
+      ) {
+        setActionMsg("Counter QR verified. Head to the customer's drop location.");
+      }
+
+      // Auto-recover timeout UI once backend/admin settles QR payout -> OUT_FOR_DELIVERY
+      if (
+        qrTimeoutRefIdRef.current &&
+        prevActive &&
+        nextActive &&
+        prevActive.id === nextActive.id &&
+        (prevActive.status === "DRIVER_AT_RESTAURANT" ||
+          prevActive.status === "QR_SCANNED_PAID") &&
+        nextActive.status === "OUT_FOR_DELIVERY"
+      ) {
+        setQrTimeoutRefId(null);
+        setError(null);
+        setQrReceipt({
+          amount_paise:
+            nextActive.food_base_paise ?? nextActive.food_subtotal_paise,
+          restaurant_name: nextActive.restaurant?.name ?? "Restaurant",
+          order_code: nextActive.order_code,
+          pg_transfer_ref: nextActive.payout_transfer_ref ?? "SETTLED",
+        });
+      }
+
+      // Detect Stage 2 customer cancel when active pre-pickup order disappears unexpectedly
+      if (
+        prevActive &&
+        !nextActive &&
+        (prevActive.status === "DRIVER_ASSIGNED" ||
+          prevActive.status === "DRIVER_AT_RESTAURANT") &&
+        completingOrderIdRef.current !== prevActive.id
+      ) {
+        setQrTimeoutRefId(null);
+        setScannerOpen(false);
+        setActionMsg(
+          `Order ${prevActive.order_code} was cancelled by the customer — travel compensation credited.`
+        );
+        void loadEarnings();
+      }
+      if (!nextActive) {
+        completingOrderIdRef.current = null;
+      }
+
+      prevActiveOrderRef.current = nextActive;
+      setActiveOrder(nextActive);
+      const nextJobs = (json.available_jobs ?? []) as DriverOrder[];
+      setAvailableJobs(nextJobs);
+
+      for (const job of nextJobs) {
+        if (!seenJobIdsRef.current.has(job.id)) {
+          seenJobIdsRef.current.add(job.id);
+          if (alertsEnabledRef.current) {
+            sendBrowserNotification(
+              `New Pickup: ${job.restaurant?.name ?? "Order"}`,
+              `Earn ${formatINR(job.delivery_base_paise ?? job.delivery_fee_paise)} • ${(job.distance_meters / 1000).toFixed(1)} km`
+            );
+            playChimeBeep(audioCtxRef.current);
+          }
+        }
+      }
+    } catch {
+      // Quiet retry on next poll
+    } finally {
+      jobsInFlightRef.current = false;
+    }
+  }, [loadEarnings]);
+
+  useEffect(() => {
+    void loadMe();
+  }, [loadMe]);
+
+  useEffect(() => {
+    if (!me || me.user.role !== "driver") return;
+    void loadJobs();
+    void loadEarnings();
+
+    const pollId = setInterval(() => {
+      void loadJobs();
+    }, 5_000);
+
+    let cleanupRealtime: (() => void) | undefined;
+    if (
+      process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    ) {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const channel = supabase
+          .channel("driver-web-orders")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "orders" },
+            () => {
+              void loadJobs();
+            }
+          )
+          .subscribe();
+        cleanupRealtime = () => {
+          void supabase.removeChannel(channel);
+        };
+      } catch {
+        // Polling fallback
+      }
+    }
+
+    return () => {
+      clearInterval(pollId);
+      if (cleanupRealtime) cleanupRealtime();
+    };
+  }, [me, loadJobs, loadEarnings]);
+
+  useEffect(() => {
+    if (!activeOrder) {
+      setGoOfflineAfterDelivery(false);
+    }
+  }, [activeOrder]);
+
+  // Broadcast live driver GPS while an active delivery is assigned
+  const activeOrderId = activeOrder?.id ?? null;
+  const activeOrderStatus = activeOrder?.status ?? null;
+  useEffect(() => {
+    const LIVE_STATUSES = new Set([
+      "DRIVER_ASSIGNED",
+      "DRIVER_AT_RESTAURANT",
+      "QR_SCANNED_PAID",
+      "OUT_FOR_DELIVERY",
+    ]);
+
+    if (
+      me?.user.role !== "driver" ||
+      !activeOrderId ||
+      !activeOrderStatus ||
+      !LIVE_STATUSES.has(activeOrderStatus)
+    ) {
+      setGpsShareStatus("idle");
+      lastGpsSentAtRef.current = 0;
+      lastGpsSentCoordsRef.current = null;
+      return;
+    }
+
+    if (
+      typeof window === "undefined" ||
+      !window.isSecureContext ||
+      !("geolocation" in navigator)
+    ) {
+      setGpsShareStatus("error");
+      return;
+    }
+
+    let cancelled = false;
+    let watchId: number | null = null;
+    let usedFallbackWatch = false;
+
+    const pushLocation = (pos: GeolocationPosition) => {
+      if (cancelled) return;
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const rawHeading = pos.coords.heading;
+      const heading =
+        typeof rawHeading === "number" &&
+        Number.isFinite(rawHeading) &&
+        rawHeading >= 0 &&
+        rawHeading <= 360
+          ? rawHeading
+          : null;
+
+      const now = Date.now();
+      const elapsed = now - lastGpsSentAtRef.current;
+      const prev = lastGpsSentCoordsRef.current;
+      const movedMeters = prev
+        ? haversineDistanceMeters(prev[0], prev[1], lat, lng)
+        : Infinity;
+
+      // Throttle to every 5s or >15m displacement (first fix sends immediately)
+      if (prev && elapsed < 5_000 && movedMeters <= 15) {
+        return;
+      }
+
+      lastGpsSentAtRef.current = now;
+      lastGpsSentCoordsRef.current = [lat, lng];
+      setGpsShareStatus("sharing");
+
+      const accuracyMeters =
+        typeof pos.coords.accuracy === "number" &&
+        Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : null;
+      if (accuracyMeters !== null) {
+        setGpsAccuracyMeters(accuracyMeters);
+      }
+
+      if (
+        activeOrder &&
+        typeof activeOrder.delivery_lat === "number" &&
+        typeof activeOrder.delivery_lng === "number"
+      ) {
+        setDropDistanceMeters(
+          Math.round(
+            haversineDistanceMeters(
+              lat,
+              lng,
+              activeOrder.delivery_lat,
+              activeOrder.delivery_lng
+            )
+          )
+        );
+      }
+
+      void fetch("/api/driver/location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lat,
+          lng,
+          heading,
+          ...(accuracyMeters !== null ? { accuracy_meters: accuracyMeters } : {}),
+        }),
+      }).catch(() => undefined);
+    };
+
+    const startWatch = (highAccuracy: boolean) => {
+      if (cancelled) return;
+      watchId = navigator.geolocation.watchPosition(
+        pushLocation,
+        (err) => {
+          if (cancelled) return;
+          if (err.code === 1) {
+            setGpsShareStatus("denied");
+            return;
+          }
+          if (highAccuracy && !usedFallbackWatch && (err.code === 2 || err.code === 3)) {
+            usedFallbackWatch = true;
+            if (watchId !== null) {
+              navigator.geolocation.clearWatch(watchId);
+              watchId = null;
+            }
+            startWatch(false);
+            return;
+          }
+          setGpsShareStatus("error");
+        },
+        highAccuracy
+          ? { enableHighAccuracy: true, timeout: 10_000, maximumAge: 5_000 }
+          : { enableHighAccuracy: false, timeout: 15_000, maximumAge: 30_000 }
+      );
+    };
+
+    startWatch(true);
+
+    return () => {
+      cancelled = true;
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+    };
+  }, [me?.user.role, activeOrderId, activeOrderStatus, gpsRetryTick, activeOrder]);
+
+  // 1-second timer tick for the 3-minute doorstep OTP deadlock countdown
+  useEffect(() => {
+    if (
+      !activeOrder ||
+      activeOrder.status !== "OUT_FOR_DELIVERY" ||
+      (!activeOrder.driver_arrived_at && !activeOrder.handover_photo_url)
+    ) {
+      return;
+    }
+    const id = setInterval(() => setNowTick(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, [activeOrder]);
+
+  async function handlePhotoUpload(payload: CapturedPhotoPayload) {
+    if (!activeOrder || !cameraMode) return;
+    setPhotoUploading(true);
+    setError(null);
+    try {
+      const endpoint =
+        cameraMode === "pickup"
+          ? `/api/driver/orders/${activeOrder.id}/pickup-photo`
+          : cameraMode === "handover"
+            ? `/api/driver/orders/${activeOrder.id}/handover-photo`
+            : `/api/driver/orders/${activeOrder.id}/dispute-photo`;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          photo_data_url: payload.photo_data_url,
+          lat: payload.lat,
+          lng: payload.lng,
+          ...(typeof payload.accuracy_meters === "number"
+            ? { accuracy_meters: payload.accuracy_meters }
+            : {}),
+          capture_source: "LIVE_CAMERA",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Photo upload failed.");
+
+      if (cameraMode === "pickup") {
+        setActionMsg(
+          json.advanced_to_out_for_delivery
+            ? "Pickup + Bill photo saved! Order is now OUT_FOR_DELIVERY."
+            : "Pickup + Bill photo saved. Now scan the Counter QR to pay restaurant."
+        );
+      } else if (cameraMode === "handover") {
+        setActionMsg(
+          "Doorstep handover photo uploaded! 3-minute OTP timer started."
+        );
+      } else {
+        setActionMsg(
+          "Open-bag dispute photo uploaded! Customer Issue/Return OTP unlocked."
+        );
+      }
+      setCameraMode(null);
+      await loadJobs();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Photo upload failed.";
+      setError(msg);
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      setPhotoUploading(false);
+    }
+  }
+
+  async function handleEscalateDeadlock(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/driver/orders/${orderId}/escalate-deadlock`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Escalation failed.");
+      setActionMsg(
+        `Priority 1 deadlock alert raised! Call ${ESCALATION_DESK_PHONE} if needed.`
+      );
+      await loadJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Escalation failed.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleCompleteGateDrop(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/verify-otp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gate_drop_complete: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Gate drop completion failed.");
+      completingOrderIdRef.current = orderId;
+      setActionMsg("Gate drop completed! Earnings credited.");
+      await Promise.all([loadJobs(), loadEarnings()]);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Gate drop completion failed."
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleEnableAlerts() {
+    await requestBrowserNotificationPermission();
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx && !audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      playChimeBeep(audioCtxRef.current);
+    } catch {
+      // Ignore
+    }
+    setAlertsEnabled(true);
+    setActionMsg("Dispatch chime and alerts enabled.");
+  }
+
+  const stopQrScanner = useCallback(async () => {
+    const instance = qrScannerRef.current;
+    qrScannerRef.current = null;
+    if (instance) {
+      try {
+        await instance.stop();
+      } catch {
+        // Already stopped
+      }
+      try {
+        instance.clear();
+      } catch {
+        // Ignore DOM clear error
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      void stopQrScanner();
+    };
+  }, [stopQrScanner]);
+
+  useEffect(() => {
+    if (
+      activeOrderStatus !== "DRIVER_AT_RESTAURANT" &&
+      activeOrderStatus !== "QR_SCANNED_PAID"
+    ) {
+      setScannerOpen(false);
+      void stopQrScanner();
+    }
+  }, [activeOrderStatus, stopQrScanner]);
+
+  async function handleToggleOnline() {
+    if (isOnline && activeOrder) {
+      setError("Complete your active delivery before going offline.");
+      return;
+    }
+    setTogglingOnline(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      const nextOnline = !isOnline;
+      const bodyPayload: {
+        is_online: boolean;
+        current_lat?: number;
+        current_lng?: number;
+      } = { is_online: nextOnline };
+
+      const posResult = await getCurrentPositionWithFallback();
+      if (posResult.ok) {
+        bodyPayload.current_lat = posResult.lat;
+        bodyPayload.current_lng = posResult.lng;
+      } else if (nextOnline) {
+        setActionMsg(
+          "You are Online without a GPS fix. Enable location services so customers can track your arrival."
+        );
+      }
+
+      const res = await fetch("/api/driver/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Status update failed.");
+      setIsOnline(nextOnline);
+      await loadJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update status.");
+    } finally {
+      setTogglingOnline(false);
+    }
+  }
+
+  async function handleAcceptJob(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    setActionMsg(null);
+    try {
+      const res = await fetch(`/api/driver/jobs/${orderId}/accept`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to claim job.");
+      setActionMsg("Delivery accepted. Head to the restaurant counter.");
+      await loadJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept job.");
+      await loadJobs();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleArrive(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/driver/jobs/${orderId}/arrive`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to mark arrival.");
+      setActionMsg("Arrived at restaurant. Scan Counter QR to release instant payout.");
+      await loadJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to mark arrival.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleMarkArrivedAtCustomer(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    try {
+      const pos = await getCurrentPositionWithFallback({ freshOnly: true }).catch(
+        () => null
+      );
+      const res = await fetch(`/api/driver/orders/${orderId}/arrived`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          pos && pos.ok
+            ? {
+                driver_lat: pos.lat,
+                driver_lng: pos.lng,
+                ...(typeof pos.accuracy === "number"
+                  ? { accuracy_meters: pos.accuracy }
+                  : {}),
+              }
+            : {}
+        ),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to notify customer.");
+      setActiveOrder((prev) =>
+        prev && prev.id === orderId
+          ? {
+              ...prev,
+              driver_arrived_at:
+                (json.driver_arrived_at as string | null) ??
+                new Date().toISOString(),
+            }
+          : prev
+      );
+      setActionMsg(
+        json.already_arrived
+          ? "Customer was already notified of your arrival."
+          : "Customer notified! Ask for their 4-digit Delivery OTP."
+      );
+      await loadJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to notify customer.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const handleVerifyQrPayout = useCallback(
+    async (overrideQr?: string) => {
+      const qrToSubmit = (overrideQr ?? qrInput).trim();
+      if (!activeOrder || !qrToSubmit || qrSubmittingRef.current) return;
+      qrSubmittingRef.current = true;
+      setBusyId(activeOrder.id);
+      setError(null);
+      setQrTimeoutRefId(null);
+      try {
+        const posResult = await getCurrentPositionWithFallback({
+          freshOnly: true,
+        });
+        if (!posResult.ok) {
+          setError(posResult.message);
+          return;
+        }
+        const res = await fetch("/api/orders/verify-qr-payout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_id: activeOrder.id,
+            qr_string: qrToSubmit,
+            driver_lat: posResult.lat,
+            driver_lng: posResult.lng,
+            ...(posResult.accuracy !== undefined
+              ? { driver_accuracy_m: posResult.accuracy }
+              : {}),
+          }),
+        });
+        const json = await res.json();
+        if (res.status === 502 && json.code === "PAYOUT_TEMPORARY_ERROR") {
+          setQrTimeoutRefId((json.transfer_id as string) ?? "PENDING");
+          await loadJobs();
+          return;
+        }
+        if (!res.ok) throw new Error(json.error ?? "QR verification failed.");
+        setQrReceipt({
+          amount_paise: json.amount_paise,
+          restaurant_name: json.restaurant_name,
+          order_code: json.order_code,
+          pg_transfer_ref: json.pg_transfer_ref ?? null,
+        });
+        setQrInput("");
+        await loadJobs();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "QR payout failed.");
+      } finally {
+        setBusyId(null);
+        qrSubmittingRef.current = false;
+      }
+    },
+    [activeOrder, qrInput, loadJobs]
+  );
+
+  useEffect(() => {
+    if (!scannerOpen) {
+      void stopQrScanner();
+      return;
+    }
+
+    let cancelled = false;
+    setScannerError(null);
+
+    void (async () => {
+      try {
+        const { Html5Qrcode } = await import("html5-qrcode");
+        if (cancelled) return;
+        const containerEl = document.getElementById("fd-driver-qr-reader");
+        if (!containerEl) return;
+        const scanner = new Html5Qrcode("fd-driver-qr-reader");
+        qrScannerRef.current = scanner;
+        await scanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          (decodedText) => {
+            if (cancelled || qrSubmittingRef.current) return;
+            setScannerOpen(false);
+            void stopQrScanner().then(() => {
+              void handleVerifyQrPayout(decodedText);
+            });
+          },
+          () => {
+            // Ignore per-frame decode misses
+          }
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setScannerError(
+            err instanceof Error
+              ? err.message
+              : "Camera permission denied or unavailable. Enable camera access and try again."
+          );
+          setScannerOpen(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      void stopQrScanner();
+    };
+  }, [scannerOpen, stopQrScanner, handleVerifyQrPayout]);
+
+  function handleOtpChange(index: number, rawVal: string) {
+    const cleaned = rawVal.replace(/\D/g, "");
+    if (!cleaned) {
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index] = "";
+        return next;
+      });
+      return;
+    }
+
+    if (cleaned.length > 1) {
+      const sliced = cleaned.slice(0, 4).split("");
+      const next = ["", "", "", ""];
+      for (let i = 0; i < sliced.length; i += 1) next[i] = sliced[i];
+      setOtpDigits(next);
+      const focusIdx = Math.min(3, sliced.length - 1);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    setOtpDigits((prev) => {
+      const next = [...prev];
+      next[index] = cleaned;
+      return next;
+    });
+    if (index < 3) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  }
+
+  function handleOtpKeyDown(
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) {
+    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  }
+
+  async function handleCompleteDelivery() {
+    if (!activeOrder || !/^\d{4}$/.test(otpValue)) {
+      setError("Enter the customer's exact 4-digit Delivery OTP.");
+      return;
+    }
+    setBusyId(activeOrder.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/orders/${activeOrder.id}/verify-otp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_otp: otpValue }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "OTP verification failed.");
+      completingOrderIdRef.current = activeOrder.id;
+      setOtpDigits(["", "", "", ""]);
+      setQrReceipt(null);
+      let completedMsg = `Delivered. Earned ${formatINR(
+        activeOrder.delivery_base_paise ?? activeOrder.delivery_fee_paise
+      )} instantly.`;
+      if (goOfflineAfterDelivery) {
+        const offlineRes = await fetch("/api/driver/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_online: false }),
+        });
+        if (offlineRes.ok) {
+          setIsOnline(false);
+          setGoOfflineAfterDelivery(false);
+          completedMsg += " You are now Offline.";
+        }
+      }
+      setActionMsg(completedMsg);
+      await Promise.all([loadJobs(), loadEarnings()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to complete order.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleSignOut() {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+    }).catch(() => undefined);
+    try {
+      await createSupabaseBrowserClient().auth.signOut();
+    } catch {
+      // Ignore
+    }
+    setMe(null);
+    window.location.assign("/login?next=/driver");
+  }
+
+  const stats = useMemo(() => {
+    const todayIst = getTodayIstDateString();
+    let todayEarningsPaise = 0;
+    let completedTrips = 0;
+    let travelCompPaise = 0;
+
+    for (const row of wallet?.ledger ?? []) {
+      const rowDay = getIstDateString(row.created_at);
+      if (row.entry_type === "DRIVER_EARNING") {
+        completedTrips += 1;
+        if (rowDay === todayIst) todayEarningsPaise += row.amount_paise;
+      } else if (row.entry_type === "TRAVEL_COMP") {
+        travelCompPaise += row.amount_paise;
+        if (rowDay === todayIst) todayEarningsPaise += row.amount_paise;
+      }
+    }
+
+    return {
+      todayEarningsPaise,
+      completedTrips,
+      travelCompPaise,
+      walletBalancePaise: wallet?.cached_balance_paise ?? 0,
+    };
+  }, [wallet]);
+
+  if (!authLoaded) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-white text-sm font-medium text-[#686B78]">
+        Loading Food Direct Partner...
+      </div>
+    );
+  }
+
+  if (!me || me.user.role !== "driver") {
+    const portalPath = me
+      ? getPortalPathForRole(me.user.role)
+      : "/login?next=/driver";
+    const portalLabel = me
+      ? getPortalLabelForRole(me.user.role)
+      : "Sign In as Driver";
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-white px-4 text-[#111827]">
+        <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827]">
+            {me ? (
+              <ShieldAlert className="size-6" />
+            ) : (
+              <Bike className="size-6 text-[#00A859]" />
+            )}
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-[#111827]">
+            Food Direct Partner — Delivery
+          </h1>
+          <p className="text-[13px] leading-relaxed text-[#686B78]">
+            {me ? (
+              <>
+                You are signed in as{" "}
+                <strong className="uppercase text-[#111827]">
+                  {me.user.role}
+                </strong>{" "}
+                ({me.user.phone}). This portal is restricted to Food Direct
+                delivery partners.
+              </>
+            ) : devBypassEnabled ? (
+              "Sign in with your registered rider mobile number (+919000000003) to accept pickups and settle Counter QR payouts."
+            ) : (
+              "Sign in with your registered delivery partner mobile number to accept pickups and settle Counter QR payouts."
+            )}
+          </p>
+          <Link
+            href={portalPath}
+            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-sm font-bold text-white transition-colors hover:bg-[#008F4C]"
+          >
+            <span>{me ? `Open ${portalLabel}` : "Sign In as Driver"}</span>
+            <ArrowRight className="size-4" />
+          </Link>
+          {me && (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-sm font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+            >
+              <LogOut className="size-4" />
+              <span>Sign Out / Switch Account</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const stageIndex = activeOrder ? getActiveStageIndex(activeOrder.status) : -1;
+
+  return (
+    <div className="min-h-dvh bg-white text-[#111827]">
+      {/* Compact Sticky Top Bar */}
+      <header className="sticky top-0 z-20 border-b border-[#EAECEF] bg-white">
+        <div className="mx-auto flex h-14 w-full max-w-md items-center justify-between gap-2 px-4 lg:max-w-5xl">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#00A859] text-white">
+              <Bike className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[14px] font-extrabold tracking-tight text-[#111827]">
+                Food Direct Partner
+              </p>
+              <p className="truncate text-[11px] font-medium text-[#686B78] tabular-nums">
+                {me.user.full_name ?? "Delivery Partner"} • {me.user.phone}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Online / Offline Toggle Pill */}
+            <button
+              type="button"
+              disabled={togglingOnline || (isOnline && Boolean(activeOrder))}
+              title={
+                isOnline && activeOrder
+                  ? "Complete your active delivery before going offline"
+                  : undefined
+              }
+              onClick={() => void handleToggleOnline()}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors ${
+                isOnline && activeOrder
+                  ? "cursor-not-allowed bg-[#00A859] text-white opacity-90"
+                  : isOnline
+                    ? "bg-[#00A859] text-white hover:bg-[#008F4C]"
+                    : "border border-[#EAECEF] bg-[#F4F5F7] text-[#686B78] hover:text-[#111827]"
+              }`}
+            >
+              {isOnline && activeOrder ? (
+                <Lock className="size-3.5" />
+              ) : (
+                <span
+                  className={`size-2 rounded-full ${
+                    isOnline ? "bg-white" : "bg-[#686B78]"
+                  }`}
+                />
+              )}
+              <span>
+                {togglingOnline
+                  ? "Updating"
+                  : isOnline
+                    ? "Online"
+                    : "Offline"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleEnableAlerts()}
+              aria-label="Enable dispatch alerts"
+              className={`flex size-8 items-center justify-center rounded-full border transition-colors ${
+                alertsEnabled
+                  ? "border-[#00A859]/30 bg-[#00A859]/10 text-[#00A859]"
+                  : "border-[#EAECEF] bg-[#F4F5F7] text-[#111827] hover:bg-[#EAECEF]"
+              }`}
+            >
+              {alertsEnabled ? (
+                <BellRing className="size-4" />
+              ) : (
+                <Bell className="size-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              aria-label="Sign out"
+              className="inline-flex h-8 items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 text-[12px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+            >
+              <LogOut className="size-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-md space-y-5 px-4 py-5 lg:max-w-5xl">
+        {/* Top Summary Strip */}
+        <section className="grid grid-cols-3 gap-2.5 sm:gap-3">
+          <div className="rounded-2xl border border-[#EAECEF] bg-white p-3.5">
+            <p className="text-[11px] font-semibold text-[#686B78]">
+              Today&apos;s Earnings
+            </p>
+            <p className="mt-1 text-lg font-extrabold tracking-tight text-[#111827] tabular-nums sm:text-xl">
+              {formatINR(stats.todayEarningsPaise)}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#EAECEF] bg-white p-3.5">
+            <p className="text-[11px] font-semibold text-[#686B78]">
+              Completed Trips
+            </p>
+            <p className="mt-1 text-lg font-extrabold tracking-tight text-[#111827] tabular-nums sm:text-xl">
+              {stats.completedTrips}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#EAECEF] bg-white p-3.5">
+            <p className="text-[11px] font-semibold text-[#686B78]">
+              Settled Wallet
+            </p>
+            <p className="mt-1 text-lg font-extrabold tracking-tight text-[#1BA672] tabular-nums sm:text-xl">
+              {formatINR(stats.walletBalancePaise)}
+            </p>
+          </div>
+        </section>
+
+        {/* Active Delivery Lock Notice */}
+        {activeOrder && isOnline && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 py-2.5 text-[12px]">
+            <div className="flex items-center gap-2 font-semibold text-[#111827]">
+              <Lock className="size-3.5 shrink-0 text-[#FF2E7E]" />
+              <span>Complete your active delivery before going offline</span>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 font-semibold text-[#686B78]">
+              <input
+                type="checkbox"
+                checked={goOfflineAfterDelivery}
+                onChange={(e) => setGoOfflineAfterDelivery(e.target.checked)}
+                className="size-3.5 accent-[#00A859]"
+              />
+              <span>Go offline after delivery</span>
+            </label>
+          </div>
+        )}
+
+        {actionMsg && (
+          <div className="flex items-center gap-2 rounded-xl border border-[#1BA672]/25 bg-[#1BA672]/10 px-4 py-3 text-[13px] font-semibold text-[#111827]">
+            <CheckCircle2 className="size-4 shrink-0 text-[#1BA672]" />
+            <span>{actionMsg}</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex items-center gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-semibold text-[#D32F2F]">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Instant Settlement Receipt Banner */}
+        {qrReceipt && (
+          <div className="rounded-2xl border border-[#1BA672]/30 bg-[#1BA672]/10 p-5 text-center">
+            <CheckCircle2 className="mx-auto size-8 text-[#1BA672]" />
+            <p className="mt-2 text-lg font-extrabold tracking-tight text-[#111827] tabular-nums">
+              {formatINR(qrReceipt.amount_paise)} Paid Instantly
+            </p>
+            <p className="mt-0.5 text-[13px] font-semibold text-[#111827]">
+              {qrReceipt.restaurant_name} •{" "}
+              <span className="font-mono tabular-nums">
+                {qrReceipt.order_code}
+              </span>
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-[#686B78] tabular-nums">
+              Ref: {qrReceipt.pg_transfer_ref ?? "SETTLED"}
+            </p>
+            <button
+              type="button"
+              onClick={() => setQrReceipt(null)}
+              className="mt-4 h-11 w-full rounded-xl bg-[#00A859] text-sm font-bold text-white hover:bg-[#008F4C]"
+            >
+              Continue to Customer Drop
+            </button>
+          </div>
+        )}
+
+        {/* Responsive 2-column desktop layout / single-column mobile */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left Column: Active Delivery Flow + Available Pickups */}
+          <div className="space-y-5 lg:col-span-7">
+            {activeOrder && (
+              <section className="rounded-2xl border border-[#EAECEF] bg-white p-4 sm:p-5">
+                {/* Order Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] pb-3.5">
+                  <div>
+                    <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                      Active Delivery
+                    </p>
+                    <p className="font-mono text-[16px] font-extrabold text-[#111827] tabular-nums">
+                      {activeOrder.order_code}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeOrder.merchant_ready_at &&
+                      activeOrder.status !== "OUT_FOR_DELIVERY" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#1BA672]/15 px-2.5 py-1 text-[11px] font-bold text-[#1BA672]">
+                          <CheckCircle2 className="size-3" />
+                          Food Ready
+                        </span>
+                      )}
+                    {gpsShareStatus === "sharing" && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1BA672]/10 px-2.5 py-1 text-[11px] font-bold text-[#1BA672]">
+                        <span className="size-1.5 animate-pulse rounded-full bg-[#1BA672]" />
+                        Sharing live GPS with customer
+                      </span>
+                    )}
+                    <span className="rounded-full bg-[#00A859]/10 px-2.5 py-1 text-[11px] font-bold text-[#00A859]">
+                      {activeOrder.status.replaceAll("_", " ")}
+                    </span>
+                  </div>
+                </div>
+
+                {(gpsShareStatus === "denied" || gpsShareStatus === "error") && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-medium text-[#D32F2F]">
+                    <span>
+                      {gpsShareStatus === "denied"
+                        ? "GPS permission denied — enable location in browser settings to share live arrival with the customer."
+                        : "GPS signal unavailable — check device location services and retry."}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        lastGpsSentAtRef.current = 0;
+                        lastGpsSentCoordsRef.current = null;
+                        setGpsShareStatus("idle");
+                        setGpsRetryTick((n) => n + 1);
+                      }}
+                      className="shrink-0 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 py-1 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5"
+                    >
+                      Retry GPS
+                    </button>
+                  </div>
+                )}
+
+                {/* 3-Stage Stepper Timeline */}
+                <div className="mt-4 grid grid-cols-3 gap-2">
+                  {[
+                    { label: "1. Pickup", idx: 0 },
+                    { label: "2. Counter QR", idx: 1 },
+                    { label: "3. Deliver OTP", idx: 2 },
+                  ].map((step) => {
+                    const done = stageIndex > step.idx;
+                    const current = stageIndex === step.idx;
+                    return (
+                      <div key={step.label} className="space-y-1.5">
+                        <div
+                          className={`h-1.5 w-full rounded-full ${
+                            done || current ? "bg-[#00A859]" : "bg-[#EAECEF]"
+                          }`}
+                        />
+                        <p
+                          className={`text-[11px] font-bold ${
+                            current
+                              ? "text-[#00A859]"
+                              : done
+                                ? "text-[#1BA672]"
+                                : "text-[#686B78]"
+                          }`}
+                        >
+                          {step.label}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Stage 1: Assigned — Pickup */}
+                {activeOrder.status === "DRIVER_ASSIGNED" && (
+                  <div className="mt-4 space-y-4">
+                    <div className="rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+                      <p className="text-[11px] font-bold text-[#686B78] uppercase">
+                        Pickup Restaurant
+                      </p>
+                      <p className="mt-1 text-[16px] font-extrabold text-[#111827]">
+                        {activeOrder.restaurant?.name ?? "Restaurant"}
+                      </p>
+                      <p className="mt-0.5 text-[13px] text-[#686B78]">
+                        {activeOrder.restaurant?.address}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EAECEF] pt-3 text-[12px]">
+                        <span className="font-bold text-[#111827] tabular-nums">
+                          Counter Bill:{" "}
+                          {formatINR(
+                            activeOrder.food_base_paise ??
+                              activeOrder.food_subtotal_paise
+                          )}
+                        </span>
+                        <span className="font-bold text-[#00A859] tabular-nums">
+                          Your Fee:{" "}
+                          {formatINR(
+                            activeOrder.delivery_base_paise ??
+                              activeOrder.delivery_fee_paise
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    {activeOrder.restaurant && (
+                      <a
+                        href={`https://www.google.com/maps/dir/?api=1&destination=${activeOrder.restaurant.lat},${activeOrder.restaurant.lng}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                      >
+                        <Navigation className="size-4 text-[#00A859]" />
+                        <span>Navigate to Restaurant</span>
+                        <ExternalLink className="size-3.5 text-[#686B78]" />
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={busyId === activeOrder.id}
+                      onClick={() => void handleArrive(activeOrder.id)}
+                      className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                    >
+                      {busyId === activeOrder.id
+                        ? "Updating..."
+                        : "I Have Arrived at Restaurant"}
+                    </button>
+                  </div>
+                )}
+
+                {/* Stage 2: At Restaurant (or QR payout retry lock / awaiting pickup photo) — Pickup Checklist + Photo 1 + Counter QR */}
+                {(activeOrder.status === "DRIVER_AT_RESTAURANT" ||
+                  activeOrder.status === "QR_SCANNED_PAID") && (
+                  <div className="mt-4 space-y-4">
+                    {/* Photo 1: Mandatory Live-Camera Restaurant Pickup + Bill Photo */}
+                    <div className="space-y-2.5 rounded-xl border border-[#00A859]/30 bg-[#00A859]/5 p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[12px] font-extrabold text-[#111827]">
+                            Photo 1: Pickup + Printed Bill (Required)
+                          </p>
+                          <p className="text-[11px] text-[#686B78]">
+                            Verify {activeOrder.item_count} items + bill before
+                            sealing
+                          </p>
+                        </div>
+                        {activeOrder.pickup_bill_photo_url && (
+                          <span className="rounded-full bg-[#1BA672]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#1BA672]">
+                            Saved
+                          </span>
+                        )}
+                      </div>
+
+                      {activeOrder.pickup_bill_photo_url && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={activeOrder.pickup_bill_photo_url}
+                          alt="Pickup bill verification"
+                          className="h-32 w-full rounded-xl border border-[#EAECEF] object-cover"
+                        />
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setCameraMode("pickup")}
+                        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] text-[13px] font-bold text-white hover:bg-[#111827]/90"
+                      >
+                        <Camera className="size-4" />
+                        <span>
+                          {activeOrder.pickup_bill_photo_url
+                            ? "Retake Pickup + Bill Photo"
+                            : "Take Live Photo: Closed Bag + Bill"}
+                        </span>
+                      </button>
+
+                      {activeOrder.status === "QR_SCANNED_PAID" &&
+                        !activeOrder.pickup_bill_photo_url && (
+                          <p className="text-[11px] font-bold text-[#D32F2F]">
+                            Counter payment settled! Capture the Pickup + Bill
+                            photo above to unlock OUT_FOR_DELIVERY.
+                          </p>
+                        )}
+                    </div>
+
+                    <div className="rounded-xl border border-[#EAECEF] bg-white p-3.5">
+                      <p className="text-[11px] font-bold text-[#686B78] uppercase">
+                        Pickup Checklist ({activeOrder.item_count} items)
+                      </p>
+                      {(activeOrder.items ?? []).length === 0 ? (
+                        <p className="mt-1 text-[13px] text-[#686B78]">
+                          Confirm sealed parcel with{" "}
+                          {activeOrder.restaurant?.name ?? "restaurant staff"}.
+                        </p>
+                      ) : (
+                        <ul className="mt-2 divide-y divide-[#EAECEF]">
+                          {(activeOrder.items ?? []).map((item) => (
+                            <li
+                              key={item.id}
+                              className="flex items-center justify-between py-2 text-[13px]"
+                            >
+                              <span className="font-semibold text-[#111827]">
+                                {item.item_name_snapshot}
+                              </span>
+                              <span className="rounded-md bg-[#F4F5F7] px-2 py-0.5 font-bold text-[#111827] tabular-nums">
+                                × {item.qty}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+                      <div className="flex items-center gap-2">
+                        <span className="flex size-8 items-center justify-center rounded-lg bg-[#00A859]/10 text-[#00A859]">
+                          <QrCode className="size-4" />
+                        </span>
+                        <div>
+                          <p className="text-[13px] font-extrabold text-[#111827]">
+                            Scan Restaurant Counter QR
+                          </p>
+                          <p className="text-[11px] text-[#686B78] tabular-nums">
+                            Instant payout of{" "}
+                            {formatINR(
+                              activeOrder.food_base_paise ??
+                                activeOrder.food_subtotal_paise
+                            )}{" "}
+                            directly to restaurant
+                          </p>
+                        </div>
+                      </div>
+
+                      {!scannerOpen ? (
+                        <button
+                          type="button"
+                          disabled={busyId === activeOrder.id}
+                          onClick={() => {
+                            setScannerError(null);
+                            setScannerOpen(true);
+                          }}
+                          className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                        >
+                          <Camera className="size-4" />
+                          <span>
+                            {busyId === activeOrder.id
+                              ? "Verifying QR & GPS..."
+                              : `Scan Counter QR & Pay ${formatINR(
+                                  activeOrder.food_base_paise ??
+                                    activeOrder.food_subtotal_paise
+                                )}`}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="space-y-2">
+                          <div
+                            id="fd-driver-qr-reader"
+                            className="overflow-hidden rounded-xl border border-[#EAECEF] bg-black"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScannerOpen(false);
+                              void stopQrScanner();
+                            }}
+                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                          >
+                            <X className="size-4" />
+                            <span>Close Camera</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {scannerError && (
+                        <p className="rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-medium text-[#D32F2F]">
+                          {scannerError}
+                        </p>
+                      )}
+
+                      {devBypassEnabled && (
+                        <div className="space-y-2 border-t border-[#EAECEF] pt-3">
+                          <p className="text-[11px] font-bold text-[#686B78]">
+                            Dev Mode: Manual QR Paste
+                          </p>
+                          <input
+                            value={qrInput}
+                            onChange={(e) => setQrInput(e.target.value)}
+                            placeholder="fd://pay?mid=...&v=1&sig=..."
+                            className="h-11 w-full rounded-xl border border-[#EAECEF] bg-white px-3 font-mono text-[12px] text-[#111827] placeholder:text-[#686B78] focus:border-[#00A859] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              busyId === activeOrder.id || !qrInput.trim()
+                            }
+                            onClick={() => void handleVerifyQrPayout()}
+                            className="h-10 w-full rounded-xl bg-[#111827] text-[13px] font-bold text-white tabular-nums transition-colors hover:bg-[#111827]/90 disabled:opacity-50"
+                          >
+                            Verify Pasted QR &amp; Pay{" "}
+                            {formatINR(
+                              activeOrder.food_base_paise ??
+                                activeOrder.food_subtotal_paise
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                      {qrTimeoutRefId && (
+                        <div className="rounded-xl border border-[#FF2E7E]/30 bg-white p-3 text-[12px] font-medium text-[#111827]">
+                          <AlertTriangle className="mr-1.5 inline size-4 text-[#FF2E7E]" />
+                          Bank server slow — support alerted (Ref:{" "}
+                          <span className="font-mono font-bold tabular-nums">
+                            {qrTimeoutRefId}
+                          </span>
+                          ). We&apos;ll automatically update as soon as payout
+                          settles.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Stage 3: En Route to Customer — 50m Geofence + Handover Photo 2 + Dispute Photo 3 + 3-Min Deadlock Timer */}
+                {activeOrder.status === "OUT_FOR_DELIVERY" &&
+                  (() => {
+                    const customerTelHref = sanitizeTelHref(
+                      activeOrder.customer_phone
+                    );
+                    const hasHandoverPhoto = Boolean(
+                      activeOrder.handover_photo_url
+                    );
+                    const arrivedIso =
+                      activeOrder.driver_arrived_at ??
+                      activeOrder.handover_photo_meta?.captured_at ??
+                      null;
+                    const arrivedMs = arrivedIso
+                      ? Date.parse(arrivedIso)
+                      : Number.NaN;
+                    const elapsedMs = Number.isFinite(arrivedMs)
+                      ? Math.max(0, nowTick - arrivedMs)
+                      : 0;
+                    const remainingSecs = Math.max(
+                      0,
+                      Math.ceil((180_000 - elapsedMs) / 1000)
+                    );
+                    const timerExpired =
+                      hasHandoverPhoto &&
+                      Number.isFinite(arrivedMs) &&
+                      remainingSecs === 0;
+                    const timerText = `${String(
+                      Math.floor(remainingSecs / 60)
+                    ).padStart(2, "0")}:${String(remainingSecs % 60).padStart(
+                      2,
+                      "0"
+                    )}`;
+                    const bypassClientGps = devBypassEnabled;
+                    const effectiveLimitMeters =
+                      50 +
+                      Math.min(
+                        Math.max(0, Math.round(gpsAccuracyMeters ?? 0)),
+                        35
+                      );
+                    const within50m =
+                      bypassClientGps ||
+                      (dropDistanceMeters !== null &&
+                        dropDistanceMeters <= effectiveLimitMeters);
+
+                    const needsDisputePhoto =
+                      activeOrder.handover_mode === "DOORSTEP_ISSUE_OTP" &&
+                      !activeOrder.dispute_open_bag_photo_url;
+                    const isGateDropWaived =
+                      activeOrder.handover_mode === "GATE_DROP_WAIVED";
+
+                    return (
+                      <div className="mt-4 space-y-4">
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-bold text-[#686B78] uppercase">
+                              Customer Drop Address
+                            </p>
+                            {activeOrder.customer_name && (
+                              <span className="truncate text-[12px] font-bold text-[#111827]">
+                                {activeOrder.customer_name}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 flex items-start gap-1.5 text-[14px] font-bold text-[#111827]">
+                            <MapPin className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
+                            <span>{activeOrder.delivery_address}</span>
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 font-bold tabular-nums ${
+                                within50m
+                                  ? "bg-[#1BA672]/15 text-[#0F8A65]"
+                                  : "bg-[#FF2E7E]/10 text-[#FF2E7E]"
+                              }`}
+                            >
+                              {dropDistanceMeters !== null
+                                ? `${dropDistanceMeters}m from drop pin`
+                                : "Acquiring GPS..."}
+                              {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
+                                ? ` (±${gpsAccuracyMeters}m)`
+                                : ""}
+                              {!within50m
+                                ? ` (move within ${effectiveLimitMeters}m)`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <a
+                              href={`https://www.google.com/maps/dir/?api=1&destination=${activeOrder.delivery_lat},${activeOrder.delivery_lng}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                            >
+                              <Navigation className="size-3.5 text-[#00A859]" />
+                              <span>Open Maps</span>
+                            </a>
+                            {customerTelHref ? (
+                              <a
+                                href={customerTelHref}
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#111827] px-3 text-[12px] font-bold text-white hover:bg-[#111827]/90"
+                              >
+                                <Phone className="size-3.5" />
+                                <span>Call Customer</span>
+                              </a>
+                            ) : (
+                              <a
+                                href={ESCALATION_DESK_TEL}
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827]"
+                              >
+                                <Headphones className="size-3.5 text-[#686B78]" />
+                                <span>Desk: {ESCALATION_DESK_PHONE}</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Photo 2: Mandatory Doorstep Handover Photo (50m geofenced) */}
+                        <div className="space-y-2.5 rounded-xl border border-[#00A859]/30 bg-[#00A859]/5 p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[12px] font-extrabold text-[#111827]">
+                                Photo 2: Doorstep Handover (50m Geofence)
+                              </p>
+                              <p className="text-[11px] text-[#686B78]">
+                                Unopened bag only — do not open food lids
+                              </p>
+                            </div>
+                            {hasHandoverPhoto && (
+                              <span className="rounded-full bg-[#1BA672]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#1BA672]">
+                                Verified
+                              </span>
+                            )}
+                          </div>
+
+                          {activeOrder.handover_photo_url && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={activeOrder.handover_photo_url}
+                              alt="Doorstep handover"
+                              className="h-32 w-full rounded-xl border border-[#EAECEF] object-cover"
+                            />
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={!within50m}
+                            onClick={() => setCameraMode("handover")}
+                            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[13px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                          >
+                            <Camera className="size-4" />
+                            <span>
+                              {hasHandoverPhoto
+                                ? "Retake Handover Photo"
+                                : within50m
+                                  ? "Arrived — Take Handover Photo"
+                                  : "Move within 50m to Enable Arrived"}
+                            </span>
+                          </button>
+
+                          {!hasHandoverPhoto && (
+                            <button
+                              type="button"
+                              disabled={!within50m || busyId === activeOrder.id}
+                              onClick={() =>
+                                void handleMarkArrivedAtCustomer(activeOrder.id)
+                              }
+                              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00A859]/30 bg-white text-[12px] font-bold text-[#008F4C] disabled:opacity-50"
+                            >
+                              <BellRing className="size-3.5" />
+                              <span>Notify Customer I&apos;m Here</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Path 2 Real-Time 1-Tap Dispute Prompt */}
+                        {needsDisputePhoto && (
+                          <div className="space-y-2.5 rounded-xl border-2 border-[#D32F2F] bg-[#D32F2F]/5 p-4">
+                            <p className="text-[13px] font-extrabold text-[#D32F2F]">
+                              Customer reported an issue — take 1 photo of the
+                              opened bag and restaurant bill
+                            </p>
+                            <p className="text-[11px] text-[#686B78]">
+                              Uploading this photo unlocks the Issue/Return OTP
+                              immediately. Your delivery payout is NOT blocked
+                              or deducted at the doorstep.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setCameraMode("dispute")}
+                              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#D32F2F] text-[13px] font-extrabold text-white hover:bg-[#B91C1C]"
+                            >
+                              <Camera className="size-4" />
+                              <span>Take Open-Bag + Bill Photo</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Path 3: Gate Drop Waived */}
+                        {isGateDropWaived && (
+                          <div className="space-y-2.5 rounded-xl border border-[#00A859]/35 bg-[#00A859]/10 p-4 text-center">
+                            <p className="text-[13px] font-extrabold text-[#0F8A65]">
+                              Customer selected Gate Drop (OTP Waived)
+                            </p>
+                            <p className="text-[11px] text-[#111827]">
+                              Leave the sealed bag at the gate/door using your
+                              GPS-locked handover photo.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={busyId === activeOrder.id}
+                              onClick={() =>
+                                void handleCompleteGateDrop(activeOrder.id)
+                              }
+                              className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                            >
+                              Complete Gate Drop &amp; Credit{" "}
+                              {formatINR(
+                                activeOrder.delivery_base_paise ??
+                                  activeOrder.delivery_fee_paise
+                              )}
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Path 1 & 2: 4-Digit OTP Entry */}
+                        {hasHandoverPhoto && !isGateDropWaived && (
+                          <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-white p-4 text-center">
+                            <p className="text-[13px] font-extrabold text-[#111827]">
+                              {activeOrder.handover_mode === "DOORSTEP_ISSUE_OTP"
+                                ? "Enter Customer's Issue / Return OTP"
+                                : "Enter 4-Digit Customer Delivery OTP"}
+                            </p>
+                            <p className="text-[11px] text-[#686B78]">
+                              {activeOrder.otp_unlocked_at
+                                ? "Customer OTP is unlocked — enter it below to complete delivery."
+                                : "Waiting for customer to check items & unlock OTP on their app."}
+                            </p>
+
+                            <div className="flex items-center justify-center gap-3 py-1">
+                              {[0, 1, 2, 3].map((idx) => (
+                                <input
+                                  key={idx}
+                                  ref={(el) => {
+                                    otpRefs.current[idx] = el;
+                                  }}
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={4}
+                                  value={otpDigits[idx]}
+                                  onChange={(e) =>
+                                    handleOtpChange(idx, e.target.value)
+                                  }
+                                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                                  aria-label={`OTP digit ${idx + 1}`}
+                                  className="size-12 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] text-center font-mono text-xl font-extrabold text-[#111827] tabular-nums focus:border-[#00A859] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00A859]/25"
+                                />
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={
+                                busyId === activeOrder.id ||
+                                otpValue.length !== 4 ||
+                                !activeOrder.otp_unlocked_at
+                              }
+                              onClick={() => void handleCompleteDelivery()}
+                              className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white tabular-nums transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                            >
+                              {busyId === activeOrder.id
+                                ? "Completing..."
+                                : `Complete Delivery & Credit ${formatINR(
+                                    activeOrder.delivery_base_paise ??
+                                      activeOrder.delivery_fee_paise
+                                  )}`}
+                            </button>
+
+                            {/* Path 4: 3-Minute Deadlock Escape Hatch */}
+                            <div className="border-t border-[#EAECEF] pt-3">
+                              {!timerExpired ? (
+                                <p className="text-[11px] font-bold text-[#686B78] tabular-nums">
+                                  OTP Deadlock Timer: {timerText} remaining
+                                  before escalation unlocks
+                                </p>
+                              ) : (
+                                <div className="space-y-2">
+                                  <button
+                                    type="button"
+                                    disabled={busyId === activeOrder.id}
+                                    onClick={() =>
+                                      void handleEscalateDeadlock(activeOrder.id)
+                                    }
+                                    className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#D32F2F] text-[12px] font-extrabold text-white hover:bg-[#B91C1C]"
+                                  >
+                                    <AlertTriangle className="size-4" />
+                                    <span>
+                                      {activeOrder.deadlock_escalated_at
+                                        ? "Escalated — P1 Alert Sent to Admin"
+                                        : "Escalate — Customer Not Giving OTP"}
+                                    </span>
+                                  </button>
+                                  <a
+                                    href={ESCALATION_DESK_TEL}
+                                    className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#D32F2F]/30 bg-white text-[12px] font-bold text-[#D32F2F]"
+                                  >
+                                    <Phone className="size-3.5" />
+                                    <span>
+                                      Call Escalation Desk:{" "}
+                                      {ESCALATION_DESK_PHONE}
+                                    </span>
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+              </section>
+            )}
+
+            {/* Available Pickups Queue */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[16px] font-extrabold tracking-tight text-[#111827]">
+                  Available Pickups{" "}
+                  <span className="text-[13px] font-semibold text-[#686B78] tabular-nums">
+                    ({availableJobs.length})
+                  </span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => void loadJobs()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              {!isOnline ? (
+                <div className="rounded-2xl border border-dashed border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-10 text-center">
+                  <p className="text-[14px] font-bold text-[#111827]">
+                    You are currently Offline
+                  </p>
+                  <p className="mt-1 text-[12px] text-[#686B78]">
+                    Switch your duty toggle to Online to start receiving
+                    confirmed pickup jobs.
+                  </p>
+                </div>
+              ) : availableJobs.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-10 text-center">
+                  <p className="text-[14px] font-bold text-[#111827]">
+                    No pickups waiting right now
+                  </p>
+                  <p className="mt-1 text-[12px] text-[#686B78]">
+                    New orders appear automatically once kitchens confirm stock
+                    availability.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {availableJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="space-y-3 rounded-2xl border border-[#EAECEF] bg-white p-4"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-mono text-[12px] font-bold text-[#686B78] tabular-nums">
+                              {job.order_code}
+                            </p>
+                            {job.merchant_ready_at && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#1BA672]/15 px-2 py-0.5 text-[10px] font-bold text-[#1BA672]">
+                                Food Ready
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-[16px] font-extrabold text-[#111827]">
+                            {job.restaurant?.name ?? "Restaurant"}
+                          </p>
+                          <p className="truncate text-[12px] text-[#686B78]">
+                            {job.restaurant?.address ?? job.restaurant?.area}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="text-[11px] font-semibold text-[#686B78]">
+                            Payout
+                          </p>
+                          <p className="text-[18px] font-extrabold text-[#00A859] tabular-nums">
+                            {formatINR(
+                              job.delivery_base_paise ?? job.delivery_fee_paise
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-[#F4F5F7] px-3 py-2 text-[12px] text-[#111827]">
+                        <span className="font-semibold">Drop:</span>{" "}
+                        {job.delivery_address} •{" "}
+                        <span className="font-bold tabular-nums">
+                          {(job.distance_meters / 1000).toFixed(1)} km
+                        </span>{" "}
+                        •{" "}
+                        <span className="tabular-nums">
+                          {job.item_count} items
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(activeOrder) || busyId === job.id}
+                        onClick={() => void handleAcceptJob(job.id)}
+                        className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                      >
+                        {busyId === job.id
+                          ? "Accepting..."
+                          : activeOrder
+                            ? "Complete Active Delivery First"
+                            : "Accept Delivery"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Right Column: Past Deliveries & Earnings Ledger */}
+          <div className="space-y-3 lg:col-span-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[16px] font-extrabold tracking-tight text-[#111827]">
+                Past Deliveries &amp; Ledger
+              </h2>
+              <button
+                type="button"
+                onClick={() => void loadEarnings()}
+                className="text-[12px] font-bold text-[#00A859] hover:text-[#008F4C]"
+              >
+                Refresh
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
+              {(wallet?.ledger ?? []).length === 0 ? (
+                <div className="px-4 py-10 text-center text-[13px] text-[#686B78]">
+                  No completed deliveries or payouts recorded yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#EAECEF]">
+                  {(wallet?.ledger ?? []).map((row) => {
+                    const badge = ledgerStatusBadge(row.entry_type);
+                    return (
+                      <div
+                        key={row.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                          <p className="truncate text-[13px] font-semibold text-[#111827]">
+                            {row.note ?? row.entry_type}
+                          </p>
+                          <p className="text-[11px] text-[#686B78] tabular-nums">
+                            {new Date(row.created_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <p className="shrink-0 text-[14px] font-extrabold text-[#1BA672] tabular-nums">
+                          +{formatINR(row.amount_paise)}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <LiveCameraCapture
+        open={cameraMode !== null && Boolean(activeOrder)}
+        title={
+          cameraMode === "pickup"
+            ? "Photo 1: Pickup + Printed Bill"
+            : cameraMode === "handover"
+              ? "Photo 2: Doorstep Handover"
+              : "Photo 3: Open-Bag + Bill Dispute"
+        }
+        overlayPrompt={
+          cameraMode === "pickup"
+            ? `Verify ${activeOrder?.item_count ?? 0} items + bill before sealing`
+            : cameraMode === "handover"
+              ? "Photo of unopened bag at doorstep — do not open lids for hygiene"
+              : "Capture opened bag alongside the printed restaurant bill"
+        }
+        subPrompt={
+          cameraMode === "handover"
+            ? "50m GPS geofence verified • Starts 3-min OTP timer"
+            : "GPS + timestamp attached automatically"
+        }
+        submitting={photoUploading}
+        onClose={() => setCameraMode(null)}
+        onConfirm={handlePhotoUpload}
+      />
+    </div>
+  );
+}

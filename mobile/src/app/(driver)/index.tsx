@@ -1,0 +1,1707 @@
+import { useCallback, useEffect, useState } from "react";
+import * as Location from "expo-location";
+import { useRouter } from "expo-router";
+import {
+  AlertTriangle,
+  BellRing,
+  Bike,
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  Lock,
+  MapPin,
+  Navigation,
+  Phone,
+  QrCode,
+  Store,
+} from "lucide-react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Linking,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { z } from "zod";
+
+import {
+  LiveCameraModal,
+  type MobileCapturedPhoto,
+} from "@/components/LiveCameraModal";
+import { useAuth } from "@/context/AuthContext";
+import { apiGet, apiPost } from "@/lib/api";
+import {
+  startDriverLocationTracking,
+  stopDriverLocationTracking,
+  type DriverGpsShareStatus,
+} from "@/lib/driver-location-task";
+import { formatINR } from "@/lib/money";
+import { getSupabaseClient } from "@/lib/supabase";
+import { ESCALATION_DESK_PHONE, ESCALATION_DESK_TEL } from "@/lib/support";
+import { COLORS } from "@/lib/theme";
+
+function haversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const orderItemSchema = z.object({
+  id: z.string(),
+  item_name_snapshot: z.string(),
+  qty: z.number().int().positive(),
+  unit_price_paise: z.number().int().positive(),
+});
+
+const driverJobSchema = z.object({
+  id: z.string(),
+  order_code: z.string(),
+  status: z.string(),
+  delivery_address: z.string(),
+  delivery_lat: z.number().optional(),
+  delivery_lng: z.number().optional(),
+  distance_meters: z.number(),
+  delivery_fee_paise: z.number().int().nonnegative(),
+  food_subtotal_paise: z.number().int().positive(),
+  driver_arrived_at: z.string().nullable().optional(),
+  pickup_bill_photo_url: z.string().nullable().optional(),
+  handover_photo_url: z.string().nullable().optional(),
+  handover_photo_meta: z
+    .object({
+      lat: z.number().optional(),
+      lng: z.number().optional(),
+      captured_at: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
+  dispute_open_bag_photo_url: z.string().nullable().optional(),
+  all_items_confirmed: z.boolean().optional(),
+  handover_mode: z.string().nullable().optional(),
+  otp_unlocked_at: z.string().nullable().optional(),
+  doorstep_dispute_json: z
+    .object({
+      action: z.enum(["PARTIAL_REFUND", "FULL_REJECT"]),
+      affected_items: z.array(
+        z.object({ item_name: z.string(), qty: z.number() })
+      ),
+    })
+    .nullable()
+    .optional(),
+  deadlock_escalated_at: z.string().nullable().optional(),
+  customer_name: z.string().nullable().optional(),
+  customer_phone: z.string().nullable().optional(),
+  item_count: z.number().int().nonnegative(),
+  items: z.array(orderItemSchema).optional(),
+  created_at: z.string(),
+  restaurant: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      area: z.string(),
+      address: z.string(),
+      lat: z.number(),
+      lng: z.number(),
+    })
+    .nullable(),
+});
+
+const driverJobsResponseSchema = z.object({
+  profile: z.object({
+    is_online: z.boolean(),
+    vehicle_number: z.string().nullable(),
+  }),
+  active_order: driverJobSchema.nullable(),
+  available_jobs: z.array(driverJobSchema),
+});
+
+type DriverJob = z.infer<typeof driverJobSchema>;
+
+function isSupabaseConfigured(): boolean {
+  return Boolean(
+    process.env.EXPO_PUBLIC_SUPABASE_URL &&
+      process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+  );
+}
+
+function openGoogleMaps(lat: number, lng: number) {
+  const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}`;
+  void Linking.openURL(url);
+}
+
+function openDialer(phone: string | null | undefined) {
+  if (!phone) return;
+  const cleaned = phone.replace(/[^\d+]/g, "");
+  if (cleaned.replace(/\D/g, "").length < 7) return;
+  void Linking.openURL(`tel:${cleaned}`);
+}
+
+export default function DriverHomeScreen() {
+  const router = useRouter();
+  const { refreshMe } = useAuth();
+  const [locationPermission, requestLocationPermission] =
+    Location.useForegroundPermissions();
+
+  const [isOnline, setIsOnline] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [goOfflineAfterDelivery, setGoOfflineAfterDelivery] = useState(false);
+  const [gpsShareStatus, setGpsShareStatus] =
+    useState<DriverGpsShareStatus>("idle");
+  const [activeOrder, setActiveOrder] = useState<DriverJob | null>(null);
+  const [availableJobs, setAvailableJobs] = useState<DriverJob[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [otpInput, setOtpInput] = useState("");
+  const [completing, setCompleting] = useState(false);
+
+  const [cameraMode, setCameraMode] = useState<
+    null | "pickup" | "handover" | "dispute"
+  >(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [dropDistanceMeters, setDropDistanceMeters] = useState<number | null>(
+    null
+  );
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(
+    null
+  );
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const devBypassEnabled = process.env.EXPO_PUBLIC_DEV_AUTH_BYPASS === "true";
+
+  const loadJobs = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    }
+    try {
+      const res = await apiGet("/api/driver/jobs", {
+        schema: driverJobsResponseSchema,
+      });
+      setIsOnline(res.profile.is_online);
+      setActiveOrder(res.active_order);
+      setAvailableJobs(res.available_jobs);
+      setError(null);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load driver jobs."
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadJobs(false);
+  }, [loadJobs]);
+
+  useEffect(() => {
+    if (!isOnline && !activeOrder) return;
+
+    const interval = setInterval(() => {
+      void loadJobs(false);
+    }, 5000);
+
+    let cleanupChannel: (() => void) | undefined;
+    if (isSupabaseConfigured()) {
+      try {
+        const supabase = getSupabaseClient();
+        const channel = supabase
+          .channel("driver-confirmed-jobs")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "orders" },
+            () => {
+              void loadJobs(false);
+            }
+          )
+          .subscribe();
+        cleanupChannel = () => {
+          void supabase.removeChannel(channel);
+        };
+      } catch {
+        // Fallback polling continues cleanly
+      }
+    }
+
+    return () => {
+      clearInterval(interval);
+      cleanupChannel?.();
+    };
+  }, [activeOrder, isOnline, loadJobs]);
+
+  useEffect(() => {
+    if (!activeOrder) {
+      setGoOfflineAfterDelivery(false);
+    }
+  }, [activeOrder]);
+
+  const activeOrderStatus = activeOrder?.status ?? null;
+  const activeOrderId = activeOrder?.id ?? null;
+  useEffect(() => {
+    const LIVE_STATUSES = new Set([
+      "DRIVER_ASSIGNED",
+      "DRIVER_AT_RESTAURANT",
+      "QR_SCANNED_PAID",
+      "OUT_FOR_DELIVERY",
+    ]);
+
+    if (!activeOrderId || !activeOrderStatus || !LIVE_STATUSES.has(activeOrderStatus)) {
+      setGpsShareStatus("idle");
+      void stopDriverLocationTracking();
+      return;
+    }
+
+    let cancelled = false;
+    void startDriverLocationTracking((status) => {
+      if (!cancelled) {
+        setGpsShareStatus(status);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      void stopDriverLocationTracking();
+    };
+  }, [activeOrderId, activeOrderStatus]);
+
+  // 1-second timer for 3-minute doorstep OTP deadlock countdown
+  useEffect(() => {
+    if (
+      !activeOrder ||
+      activeOrder.status !== "OUT_FOR_DELIVERY" ||
+      (!activeOrder.driver_arrived_at && !activeOrder.handover_photo_url)
+    ) {
+      return;
+    }
+    const id = setInterval(() => setNowTick(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, [activeOrder]);
+
+  // Periodically compute distance from drop pin for 50m geofence badge
+  useEffect(() => {
+    if (
+      !activeOrder ||
+      activeOrder.status !== "OUT_FOR_DELIVERY" ||
+      typeof activeOrder.delivery_lat !== "number" ||
+      typeof activeOrder.delivery_lng !== "number" ||
+      !locationPermission?.granted
+    ) {
+      setDropDistanceMeters(null);
+      return;
+    }
+    let cancelled = false;
+    const checkDist = async () => {
+      try {
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+        if (cancelled) return;
+        const acc =
+          typeof pos.coords.accuracy === "number" &&
+          Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : null;
+        setGpsAccuracyMeters(acc);
+        setDropDistanceMeters(
+          Math.round(
+            haversineMeters(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              activeOrder.delivery_lat!,
+              activeOrder.delivery_lng!
+            )
+          )
+        );
+      } catch {
+        // Ignore transient GPS miss
+      }
+    };
+    void checkDist();
+    const timer = setInterval(() => void checkDist(), 8_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeOrder, locationPermission?.granted]);
+
+  const handlePhotoUpload = async (payload: MobileCapturedPhoto) => {
+    if (!activeOrder || !cameraMode) return;
+    setPhotoUploading(true);
+    try {
+      const endpoint =
+        cameraMode === "pickup"
+          ? `/api/driver/orders/${activeOrder.id}/pickup-photo`
+          : cameraMode === "handover"
+            ? `/api/driver/orders/${activeOrder.id}/handover-photo`
+            : `/api/driver/orders/${activeOrder.id}/dispute-photo`;
+      const res = await apiPost<Record<string, unknown>>(endpoint, payload);
+      setCameraMode(null);
+      await loadJobs(false);
+      if (cameraMode === "pickup") {
+        Alert.alert(
+          "Pickup Photo Saved",
+          res.advanced_to_out_for_delivery
+            ? "Order is now OUT_FOR_DELIVERY."
+            : "Now scan the restaurant Counter QR to pay."
+        );
+      } else if (cameraMode === "handover") {
+        Alert.alert(
+          "Handover Photo Uploaded",
+          "Customer prompted to verify items. 3-minute OTP timer started."
+        );
+      } else {
+        Alert.alert(
+          "Dispute Photo Uploaded",
+          "Customer Issue/Return OTP unlocked! Enter it to close this trip immediately."
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not upload photo.";
+      setError(msg);
+      throw err instanceof Error ? err : new Error(msg);
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleEscalateDeadlock = async (order: DriverJob) => {
+    if (busyJobId !== null) return;
+    setBusyJobId(order.id);
+    try {
+      await apiPost(`/api/driver/orders/${order.id}/escalate-deadlock`, {});
+      await loadJobs(false);
+      Alert.alert(
+        "Priority 1 Alert Sent",
+        `Admin desk alerted. Call ${ESCALATION_DESK_PHONE} for immediate force-close.`
+      );
+    } catch (err) {
+      Alert.alert(
+        "Cannot Escalate Yet",
+        err instanceof Error ? err.message : "Please wait for the 3-minute timer."
+      );
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleCompleteGateDrop = async (order: DriverJob) => {
+    if (completing) return;
+    setCompleting(true);
+    try {
+      const res = await apiPost<{ earned_paise: number; order_code: string }>(
+        `/api/orders/${order.id}/verify-otp`,
+        { gate_drop_complete: true }
+      );
+      await refreshMe().catch(() => undefined);
+      await loadJobs(false);
+      Alert.alert(
+        "Gate Drop Completed!",
+        `Earned ${formatINR(res.earned_paise)} for ${res.order_code}.`
+      );
+    } catch (err) {
+      Alert.alert(
+        "Gate Drop Failed",
+        err instanceof Error ? err.message : "Please try again."
+      );
+    } finally {
+      setCompleting(false);
+    }
+  };
+
+  const handleToggleOnline = async (nextOnline: boolean) => {
+    if (toggling) return;
+    if (!nextOnline && activeOrder) {
+      setError("Complete your active delivery before going offline");
+      return;
+    }
+    setToggling(true);
+    setError(null);
+
+    try {
+      let current_lat: number | undefined;
+      let current_lng: number | undefined;
+
+      if (nextOnline && locationPermission?.granted) {
+        try {
+          const pos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
+          current_lat = pos.coords.latitude;
+          current_lng = pos.coords.longitude;
+        } catch {
+          // Proceed online even if GPS fix is delayed
+        }
+      }
+
+      await apiPost("/api/driver/status", {
+        is_online: nextOnline,
+        ...(current_lat !== undefined ? { current_lat } : {}),
+        ...(current_lng !== undefined ? { current_lng } : {}),
+      });
+
+      setIsOnline(nextOnline);
+      await loadJobs(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to update online status."
+      );
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const handleAcceptJob = async (job: DriverJob) => {
+    if (busyJobId !== null) return;
+    setBusyJobId(job.id);
+    setError(null);
+    try {
+      await apiPost(`/api/driver/jobs/${job.id}/accept`);
+      await loadJobs(false);
+    } catch (err) {
+      Alert.alert(
+        "Could not accept job",
+        err instanceof Error ? err.message : "Job may already be taken."
+      );
+      await loadJobs(false);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleArrive = async (order: DriverJob) => {
+    if (busyJobId !== null) return;
+    setBusyJobId(order.id);
+    setError(null);
+    try {
+      await apiPost(`/api/driver/jobs/${order.id}/arrive`);
+      await loadJobs(false);
+    } catch (err) {
+      Alert.alert(
+        "Arrival Update Failed",
+        err instanceof Error ? err.message : "Please try again."
+      );
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleMarkReachedCustomer = async (order: DriverJob) => {
+    if (busyJobId !== null) return;
+    setBusyJobId(order.id);
+    setError(null);
+    try {
+      let arrivePayload: Record<string, number> = {};
+      if (locationPermission?.granted) {
+        try {
+          const pos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          });
+          arrivePayload = {
+            driver_lat: pos.coords.latitude,
+            driver_lng: pos.coords.longitude,
+            ...(typeof pos.coords.accuracy === "number" &&
+            Number.isFinite(pos.coords.accuracy)
+              ? { accuracy_meters: Math.round(pos.coords.accuracy) }
+              : {}),
+          };
+        } catch {
+          // Proceed cleanly if GPS fix is transiently unavailable
+        }
+      }
+      const res = await apiPost<{
+        arrived: boolean;
+        already_arrived: boolean;
+        driver_arrived_at: string | null;
+      }>(`/api/driver/orders/${order.id}/arrived`, arrivePayload);
+      setActiveOrder((prev) =>
+        prev && prev.id === order.id
+          ? {
+              ...prev,
+              driver_arrived_at:
+                res.driver_arrived_at ?? new Date().toISOString(),
+            }
+          : prev
+      );
+      await loadJobs(false);
+      Alert.alert(
+        res.already_arrived ? "Already Notified" : "Customer Notified",
+        res.already_arrived
+          ? "The customer was already notified of your arrival."
+          : "Customer notified! Ask for their 4-digit Delivery OTP."
+      );
+    } catch (err) {
+      Alert.alert(
+        "Notification Failed",
+        err instanceof Error ? err.message : "Please try again."
+      );
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleCompleteDelivery = async (order: DriverJob) => {
+    if (completing) return;
+    const trimmed = otpInput.trim();
+    if (!/^\d{4}$/.test(trimmed)) {
+      Alert.alert("Invalid OTP", "Enter the customer's exact 4-digit OTP.");
+      return;
+    }
+
+    setCompleting(true);
+    try {
+      const res = await apiPost<{
+        delivered: boolean;
+        order_code: string;
+        earned_paise: number;
+      }>(`/api/orders/${order.id}/verify-otp`, { delivery_otp: trimmed });
+
+      setOtpInput("");
+      let offlineNote = "";
+      if (goOfflineAfterDelivery) {
+        try {
+          await apiPost("/api/driver/status", { is_online: false });
+          setIsOnline(false);
+          setGoOfflineAfterDelivery(false);
+          offlineNote = "\n\nYou are now Offline.";
+        } catch {
+          // Keep user notified even if status toggle fails
+        }
+      }
+      await refreshMe().catch(() => undefined);
+      await loadJobs(false);
+
+      Alert.alert(
+        "Delivery Completed!",
+        `Awesome work! You earned ${formatINR(res.earned_paise)} for order ${res.order_code}.${offlineNote}`
+      );
+    } catch (err) {
+      Alert.alert(
+        "OTP Verification Failed",
+        err instanceof Error ? err.message : "Could not complete delivery."
+      );
+    } finally {
+      setCompleting(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={["left", "right"]}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              void loadJobs(true);
+            }}
+            colors={[COLORS.accent]}
+            tintColor={COLORS.accent}
+          />
+        }
+      >
+        {/* Online / Offline Switch Card */}
+        <View style={styles.card}>
+          <View style={styles.betweenRow}>
+            <View style={[styles.row, styles.flex]}>
+              <View
+                style={[
+                  styles.iconBox,
+                  isOnline ? styles.iconBoxOk : styles.iconBoxWarn,
+                ]}
+              >
+                <Bike
+                  size={18}
+                  color={isOnline ? COLORS.accent : COLORS.textMuted}
+                />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>
+                  {isOnline ? "You are Online" : "You are Offline"}
+                </Text>
+                <Text style={styles.mutedText}>
+                  {isOnline
+                    ? "Receiving restaurant-confirmed pickup jobs"
+                    : "Go online to receive confirmed pilot deliveries"}
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={isOnline}
+              disabled={toggling || (isOnline && Boolean(activeOrder))}
+              onValueChange={(val) => {
+                void handleToggleOnline(val);
+              }}
+              trackColor={{ false: COLORS.inputBorder, true: COLORS.accent }}
+              thumbColor={COLORS.white}
+            />
+          </View>
+          {isOnline && activeOrder && (
+            <View style={styles.lockedBanner}>
+              <View style={styles.lockedRow}>
+                <Lock size={13} color={COLORS.warning} />
+                <Text style={styles.lockedText}>
+                  Complete your active delivery before going offline
+                </Text>
+              </View>
+              <View style={styles.betweenRow}>
+                <Text style={styles.autoOfflineLabel}>
+                  Go Offline After Current Delivery
+                </Text>
+                <Switch
+                  value={goOfflineAfterDelivery}
+                  onValueChange={setGoOfflineAfterDelivery}
+                  trackColor={{ false: COLORS.inputBorder, true: COLORS.warning }}
+                  thumbColor={COLORS.white}
+                />
+              </View>
+            </View>
+          )}
+        </View>
+
+        {/* GPS Readiness Card */}
+        {!locationPermission?.granted && (
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <View style={[styles.iconBox, styles.iconBoxWarn]}>
+                <MapPin size={18} color={COLORS.warning} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>
+                  Enable Precise GPS Location
+                </Text>
+                <Text style={styles.mutedText}>
+                  Required for Counter QR payout verification within 80 meters.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={() => {
+                void requestLocationPermission();
+              }}
+              style={styles.tealButton}
+            >
+              <Text style={styles.tealButtonText}>Grant Location Access</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {error && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        )}
+
+        {/* Active Delivery Stepper */}
+        {activeOrder && (
+          <View style={[styles.card, styles.activeCard]}>
+            <View style={styles.betweenRow}>
+              <Text style={styles.activeLabel}>ACTIVE DELIVERY</Text>
+              {(gpsShareStatus === "sharing-background" ||
+                gpsShareStatus === "sharing-foreground") && (
+                <View style={styles.gpsChip}>
+                  <View style={styles.gpsDot} />
+                  <Text style={styles.gpsChipText}>
+                    {gpsShareStatus === "sharing-background"
+                      ? "Sharing live GPS (bg)"
+                      : "Sharing live GPS"}
+                  </Text>
+                </View>
+              )}
+              {(gpsShareStatus === "denied" || gpsShareStatus === "error") && (
+                <View style={styles.gpsWarnRow}>
+                  <Text style={styles.gpsWarnText}>
+                    {gpsShareStatus === "denied"
+                      ? "GPS permission denied"
+                      : "GPS unavailable"}
+                  </Text>
+                  {gpsShareStatus === "denied" && (
+                    <Pressable
+                      onPress={() => {
+                        void Linking.openSettings();
+                      }}
+                    >
+                      <Text style={styles.gpsSettingsLink}>Open Settings</Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
+            </View>
+            <View style={styles.betweenRow}>
+              <Text style={styles.jobCode}>{activeOrder.order_code}</Text>
+              <View style={styles.payoutBadge}>
+                <Text style={styles.payoutText}>
+                  Earn {formatINR(activeOrder.delivery_fee_paise)}
+                </Text>
+              </View>
+            </View>
+
+            <Text style={styles.restName}>
+              {activeOrder.status === "DRIVER_ASSIGNED"
+                ? `Act as Walk-In Customer — ${activeOrder.order_code}`
+                : activeOrder.order_code}
+            </Text>
+
+            <Text style={styles.stepPill}>Status: {activeOrder.status}</Text>
+
+            {/* Step 1: DRIVER_ASSIGNED */}
+            {activeOrder.status === "DRIVER_ASSIGNED" && (
+              <>
+                <View style={styles.infoPanel}>
+                  <Text style={styles.infoPanelTitle}>
+                    Pickup: {activeOrder.restaurant?.name ?? "Restaurant"}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {activeOrder.restaurant?.address}
+                  </Text>
+                  {activeOrder.items && activeOrder.items.length > 0 && (
+                    <View style={styles.itemsBox}>
+                      {activeOrder.items.map((item) => (
+                        <Text key={item.id} style={styles.itemLine}>
+                          • {item.qty} × {item.item_name_snapshot}
+                        </Text>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {activeOrder.restaurant && (
+                  <Pressable
+                    onPress={() =>
+                      openGoogleMaps(
+                        activeOrder.restaurant!.lat,
+                        activeOrder.restaurant!.lng
+                      )
+                    }
+                    style={styles.outlineButton}
+                  >
+                    <ExternalLink size={15} color={COLORS.primary} />
+                    <Text style={styles.outlineButtonText}>
+                      Open in Google Maps
+                    </Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  disabled={busyJobId !== null}
+                  onPress={() => {
+                    void handleArrive(activeOrder);
+                  }}
+                  style={[
+                    styles.tealButton,
+                    busyJobId !== null && styles.btnDisabled,
+                  ]}
+                >
+                  {busyJobId === activeOrder.id ? (
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                  ) : (
+                    <Text style={styles.tealButtonText}>
+                      I Have Arrived at Restaurant
+                    </Text>
+                  )}
+                </Pressable>
+              </>
+            )}
+
+            {/* Step 2: DRIVER_AT_RESTAURANT or QR_SCANNED_PAID (awaiting pickup photo) */}
+            {(activeOrder.status === "DRIVER_AT_RESTAURANT" ||
+              activeOrder.status === "QR_SCANNED_PAID") && (
+              <>
+                <View style={styles.photoGateBox}>
+                  <Text style={styles.infoPanelTitle}>
+                    Photo 1: Pickup + Printed Bill (Required)
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    Verify {activeOrder.item_count} items + bill before sealing.
+                  </Text>
+                  {activeOrder.pickup_bill_photo_url ? (
+                    <Image
+                      source={{ uri: activeOrder.pickup_bill_photo_url }}
+                      style={styles.photoPreview}
+                    />
+                  ) : null}
+                  <Pressable
+                    onPress={() => setCameraMode("pickup")}
+                    style={styles.navyPhotoBtn}
+                  >
+                    <Camera size={16} color={COLORS.white} />
+                    <Text style={styles.tealButtonText}>
+                      {activeOrder.pickup_bill_photo_url
+                        ? "Retake Pickup + Bill Photo"
+                        : "Take Live Photo: Closed Bag + Bill"}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.infoPanel}>
+                  <Text style={styles.infoPanelTitle}>
+                    Counter Settlement: {formatINR(activeOrder.food_subtotal_paise)}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {activeOrder.status === "QR_SCANNED_PAID"
+                      ? "Counter payment settled! Capture Photo 1 above to unlock OUT_FOR_DELIVERY."
+                      : `Collect the parcel at ${activeOrder.restaurant?.name ?? "the counter"}, then scan their personal Counter QR to pay instantly.`}
+                  </Text>
+                  {activeOrder.items && activeOrder.items.length > 0 && (
+                    <View style={styles.itemsBox}>
+                      {activeOrder.items.map((item) => (
+                        <Text key={item.id} style={styles.itemLine}>
+                          • {item.qty} × {item.item_name_snapshot}
+                        </Text>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {activeOrder.status === "DRIVER_AT_RESTAURANT" && (
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: "/(driver)/scan-qr",
+                        params: { orderId: activeOrder.id },
+                      })
+                    }
+                    style={styles.tealButtonRow}
+                  >
+                    <QrCode size={18} color={COLORS.white} />
+                    <Text style={styles.tealButtonText}>
+                      Scan Counter QR to Pay Restaurant
+                    </Text>
+                  </Pressable>
+                )}
+              </>
+            )}
+
+            {/* Step 3: OUT_FOR_DELIVERY */}
+            {activeOrder.status === "OUT_FOR_DELIVERY" &&
+              (() => {
+                const hasHandoverPhoto = Boolean(
+                  activeOrder.handover_photo_url
+                );
+                const effectiveLimitMeters =
+                  50 +
+                  Math.min(
+                    Math.max(0, Math.round(gpsAccuracyMeters ?? 0)),
+                    35
+                  );
+                const within50m =
+                  devBypassEnabled ||
+                  (dropDistanceMeters !== null &&
+                    dropDistanceMeters <= effectiveLimitMeters);
+                const arrivedIso =
+                  activeOrder.driver_arrived_at ??
+                  activeOrder.handover_photo_meta?.captured_at ??
+                  null;
+                const arrivedMs = arrivedIso
+                  ? Date.parse(arrivedIso)
+                  : Number.NaN;
+                const elapsedMs = Number.isFinite(arrivedMs)
+                  ? Math.max(0, nowTick - arrivedMs)
+                  : 0;
+                const remainingSecs = Math.max(
+                  0,
+                  Math.ceil((180_000 - elapsedMs) / 1000)
+                );
+                const timerExpired =
+                  hasHandoverPhoto &&
+                  Number.isFinite(arrivedMs) &&
+                  remainingSecs === 0;
+                const timerText = `${String(
+                  Math.floor(remainingSecs / 60)
+                ).padStart(2, "0")}:${String(remainingSecs % 60).padStart(
+                  2,
+                  "0"
+                )}`;
+                const needsDisputePhoto =
+                  activeOrder.handover_mode === "DOORSTEP_ISSUE_OTP" &&
+                  !activeOrder.dispute_open_bag_photo_url;
+                const isGateDropWaived =
+                  activeOrder.handover_mode === "GATE_DROP_WAIVED";
+
+                return (
+                  <>
+                    <View style={styles.infoPanel}>
+                      <View style={styles.betweenRow}>
+                        <Text style={styles.infoPanelTitle}>
+                          Drop-off Address
+                        </Text>
+                        {activeOrder.customer_name ? (
+                          <Text style={styles.customerNameText}>
+                            {activeOrder.customer_name}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.mutedText}>
+                        {activeOrder.delivery_address}
+                      </Text>
+                      <Text style={styles.distBadge}>
+                        {dropDistanceMeters !== null
+                          ? `${dropDistanceMeters}m from drop pin`
+                          : "Acquiring GPS..."}
+                        {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
+                          ? ` (±${gpsAccuracyMeters}m)`
+                          : ""}
+                        {!within50m
+                          ? ` (move within ${effectiveLimitMeters}m)`
+                          : ""}
+                      </Text>
+                    </View>
+
+                    <View style={styles.actionRow}>
+                      {activeOrder.delivery_lat !== undefined &&
+                        activeOrder.delivery_lng !== undefined && (
+                          <Pressable
+                            onPress={() =>
+                              openGoogleMaps(
+                                activeOrder.delivery_lat!,
+                                activeOrder.delivery_lng!
+                              )
+                            }
+                            style={[styles.outlineButton, styles.flex]}
+                          >
+                            <Navigation size={15} color={COLORS.primary} />
+                            <Text style={styles.outlineButtonText}>
+                              Navigate
+                            </Text>
+                          </Pressable>
+                        )}
+
+                      {activeOrder.customer_phone ? (
+                        <Pressable
+                          onPress={() => openDialer(activeOrder.customer_phone)}
+                          style={[styles.callButton, styles.flex]}
+                        >
+                          <Phone size={15} color={COLORS.white} />
+                          <Text style={styles.callButtonText}>
+                            Call Customer
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    {/* Photo 2: Mandatory Doorstep Handover Photo (50m geofence) */}
+                    <View style={styles.photoGateBox}>
+                      <Text style={styles.infoPanelTitle}>
+                        Photo 2: Doorstep Handover (50m Geofence)
+                      </Text>
+                      <Text style={styles.mutedText}>
+                        Unopened bag only — strictly do not open food lids.
+                      </Text>
+                      {activeOrder.handover_photo_url ? (
+                        <Image
+                          source={{ uri: activeOrder.handover_photo_url }}
+                          style={styles.photoPreview}
+                        />
+                      ) : null}
+                      <Pressable
+                        disabled={!within50m}
+                        onPress={() => setCameraMode("handover")}
+                        style={[
+                          styles.tealButtonRow,
+                          !within50m && styles.btnDisabled,
+                        ]}
+                      >
+                        <Camera size={16} color={COLORS.white} />
+                        <Text style={styles.tealButtonText}>
+                          {hasHandoverPhoto
+                            ? "Retake Handover Photo"
+                            : within50m
+                              ? "Arrived — Take Handover Photo"
+                              : "Move within 50m to Enable Arrived"}
+                        </Text>
+                      </Pressable>
+                      {!hasHandoverPhoto && (
+                        <Pressable
+                          disabled={!within50m || busyJobId !== null}
+                          onPress={() => {
+                            void handleMarkReachedCustomer(activeOrder);
+                          }}
+                          style={[
+                            styles.reachedButton,
+                            (!within50m || busyJobId !== null) &&
+                              styles.btnDisabled,
+                          ]}
+                        >
+                          <BellRing size={15} color={COLORS.accent} />
+                          <Text style={styles.reachedButtonText}>
+                            Notify Customer I&apos;ve Reached
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+
+                    {/* Path 2 Real-Time Dispute Photo 3 Prompt */}
+                    {needsDisputePhoto ? (
+                      <View style={styles.disputePromptBox}>
+                        <Text style={styles.disputePromptTitle}>
+                          Customer reported an issue — take 1 photo of the
+                          opened bag and restaurant bill
+                        </Text>
+                        <Text style={styles.mutedText}>
+                          Uploading unlocks the Issue/Return OTP. Your payout is
+                          NOT blocked at the doorstep.
+                        </Text>
+                        <Pressable
+                          onPress={() => setCameraMode("dispute")}
+                          style={styles.disputeBtn}
+                        >
+                          <Camera size={16} color={COLORS.white} />
+                          <Text style={styles.tealButtonText}>
+                            Take Open-Bag + Bill Photo
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+
+                    {/* Path 3: Gate Drop Waived */}
+                    {isGateDropWaived ? (
+                      <Pressable
+                        disabled={completing}
+                        onPress={() => void handleCompleteGateDrop(activeOrder)}
+                        style={[
+                          styles.tealButtonRow,
+                          completing && styles.btnDisabled,
+                        ]}
+                      >
+                        <CheckCircle2 size={18} color={COLORS.white} />
+                        <Text style={styles.tealButtonText}>
+                          Complete Gate Drop (OTP Waived)
+                        </Text>
+                      </Pressable>
+                    ) : hasHandoverPhoto ? (
+                      <>
+                        <View style={styles.otpBlock}>
+                          <Text style={styles.otpLabel}>
+                            {activeOrder.handover_mode === "DOORSTEP_ISSUE_OTP"
+                              ? "Enter Customer's Issue / Return OTP"
+                              : "Enter Customer's 4-Digit Delivery OTP"}
+                          </Text>
+                          <TextInput
+                            value={otpInput}
+                            onChangeText={(t) =>
+                              setOtpInput(t.replace(/\D/g, "").slice(0, 4))
+                            }
+                            placeholder="••••"
+                            placeholderTextColor={COLORS.textMuted}
+                            keyboardType="number-pad"
+                            maxLength={4}
+                            style={styles.otpInput}
+                          />
+                        </View>
+
+                        <Pressable
+                          disabled={
+                            completing ||
+                            otpInput.length !== 4 ||
+                            !activeOrder.otp_unlocked_at
+                          }
+                          onPress={() => {
+                            void handleCompleteDelivery(activeOrder);
+                          }}
+                          style={[
+                            styles.tealButtonRow,
+                            (completing ||
+                              otpInput.length !== 4 ||
+                              !activeOrder.otp_unlocked_at) &&
+                              styles.btnDisabled,
+                          ]}
+                        >
+                          {completing ? (
+                            <ActivityIndicator
+                              size="small"
+                              color={COLORS.white}
+                            />
+                          ) : (
+                            <>
+                              <CheckCircle2 size={18} color={COLORS.white} />
+                              <Text style={styles.tealButtonText}>
+                                Complete Delivery
+                              </Text>
+                            </>
+                          )}
+                        </Pressable>
+
+                        {/* Path 4: 3-Minute Deadlock Escape Hatch */}
+                        {!timerExpired ? (
+                          <Text style={styles.timerHint}>
+                            OTP Deadlock Timer: {timerText} remaining
+                          </Text>
+                        ) : (
+                          <View style={styles.deadlockBox}>
+                            <Pressable
+                              disabled={busyJobId !== null}
+                              onPress={() =>
+                                void handleEscalateDeadlock(activeOrder)
+                              }
+                              style={styles.disputeBtn}
+                            >
+                              <AlertTriangle size={16} color={COLORS.white} />
+                              <Text style={styles.tealButtonText}>
+                                {activeOrder.deadlock_escalated_at
+                                  ? "Escalated — P1 Alert Sent"
+                                  : "Escalate — Customer Not Giving OTP"}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() =>
+                                void Linking.openURL(ESCALATION_DESK_TEL)
+                              }
+                              style={styles.outlineButton}
+                            >
+                              <Phone size={15} color={COLORS.danger} />
+                              <Text style={styles.deadlockCallText}>
+                                Call Desk: {ESCALATION_DESK_PHONE}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        )}
+                      </>
+                    ) : null}
+                  </>
+                );
+              })()}
+          </View>
+        )}
+
+        {/* Confirmed Jobs Feed */}
+        {!activeOrder && (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>
+                Confirmed Pickup Jobs ({availableJobs.length})
+              </Text>
+            </View>
+
+            {loading ? (
+              <View style={styles.centerBox}>
+                <ActivityIndicator size="small" color={COLORS.primary} />
+                <Text style={styles.mutedText}>Checking dispatch queue...</Text>
+              </View>
+            ) : !isOnline ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>Offline</Text>
+                <Text style={styles.mutedText}>
+                  Switch Online above to view restaurant-confirmed deliveries
+                  inside the Vijayawada pilot zone.
+                </Text>
+              </View>
+            ) : availableJobs.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>No confirmed jobs right now</Text>
+                <Text style={styles.mutedText}>
+                  Only orders already confirmed by the kitchen appear here —
+                  zero wasted trips!
+                </Text>
+              </View>
+            ) : (
+              availableJobs.map((job) => {
+                const isAccepting = busyJobId === job.id;
+                return (
+                  <View key={job.id} style={styles.card}>
+                    <View style={styles.betweenRow}>
+                      <View style={styles.row}>
+                        <Store size={16} color={COLORS.primary} />
+                        <Text style={styles.jobCode}>{job.order_code}</Text>
+                      </View>
+                      <View style={styles.payoutBadge}>
+                        <Text style={styles.payoutText}>
+                          Earn {formatINR(job.delivery_fee_paise)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.restName}>
+                      {job.restaurant?.name ?? "Partner Kitchen"}
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      {job.restaurant?.area ?? "Vijayawada"} • {job.item_count}{" "}
+                      {job.item_count === 1 ? "item" : "items"}
+                    </Text>
+
+                    <View style={styles.dropRow}>
+                      <Navigation size={14} color={COLORS.accent} />
+                      <Text style={styles.dropText} numberOfLines={2}>
+                        {(job.distance_meters / 1000).toFixed(2)} km •{" "}
+                        {job.delivery_address}
+                      </Text>
+                    </View>
+
+                    <Pressable
+                      disabled={busyJobId !== null}
+                      onPress={() => {
+                        void handleAcceptJob(job);
+                      }}
+                      style={[
+                        styles.tealButton,
+                        busyJobId !== null && styles.btnDisabled,
+                      ]}
+                    >
+                      {isAccepting ? (
+                        <ActivityIndicator size="small" color={COLORS.white} />
+                      ) : (
+                        <Text style={styles.tealButtonText}>
+                          Accept Job • {formatINR(job.delivery_fee_paise)}
+                        </Text>
+                      )}
+                    </Pressable>
+                  </View>
+                );
+              })
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      <LiveCameraModal
+        visible={cameraMode !== null && Boolean(activeOrder)}
+        title={
+          cameraMode === "pickup"
+            ? "Photo 1: Pickup + Bill"
+            : cameraMode === "handover"
+              ? "Photo 2: Doorstep Handover"
+              : "Photo 3: Open-Bag + Bill"
+        }
+        overlayPrompt={
+          cameraMode === "pickup"
+            ? `Verify ${activeOrder?.item_count ?? 0} items + bill before sealing`
+            : cameraMode === "handover"
+              ? "Unopened bag only — do not open lids for hygiene"
+              : "Capture opened bag alongside the restaurant bill"
+        }
+        subPrompt={
+          cameraMode === "handover"
+            ? "50m GPS geofence • Starts 3-min OTP timer"
+            : "GPS + timestamp attached automatically"
+        }
+        submitting={photoUploading}
+        onClose={() => setCameraMode(null)}
+        onConfirm={handlePhotoUpload}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  content: {
+    padding: 16,
+    gap: 12,
+    paddingBottom: 28,
+  },
+  flex: {
+    flex: 1,
+    gap: 2,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  betweenRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  card: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+    gap: 10,
+  },
+  activeCard: {
+    borderColor: COLORS.accent,
+    borderWidth: 2,
+  },
+  activeLabel: {
+    color: COLORS.accent,
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  stepPill: {
+    alignSelf: "flex-start",
+    backgroundColor: COLORS.surfaceSubtle,
+    color: COLORS.primary,
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  infoPanel: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 10,
+    padding: 12,
+    gap: 6,
+  },
+  infoPanelTitle: {
+    color: COLORS.primary,
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  itemsBox: {
+    marginTop: 4,
+    gap: 3,
+  },
+  itemLine: {
+    color: COLORS.text,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  outlineButton: {
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.white,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  outlineButtonText: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  actionRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  customerNameText: {
+    color: COLORS.primary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  callButton: {
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  callButtonText: {
+    color: COLORS.white,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  reachedButton: {
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: COLORS.accent,
+    backgroundColor: COLORS.accentSoft,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  reachedButtonText: {
+    color: COLORS.accent,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  arrivedBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: COLORS.accentSoft,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  arrivedBadgeText: {
+    color: COLORS.accent,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  otpBlock: {
+    gap: 6,
+  },
+  otpLabel: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  otpInput: {
+    height: 50,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.white,
+    textAlign: "center",
+    fontSize: 22,
+    fontWeight: "800",
+    letterSpacing: 12,
+    color: COLORS.primary,
+  },
+  iconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iconBoxOk: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  iconBoxWarn: {
+    backgroundColor: COLORS.warningSoft,
+  },
+  cardTitle: {
+    color: COLORS.primary,
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  mutedText: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  errorBox: {
+    backgroundColor: COLORS.dangerSoft,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.danger,
+    padding: 10,
+  },
+  errorText: {
+    color: COLORS.danger,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  sectionHeader: {
+    marginTop: 2,
+  },
+  sectionTitle: {
+    color: COLORS.primary,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  centerBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 20,
+  },
+  emptyCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 20,
+    alignItems: "center",
+    gap: 6,
+  },
+  emptyTitle: {
+    color: COLORS.primary,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  jobCode: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
+    fontFamily: "monospace",
+  },
+  payoutBadge: {
+    backgroundColor: COLORS.accentSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  payoutText: {
+    color: COLORS.accent,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  restName: {
+    color: COLORS.primary,
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  dropRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: COLORS.surfaceMuted,
+    padding: 9,
+    borderRadius: 8,
+  },
+  dropText: {
+    flex: 1,
+    color: COLORS.text,
+    fontSize: 12,
+  },
+  tealButton: {
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: COLORS.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tealButtonRow: {
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: COLORS.accent,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  tealButtonText: {
+    color: COLORS.white,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  btnDisabled: {
+    opacity: 0.5,
+  },
+  lockedBanner: {
+    backgroundColor: COLORS.warningSoft,
+    borderRadius: 10,
+    padding: 10,
+    gap: 8,
+  },
+  lockedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  lockedText: {
+    color: COLORS.warning,
+    fontSize: 12,
+    fontWeight: "700",
+    flex: 1,
+  },
+  autoOfflineLabel: {
+    color: COLORS.primary,
+    fontSize: 12,
+    fontWeight: "600",
+    flex: 1,
+  },
+  gpsChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: COLORS.accentSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  gpsDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.accent,
+  },
+  gpsChipText: {
+    color: COLORS.accent,
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  gpsWarnRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  gpsWarnText: {
+    color: COLORS.danger,
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  gpsSettingsLink: {
+    color: COLORS.primary,
+    fontSize: 10,
+    fontWeight: "800",
+    textDecorationLine: "underline",
+  },
+  photoGateBox: {
+    backgroundColor: COLORS.accentSoft,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    padding: 12,
+    gap: 8,
+  },
+  photoPreview: { width: "100%", height: 130, borderRadius: 10 },
+  navyPhotoBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+  },
+  distBadge: {
+    color: COLORS.primary,
+    fontSize: 11,
+    fontWeight: "800",
+    marginTop: 4,
+  },
+  disputePromptBox: {
+    backgroundColor: COLORS.dangerSoft,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: COLORS.danger,
+    padding: 12,
+    gap: 8,
+  },
+  disputePromptTitle: {
+    color: COLORS.danger,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  disputeBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: COLORS.danger,
+  },
+  timerHint: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  deadlockBox: { gap: 8 },
+  deadlockCallText: {
+    color: COLORS.danger,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+});

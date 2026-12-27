@@ -1,0 +1,200 @@
+import { NextResponse } from "next/server";
+import { authErrorResponse, requireRole } from "@/lib/auth";
+import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { OrderStatus, PayoutStatus } from "@/types/database";
+
+const ACTIVE_STATUSES: OrderStatus[] = [
+  "CREATED",
+  "PAID_ESCROW",
+  "CONFIRMED",
+  "DRIVER_ASSIGNED",
+  "DRIVER_AT_RESTAURANT",
+  "QR_SCANNED_PAID",
+  "OUT_FOR_DELIVERY",
+];
+
+const CANCELLED_STATUSES: OrderStatus[] = [
+  "CANCELLED_FREE",
+  "CANCELLED_POST_ACCEPT",
+];
+
+const VALID_EXACT_STATUSES = new Set<OrderStatus>([
+  ...ACTIVE_STATUSES,
+  "DELIVERED",
+  ...CANCELLED_STATUSES,
+]);
+
+interface AdminOrderRaw {
+  id: string;
+  order_code: string;
+  customer_id: string;
+  restaurant_id: string;
+  driver_id: string | null;
+  status: OrderStatus;
+  delivery_address: string;
+  distance_meters: number;
+  food_subtotal_paise: number;
+  delivery_fee_paise: number;
+  platform_fee_paise: number;
+  wallet_used_paise: number;
+  upi_paid_paise: number;
+  total_paise: number;
+  cancel_stage: string | null;
+  qr_scanned_at: string | null;
+  pickup_bill_photo_url?: string | null;
+  handover_photo_url?: string | null;
+  dispute_open_bag_photo_url?: string | null;
+  handover_mode?: string | null;
+  all_items_confirmed?: boolean;
+  deadlock_escalated_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function GET(request: Request) {
+  try {
+    await requireRole(request, ["admin"]);
+
+    const url = new URL(request.url);
+    const statusParam = url.searchParams.get("status")?.trim().toUpperCase() ?? "";
+    const searchParam = url.searchParams.get("search")?.trim() ?? "";
+    const sanitizedSearch = searchParam.replace(/[%_,()]/g, "").trim();
+    const limitRaw = Number(url.searchParams.get("limit") ?? "50");
+    const limit =
+      Number.isFinite(limitRaw) && limitRaw >= 1
+        ? Math.min(100, Math.floor(limitRaw))
+        : 50;
+
+    const admin = createAdminClient();
+    let query = admin
+      .from("orders")
+      .select(
+        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, distance_meters, food_subtotal_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, cancel_stage, qr_scanned_at, pickup_bill_photo_url, handover_photo_url, dispute_open_bag_photo_url, handover_mode, all_items_confirmed, deadlock_escalated_at, created_at, updated_at"
+      )
+      .order("created_at", { ascending: false });
+
+    if (statusParam === "ACTIVE") {
+      query = query.in("status", ACTIVE_STATUSES);
+    } else if (statusParam === "CANCELLED") {
+      query = query.in("status", CANCELLED_STATUSES);
+    } else if (
+      statusParam.length > 0 &&
+      statusParam !== "ALL" &&
+      VALID_EXACT_STATUSES.has(statusParam as OrderStatus)
+    ) {
+      query = query.eq("status", statusParam);
+    }
+
+    if (sanitizedSearch.length > 0) {
+      query = query.ilike("order_code", `%${sanitizedSearch}%`);
+    }
+
+    query = query.limit(limit);
+
+    const { data: orderRowsData, error: ordersError } = await query;
+    if (ordersError) {
+      return NextResponse.json(
+        { error: ordersError.message, code: "DB_ERROR" },
+        { status: 500 }
+      );
+    }
+
+    const rawOrders = (orderRowsData ?? []) as AdminOrderRaw[];
+
+    if (rawOrders.length === 0) {
+      return NextResponse.json({ orders: [] });
+    }
+
+    const orderIds = rawOrders.map((o) => o.id);
+    const restIds = [...new Set(rawOrders.map((o) => o.restaurant_id))];
+    const userIds = [
+      ...new Set(
+        rawOrders.flatMap((o) => (o.driver_id ? [o.customer_id, o.driver_id] : [o.customer_id]))
+      ),
+    ];
+
+    const [{ data: restRows }, { data: userRows }, { data: itemRows }, { data: transferRows }] =
+      await Promise.all([
+        admin.from("restaurants").select("id, name, area").in("id", restIds),
+        admin.from("users").select("id, full_name, phone").in("id", userIds),
+        admin.from("order_items").select("order_id, qty").in("order_id", orderIds),
+        admin
+          .from("payout_transfers")
+          .select(
+            "id, order_id, recipient_type, status, amount_paise, pg_transfer_ref, idempotency_key, retry_count, created_at"
+          )
+          .in("order_id", orderIds)
+          .eq("recipient_type", "RESTAURANT")
+          .order("created_at", { ascending: false }),
+      ]);
+
+    const restMap = new Map<string, { id: string; name: string; area: string }>();
+    for (const r of (restRows ?? []) as Array<{ id: string; name: string; area: string }>) {
+      restMap.set(r.id, r);
+    }
+
+    const userMap = new Map<string, { id: string; full_name: string | null; phone: string }>();
+    for (const u of (userRows ?? []) as Array<{
+      id: string;
+      full_name: string | null;
+      phone: string;
+    }>) {
+      userMap.set(u.id, u);
+    }
+
+    const itemCountMap = new Map<string, number>();
+    for (const i of (itemRows ?? []) as Array<{ order_id: string; qty: number }>) {
+      itemCountMap.set(i.order_id, (itemCountMap.get(i.order_id) ?? 0) + i.qty);
+    }
+
+    type TransferSummary = {
+      id: string;
+      status: PayoutStatus;
+      amount_paise: number;
+      pg_transfer_ref: string | null;
+      idempotency_key: string;
+      retry_count: number;
+    };
+    const payoutsMap = new Map<string, TransferSummary[]>();
+    for (const t of (transferRows ?? []) as Array<
+      TransferSummary & { order_id: string }
+    >) {
+      const list = payoutsMap.get(t.order_id) ?? [];
+      list.push({
+        id: t.id,
+        status: t.status,
+        amount_paise: t.amount_paise,
+        pg_transfer_ref: t.pg_transfer_ref,
+        idempotency_key: t.idempotency_key,
+        retry_count: t.retry_count,
+      });
+      payoutsMap.set(t.order_id, list);
+    }
+
+    const orders = await Promise.all(
+      rawOrders.map(async (o) => {
+        const transfers = payoutsMap.get(o.id) ?? [];
+        const signed = await signOrderEvidencePhotos(admin, {
+          ...o,
+          pickup_bill_photo_url: o.pickup_bill_photo_url ?? null,
+          handover_photo_url: o.handover_photo_url ?? null,
+          dispute_open_bag_photo_url: o.dispute_open_bag_photo_url ?? null,
+        });
+        return {
+          ...signed,
+          item_count: itemCountMap.get(o.id) ?? 0,
+          restaurant: restMap.get(o.restaurant_id) ?? null,
+          customer: userMap.get(o.customer_id) ?? null,
+          driver: o.driver_id ? (userMap.get(o.driver_id) ?? null) : null,
+          payout: transfers[0] ?? null,
+          payout_transfers: transfers,
+        };
+      })
+    );
+
+    return NextResponse.json({ orders });
+  } catch (error) {
+    return authErrorResponse(error);
+  }
+}

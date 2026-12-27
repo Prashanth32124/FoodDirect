@@ -1,0 +1,404 @@
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "expo-router";
+import { Headphones, ReceiptText } from "lucide-react-native";
+import { HelpSupportModal } from "@/components/HelpSupportModal";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { z } from "zod";
+
+import { apiGet } from "@/lib/api";
+import { formatINR } from "@/lib/money";
+import { COLORS } from "@/lib/theme";
+
+const ordersResponseSchema = z.object({
+  orders: z.array(
+    z.object({
+      id: z.string(),
+      order_code: z.string(),
+      status: z.string(),
+      wallet_used_paise: z.number().int().nonnegative(),
+      upi_paid_paise: z.number().int().nonnegative(),
+      total_paise: z.number().int().positive(),
+      delivery_otp: z.string().nullable().optional(),
+      otp_unlocked_at: z.string().nullable().optional(),
+      item_count: z.number().int().nonnegative(),
+      created_at: z.string(),
+      restaurant: z
+        .object({
+          id: z.string(),
+          name: z.string(),
+          area: z.string(),
+        })
+        .nullable(),
+    })
+  ),
+});
+
+type CustomerOrder = z.infer<typeof ordersResponseSchema>["orders"][number];
+
+function getStatusColors(status: string): { bg: string; text: string } {
+  if (
+    status === "PAID_ESCROW" ||
+    status === "CONFIRMED" ||
+    status === "QR_SCANNED_PAID" ||
+    status === "DELIVERED"
+  ) {
+    return { bg: COLORS.accentSoft, text: COLORS.accent };
+  }
+  if (status === "CANCELLED_FREE" || status === "CANCELLED_POST_ACCEPT") {
+    return { bg: COLORS.dangerSoft, text: COLORS.danger };
+  }
+  if (status === "CREATED") {
+    return { bg: COLORS.warningSoft, text: COLORS.warning };
+  }
+  return { bg: COLORS.surfaceSubtle, text: COLORS.primary };
+}
+
+export default function CustomerOrdersScreen() {
+  const router = useRouter();
+  const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [helpOrder, setHelpOrder] = useState<CustomerOrder | null>(null);
+
+  const loadOrders = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const res = await apiGet("/api/orders", { schema: ordersResponseSchema });
+      setOrders(res.orders);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load orders.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOrders(false);
+  }, [loadOrders]);
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={["left", "right"]}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              void loadOrders(true);
+            }}
+            colors={[COLORS.accent]}
+            tintColor={COLORS.accent}
+          />
+        }
+      >
+        {error && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        )}
+
+        {loading ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.subtitle}>Loading your orders...</Text>
+          </View>
+        ) : orders.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.iconCircle}>
+              <ReceiptText size={24} color={COLORS.primary} />
+            </View>
+            <Text style={styles.title}>No Orders Yet</Text>
+            <Text style={styles.subtitle}>
+              Your live escrow-backed orders and exact dine-in receipts will
+              appear here.
+            </Text>
+          </View>
+        ) : (
+          orders.map((order) => {
+            const colors = getStatusColors(order.status);
+            return (
+              <Pressable
+                key={order.id}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(customer)/order/[id]",
+                    params: { id: order.id },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.orderCard,
+                  pressed && styles.orderCardPressed,
+                ]}
+              >
+                <View style={styles.betweenRow}>
+                  <Text style={styles.orderCode}>{order.order_code}</Text>
+                  <View style={[styles.badge, { backgroundColor: colors.bg }]}>
+                    <Text style={[styles.badgeText, { color: colors.text }]}>
+                      {order.status}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.restName}>
+                  {order.restaurant?.name ?? "Restaurant"}
+                </Text>
+                <Text style={styles.meta}>
+                  {order.restaurant?.area ? `${order.restaurant.area} • ` : ""}
+                  {order.item_count}{" "}
+                  {order.item_count === 1 ? "item" : "items"}
+                </Text>
+
+                {order.status === "OUT_FOR_DELIVERY" &&
+                  order.otp_unlocked_at &&
+                  order.delivery_otp && (
+                    <View style={styles.otpPill}>
+                      <Text style={styles.otpPillText}>
+                        Delivery OTP: {order.delivery_otp}
+                      </Text>
+                    </View>
+                  )}
+
+                <View style={styles.divider} />
+
+                <View style={styles.betweenRow}>
+                  <Text style={styles.splitText}>
+                    Wallet {formatINR(order.wallet_used_paise)} • UPI{" "}
+                    {formatINR(order.upi_paid_paise)}
+                  </Text>
+                  <Text style={styles.totalText}>
+                    {formatINR(order.total_paise)}
+                  </Text>
+                </View>
+
+                <View style={styles.betweenRow}>
+                  <Text style={styles.timestamp}>
+                    {new Date(order.created_at).toLocaleString()}
+                  </Text>
+                  <View style={styles.trackCue}>
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        setHelpOrder(order);
+                      }}
+                      style={styles.helpBtnMini}
+                    >
+                      <Headphones size={12} color={COLORS.accent} />
+                      <Text style={styles.helpBtnMiniText}>Help</Text>
+                    </Pressable>
+                    <Text style={styles.trackCueText}>Track Order ›</Text>
+                  </View>
+                </View>
+              </Pressable>
+            );
+          })
+        )}
+      </ScrollView>
+
+      <Pressable
+        onPress={() => router.push("/(customer)/refund-policy")}
+        style={styles.policyFooter}
+      >
+        <Text style={styles.policyFooterText}>
+          Refund &amp; Cancellation Policy
+        </Text>
+      </Pressable>
+
+      <HelpSupportModal
+        visible={helpOrder !== null}
+        orderId={helpOrder?.id ?? null}
+        orderCode={helpOrder?.order_code ?? null}
+        onClose={() => setHelpOrder(null)}
+        onOrderRefresh={() => void loadOrders(true)}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  content: {
+    padding: 16,
+    gap: 12,
+    paddingBottom: 28,
+  },
+  centerBox: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 40,
+    gap: 10,
+  },
+  errorBox: {
+    backgroundColor: COLORS.dangerSoft,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.danger,
+    padding: 10,
+  },
+  errorText: {
+    color: COLORS.danger,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  emptyCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 24,
+    alignItems: "center",
+    gap: 8,
+  },
+  iconCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: COLORS.surfaceSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  title: {
+    color: COLORS.primary,
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  subtitle: {
+    color: COLORS.textMuted,
+    fontSize: 13,
+    textAlign: "center",
+    lineHeight: 19,
+  },
+  orderCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+    gap: 6,
+  },
+  orderCardPressed: {
+    opacity: 0.85,
+  },
+  trackCue: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  trackCueText: {
+    color: COLORS.accent,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  betweenRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  orderCode: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
+    fontFamily: "monospace",
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  badgeText: {
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  restName: {
+    color: COLORS.primary,
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  meta: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: COLORS.border,
+    marginVertical: 4,
+  },
+  splitText: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+  },
+  totalText: {
+    color: COLORS.primary,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  timestamp: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+  },
+  otpPill: {
+    alignSelf: "flex-start",
+    backgroundColor: COLORS.accentSoft,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 2,
+  },
+  otpPillText: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
+    fontFamily: "monospace",
+  },
+  helpBtnMini: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    backgroundColor: COLORS.accentSoft,
+    marginRight: 6,
+  },
+  helpBtnMiniText: {
+    color: COLORS.accent,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  policyFooter: {
+    alignItems: "center",
+    paddingVertical: 8,
+    backgroundColor: COLORS.white,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  policyFooterText: {
+    color: COLORS.accent,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+});

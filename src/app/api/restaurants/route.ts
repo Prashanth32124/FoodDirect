@@ -1,0 +1,155 @@
+import { NextResponse } from "next/server";
+import { haversineDistanceMeters } from "@/lib/geo";
+import { computeGstInclusivePaise } from "@/lib/gst";
+import { getPilotConfig } from "@/lib/pricing";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+interface PublicRestaurantDbRow {
+  id: string;
+  name: string;
+  area: string;
+  address: string;
+  lat: number;
+  lng: number;
+  is_open: boolean;
+  avg_prep_mins: number;
+  created_at: string;
+}
+
+export async function GET(request: Request) {
+  const pilot = getPilotConfig();
+  const url = new URL(request.url);
+  const rawLat = url.searchParams.get("lat");
+  const rawLng = url.searchParams.get("lng");
+
+  if ((rawLat !== null && rawLng === null) || (rawLat === null && rawLng !== null)) {
+    return NextResponse.json(
+      { error: "Provide both lat and lng query parameters.", code: "INVALID_COORDS" },
+      { status: 400 }
+    );
+  }
+
+  let userLat = pilot.centerLat;
+  let userLng = pilot.centerLng;
+
+  if (rawLat !== null && rawLng !== null) {
+    userLat = Number(rawLat);
+    userLng = Number(rawLng);
+    if (
+      !Number.isFinite(userLat) ||
+      userLat < -90 ||
+      userLat > 90 ||
+      !Number.isFinite(userLng) ||
+      userLng < -180 ||
+      userLng > 180
+    ) {
+      return NextResponse.json(
+        { error: "Invalid lat/lng coordinates.", code: "INVALID_COORDS" },
+        { status: 400 }
+      );
+    }
+  }
+
+  const admin = createAdminClient();
+
+  // CRITICAL: Project ONLY safe public columns.
+  // NEVER return qr_secret_token or pg_beneficiary_id.
+  const { data: rows, error: restError } = await admin
+    .from("restaurants")
+    .select("id, name, area, address, lat, lng, is_open, avg_prep_mins, created_at");
+
+  if (restError) {
+    return NextResponse.json(
+      { error: restError.message, code: "DB_ERROR" },
+      { status: 500 }
+    );
+  }
+
+  const { data: menuRows } = await admin
+    .from("menu_items")
+    .select("restaurant_id, name, category, is_veg, is_available, dine_in_price_paise");
+
+  interface MenuMetaRow {
+    restaurant_id: string;
+    name: string;
+    category: string;
+    is_veg: boolean;
+    is_available: boolean;
+    dine_in_price_paise: number;
+  }
+
+  const menuAgg = new Map<
+    string,
+    {
+      totalCount: number;
+      availCount: number;
+      minPricePaise: number | null;
+      allVeg: boolean;
+      categories: Set<string>;
+      dishNames: string[];
+    }
+  >();
+
+  for (const row of (menuRows ?? []) as MenuMetaRow[]) {
+    const current = menuAgg.get(row.restaurant_id) ?? {
+      totalCount: 0,
+      availCount: 0,
+      minPricePaise: null,
+      allVeg: true,
+      categories: new Set<string>(),
+      dishNames: [],
+    };
+    current.totalCount += 1;
+    // Compute pure-veg across ALL menu items so out-of-stock non-veg dishes
+    // never misclassify a mixed restaurant as Pure Veg.
+    if (!row.is_veg) current.allVeg = false;
+
+    if (row.is_available) {
+      const inclusivePaise = computeGstInclusivePaise(row.dine_in_price_paise);
+      current.availCount += 1;
+      current.minPricePaise =
+        current.minPricePaise === null
+          ? inclusivePaise
+          : Math.min(current.minPricePaise, inclusivePaise);
+      if (row.category) current.categories.add(row.category);
+      if (row.name) current.dishNames.push(row.name);
+    }
+    menuAgg.set(row.restaurant_id, current);
+  }
+
+  const restaurants = ((rows ?? []) as PublicRestaurantDbRow[])
+    .map((r) => {
+      const distanceMeters = Math.round(
+        haversineDistanceMeters(userLat, userLng, r.lat, r.lng)
+      );
+      const agg = menuAgg.get(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        area: r.area,
+        address: r.address,
+        lat: r.lat,
+        lng: r.lng,
+        is_open: r.is_open,
+        avg_prep_mins: r.avg_prep_mins,
+        distance_meters: distanceMeters,
+        verified_dine_in: true as const,
+        menu_item_count: agg?.availCount ?? 0,
+        min_price_paise: agg?.minPricePaise ?? null,
+        is_pure_veg: agg ? agg.totalCount > 0 && agg.allVeg : false,
+        categories: agg ? [...agg.categories].sort() : [],
+        dish_names: agg ? agg.dishNames : [],
+      };
+    })
+    .filter((r) => r.distance_meters <= pilot.maxRadiusMeters)
+    .sort((a, b) => a.distance_meters - b.distance_meters);
+
+  return NextResponse.json({
+    restaurants,
+    pilot_center: {
+      lat: pilot.centerLat,
+      lng: pilot.centerLng,
+      radius_km: pilot.radiusKm,
+    },
+  });
+}

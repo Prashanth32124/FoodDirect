@@ -1,0 +1,865 @@
+import "server-only";
+
+import crypto from "node:crypto";
+import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
+
+export type PaymentMode = "mock" | "sandbox" | "live";
+export type PaymentProvider = "instamojo" | "cashfree";
+
+export interface CheckoutSessionParams {
+  orderId: string;
+  orderCode: string;
+  amountPaise: number;
+  customerId: string;
+  customerPhone: string;
+  customerName?: string | null;
+  returnUrl?: string;
+  notifyUrl?: string;
+}
+
+export interface CheckoutSessionResult {
+  mode: PaymentMode;
+  provider?: PaymentProvider;
+  payment_session_id: string;
+  payment_url: string | null;
+  cf_order_id?: string | null;
+}
+
+export interface WalletTopupSessionParams {
+  topupOrderId: string;
+  amountPaise: number;
+  customerId: string;
+  customerPhone: string;
+  customerName?: string | null;
+  returnUrl?: string;
+  notifyUrl?: string;
+}
+
+export interface CashfreeOrderStatusResult {
+  order_id: string;
+  order_status: string;
+  order_amount_paise: number | null;
+  order_currency: string | null;
+  cf_order_id: string | null;
+}
+
+export const WEBHOOK_MAX_AGE_MS = 5 * 60 * 1000;
+export const WEBHOOK_MAX_FUTURE_MS = 2 * 60 * 1000;
+
+export function getPaymentMode(): PaymentMode {
+  const raw = (process.env.PAYMENT_MODE ?? "mock").trim().toLowerCase();
+  if (raw === "sandbox" || raw === "live") {
+    return raw;
+  }
+  return "mock";
+}
+
+export function getPaymentProvider(): PaymentProvider {
+  const raw = process.env.PAYMENT_PROVIDER?.trim().toLowerCase();
+  if (raw === "instamojo" || raw === "cashfree") {
+    return raw;
+  }
+  if (
+    process.env.INSTAMOJO_API_KEY?.trim() &&
+    process.env.INSTAMOJO_AUTH_TOKEN?.trim()
+  ) {
+    return "instamojo";
+  }
+  return "cashfree";
+}
+
+export function isMockPaymentCompleteAllowed(): boolean {
+  return getPaymentMode() === "mock";
+}
+
+export function getAppBaseUrl(requestOrigin?: string): string {
+  const envUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, "");
+  }
+  if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
+    return requestOrigin.replace(/\/+$/, "");
+  }
+  return "https://food-direct-rosy.vercel.app";
+}
+
+export function formatCashfreePhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (digits.length >= 10) {
+    return digits.slice(-10);
+  }
+  return digits || "9999999999";
+}
+
+function getCashfreeBaseUrl(mode: Exclude<PaymentMode, "mock">): string {
+  return mode === "live"
+    ? "https://api.cashfree.com/pg"
+    : "https://sandbox.cashfree.com/pg";
+}
+
+function getCashfreeCredentials(mode: Exclude<PaymentMode, "mock">): {
+  appId: string;
+  secretKey: string;
+} {
+  const appId = process.env.CASHFREE_APP_ID?.trim();
+  const secretKey = process.env.CASHFREE_SECRET_KEY?.trim();
+  if (!appId || !secretKey) {
+    throw new Error(
+      `Missing CASHFREE_APP_ID or CASHFREE_SECRET_KEY for PAYMENT_MODE=${mode}.`
+    );
+  }
+  return { appId, secretKey };
+}
+
+function getInstamojoBaseUrl(mode: Exclude<PaymentMode, "mock">): string {
+  return mode === "live"
+    ? "https://www.instamojo.com/api/1.1"
+    : "https://test.instamojo.com/api/1.1";
+}
+
+function getInstamojoCredentials(mode: Exclude<PaymentMode, "mock">): {
+  apiKey: string;
+  authToken: string;
+} {
+  const apiKey = process.env.INSTAMOJO_API_KEY?.trim();
+  const authToken = process.env.INSTAMOJO_AUTH_TOKEN?.trim();
+  if (!apiKey || !authToken) {
+    throw new Error(
+      `Missing INSTAMOJO_API_KEY or INSTAMOJO_AUTH_TOKEN for PAYMENT_MODE=${mode}.`
+    );
+  }
+  return { apiKey, authToken };
+}
+
+function getInstamojoSalt(): string {
+  const salt = process.env.INSTAMOJO_SALT?.trim();
+  if (!salt) {
+    throw new Error("Missing INSTAMOJO_SALT environment variable.");
+  }
+  return salt;
+}
+
+async function createInstamojoPaymentRequest(
+  params: CheckoutSessionParams,
+  mode: Exclude<PaymentMode, "mock">
+): Promise<CheckoutSessionResult> {
+  const { apiKey, authToken } = getInstamojoCredentials(mode);
+  const endpoint = `${getInstamojoBaseUrl(mode)}/payment-requests/`;
+  const amountRupeesStr = paiseToRupees(params.amountPaise);
+  const purpose = `FD ${params.orderCode}`.trim().slice(0, 30);
+
+  const form = new URLSearchParams();
+  form.set("purpose", purpose);
+  form.set("amount", amountRupeesStr);
+  form.set("phone", formatCashfreePhone(params.customerPhone));
+  if (params.customerName?.trim()) {
+    form.set("buyer_name", params.customerName.trim().slice(0, 100));
+  }
+  if (params.returnUrl) {
+    form.set("redirect_url", params.returnUrl);
+  }
+  if (params.notifyUrl) {
+    form.set("webhook", params.notifyUrl);
+  }
+  form.set("send_email", "False");
+  form.set("send_sms", "False");
+  form.set("allow_repeated_payments", "False");
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Api-Key": apiKey,
+      "X-Auth-Token": authToken,
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Instamojo payment request failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    success?: boolean;
+    message?: unknown;
+    payment_request?: {
+      id?: string;
+      longurl?: string;
+      status?: string;
+    };
+  };
+
+  const pr = data.payment_request;
+  if (!data.success || !pr?.id || !pr.longurl) {
+    throw new Error(
+      `Instamojo response invalid: ${JSON.stringify(data.message ?? data).slice(0, 240)}`
+    );
+  }
+
+  return {
+    mode,
+    provider: "instamojo",
+    payment_session_id: pr.id,
+    payment_url: pr.longurl,
+    cf_order_id: pr.id,
+  };
+}
+
+/**
+ * Creates a checkout session via the active provider (Instamojo or Cashfree),
+ * or returns a deterministic mock session in mock mode.
+ * Converts integer paise to an exact 2-decimal rupee string via paiseToRupees (zero floats).
+ */
+export async function createEscrowCheckoutSession(
+  params: CheckoutSessionParams
+): Promise<CheckoutSessionResult> {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+
+  const mode = getPaymentMode();
+  const provider = getPaymentProvider();
+  if (mode === "mock") {
+    return {
+      mode: "mock",
+      provider,
+      payment_session_id: `mock_sess_${params.orderId}`,
+      payment_url: null,
+      cf_order_id: null,
+    };
+  }
+
+  if (provider === "instamojo") {
+    return createInstamojoPaymentRequest(params, mode);
+  }
+
+  const { appId, secretKey } = getCashfreeCredentials(mode);
+  const endpoint = `${getCashfreeBaseUrl(mode)}/orders`;
+  const amountRupeesStr = paiseToRupees(params.amountPaise);
+
+  const orderMeta: Record<string, string> = {};
+  if (params.returnUrl) {
+    orderMeta.return_url = params.returnUrl;
+  }
+  if (params.notifyUrl) {
+    orderMeta.notify_url = params.notifyUrl;
+  }
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-version": "2023-08-01",
+      "x-client-id": appId,
+      "x-client-secret": secretKey,
+    },
+    body: JSON.stringify({
+      order_id: params.orderId,
+      order_amount: amountRupeesStr,
+      order_currency: "INR",
+      order_note: `Food Direct order ${params.orderCode}`,
+      customer_details: {
+        customer_id: params.customerId,
+        customer_phone: formatCashfreePhone(params.customerPhone),
+        ...(params.customerName ? { customer_name: params.customerName } : {}),
+      },
+      ...(Object.keys(orderMeta).length > 0 ? { order_meta: orderMeta } : {}),
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Cashfree order creation failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    cf_order_id?: string | number;
+    payment_session_id?: string;
+    payment_link?: string;
+    payments?: { url?: string };
+  };
+
+  if (!data.payment_session_id) {
+    throw new Error("Cashfree response missing payment_session_id.");
+  }
+
+  return {
+    mode,
+    provider: "cashfree",
+    payment_session_id: data.payment_session_id,
+    payment_url: data.payment_link ?? data.payments?.url ?? null,
+    cf_order_id:
+      data.cf_order_id !== undefined ? String(data.cf_order_id) : null,
+  };
+}
+
+/**
+ * Creates a real Cashfree PG order for a customer Wallet Top-Up.
+ * Strictly requires PAYMENT_MODE=sandbox or live.
+ */
+export async function createWalletTopupSession(
+  params: WalletTopupSessionParams
+): Promise<CheckoutSessionResult> {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+
+  const mode = getPaymentMode();
+  if (mode === "mock") {
+    throw new Error("createWalletTopupSession is unavailable when PAYMENT_MODE=mock.");
+  }
+
+  return createEscrowCheckoutSession({
+    orderId: params.topupOrderId,
+    orderCode: `WALLET ${params.topupOrderId.slice(0, 14)}`,
+    amountPaise: params.amountPaise,
+    customerId: params.customerId,
+    customerPhone: params.customerPhone,
+    customerName: params.customerName,
+    returnUrl: params.returnUrl,
+    notifyUrl: params.notifyUrl,
+  });
+}
+
+/**
+ * Queries Cashfree PG Get Order API to verify payment status server-side
+ * upon browser/mobile return redirect. Zero client trust.
+ */
+export async function fetchCashfreeOrderStatus(
+  orderId: string
+): Promise<CashfreeOrderStatusResult> {
+  const mode = getPaymentMode();
+  if (mode === "mock") {
+    throw new Error("fetchCashfreeOrderStatus is unavailable when PAYMENT_MODE=mock.");
+  }
+
+  const { appId, secretKey } = getCashfreeCredentials(mode);
+  const endpoint = `${getCashfreeBaseUrl(mode)}/orders/${encodeURIComponent(orderId)}`;
+
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers: {
+      "x-api-version": "2023-08-01",
+      "x-client-id": appId,
+      "x-client-secret": secretKey,
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Cashfree order status lookup failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    order_id?: string;
+    order_status?: string;
+    order_amount?: string | number;
+    order_currency?: string;
+    cf_order_id?: string | number;
+  };
+
+  let orderAmountPaise: number | null = null;
+  if (data.order_amount !== undefined && data.order_amount !== null) {
+    try {
+      orderAmountPaise = rupeesToPaise(String(data.order_amount));
+    } catch {
+      orderAmountPaise = null;
+    }
+  }
+
+  return {
+    order_id: data.order_id ?? orderId,
+    order_status: String(data.order_status ?? "ACTIVE").toUpperCase(),
+    order_amount_paise: orderAmountPaise,
+    order_currency:
+      typeof data.order_currency === "string"
+        ? data.order_currency.trim().toUpperCase()
+        : null,
+    cf_order_id:
+      data.cf_order_id !== undefined ? String(data.cf_order_id) : null,
+  };
+}
+
+/**
+ * Resolves the HMAC secret for Cashfree webhook verification.
+ * Prefers CASHFREE_WEBHOOK_SECRET; falls back to CASHFREE_SECRET_KEY since
+ * Cashfree PG signs webhooks using the Client Secret when no separate secret is set.
+ */
+function getWebhookSecret(): string {
+  const secret =
+    process.env.CASHFREE_WEBHOOK_SECRET?.trim() ||
+    process.env.CASHFREE_SECRET_KEY?.trim();
+  if (!secret) {
+    throw new Error(
+      "Missing CASHFREE_WEBHOOK_SECRET or CASHFREE_SECRET_KEY environment variable."
+    );
+  }
+  return secret;
+}
+
+/**
+ * Computes Cashfree HMAC-SHA256 webhook signature:
+ * Base64(HMAC-SHA256(timestamp + rawBody, secret))
+ */
+export function signWebhookPayload(rawBody: string, timestamp: string): string {
+  const secret = getWebhookSecret();
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}${rawBody}`, "utf8")
+    .digest("base64");
+}
+
+/**
+ * Verifies a Cashfree HMAC-SHA256 webhook signature using constant-time comparison.
+ * Explicitly checks buffer length equality BEFORE crypto.timingSafeEqual so
+ * malformed or mismatched-length signatures return false (HTTP 401) instead of throwing.
+ */
+export function verifyCashfreeWebhookSignature(
+  rawBody: string,
+  timestamp: string | null,
+  signature: string | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (
+    !timestamp ||
+    !signature ||
+    (!process.env.CASHFREE_WEBHOOK_SECRET?.trim() &&
+      !process.env.CASHFREE_SECRET_KEY?.trim())
+  ) {
+    return false;
+  }
+
+  // Enforce replay-protection freshness window on x-webhook-timestamp
+  const trimmedTs = timestamp.trim();
+  if (!/^\d{10,16}$/.test(trimmedTs)) {
+    return false;
+  }
+  const numericTs = Number(trimmedTs);
+  if (!Number.isFinite(numericTs) || numericTs <= 0) {
+    return false;
+  }
+  // Support both Unix epoch seconds (10 digits) and milliseconds (13+ digits)
+  const tsMs = trimmedTs.length <= 10 ? numericTs * 1000 : numericTs;
+  if (
+    tsMs < nowMs - WEBHOOK_MAX_AGE_MS ||
+    tsMs > nowMs + WEBHOOK_MAX_FUTURE_MS
+  ) {
+    return false;
+  }
+
+  let expected: string;
+  try {
+    expected = signWebhookPayload(rawBody, timestamp);
+  } catch {
+    return false;
+  }
+
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const providedBuf = Buffer.from(signature.trim(), "utf8");
+
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+/**
+ * Queries Instamojo v1.1 Payment Request API to verify payment status server-side
+ * upon browser/mobile return redirect. Zero client trust.
+ */
+export async function fetchInstamojoPaymentRequestStatus(
+  paymentRequestId: string
+): Promise<CashfreeOrderStatusResult> {
+  const mode = getPaymentMode();
+  if (mode === "mock") {
+    throw new Error(
+      "fetchInstamojoPaymentRequestStatus is unavailable when PAYMENT_MODE=mock."
+    );
+  }
+
+  const { apiKey, authToken } = getInstamojoCredentials(mode);
+  const endpoint = `${getInstamojoBaseUrl(mode)}/payment-requests/${encodeURIComponent(
+    paymentRequestId
+  )}/`;
+
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers: {
+      "X-Api-Key": apiKey,
+      "X-Auth-Token": authToken,
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Instamojo payment request lookup failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    success?: boolean;
+    payment_request?: {
+      id?: string;
+      amount?: string | number;
+      status?: string;
+      payments?: Array<{
+        payment_id?: string;
+        status?: string;
+        currency?: string;
+        amount?: string | number;
+      }>;
+    };
+  };
+
+  const pr = data.payment_request;
+  if (!data.success || !pr) {
+    throw new Error("Instamojo status response missing payment_request.");
+  }
+
+  const payments = Array.isArray(pr.payments) ? pr.payments : [];
+  const creditPayment = payments.find(
+    (p) => String(p.status ?? "").trim().toLowerCase() === "credit"
+  );
+  const prStatus = String(pr.status ?? "").trim().toLowerCase();
+
+  let orderStatus = "ACTIVE";
+  if (prStatus === "completed" || creditPayment) {
+    orderStatus = "PAID";
+  } else if (
+    prStatus === "expired" ||
+    prStatus === "terminated" ||
+    prStatus === "failed"
+  ) {
+    orderStatus = "EXPIRED";
+  }
+
+  const rawAmount = creditPayment?.amount ?? pr.amount;
+  let orderAmountPaise: number | null = null;
+  if (rawAmount !== undefined && rawAmount !== null) {
+    try {
+      orderAmountPaise = rupeesToPaise(String(rawAmount));
+    } catch {
+      orderAmountPaise = null;
+    }
+  }
+
+  const rawCurrency = creditPayment?.currency ?? "INR";
+
+  return {
+    order_id: pr.id ?? paymentRequestId,
+    order_status: orderStatus,
+    order_amount_paise: orderAmountPaise,
+    order_currency: String(rawCurrency).trim().toUpperCase(),
+    cf_order_id: creditPayment?.payment_id ?? pr.id ?? null,
+  };
+}
+
+/**
+ * Provider-agnostic server-side payment status lookup.
+ * Uses Instamojo payment_request.id when PAYMENT_PROVIDER=instamojo,
+ * otherwise falls back to Cashfree Get Order API.
+ */
+export async function fetchPaymentOrderStatus(
+  orderId: string,
+  gatewayRefId?: string | null
+): Promise<CashfreeOrderStatusResult> {
+  if (getPaymentProvider() === "instamojo") {
+    const refId = gatewayRefId?.trim();
+    if (!refId) {
+      throw new Error(
+        `Missing Instamojo payment_request_id for order ${orderId}.`
+      );
+    }
+    return fetchInstamojoPaymentRequestStatus(refId);
+  }
+  return fetchCashfreeOrderStatus(orderId);
+}
+
+function buildInstamojoMacMessage(fields: Record<string, string>): string {
+  const keys = Object.keys(fields)
+    .filter((k) => k.toLowerCase() !== "mac")
+    .sort((a, b) => {
+      const ak = a.toLowerCase();
+      const bk = b.toLowerCase();
+      if (ak < bk) return -1;
+      if (ak > bk) return 1;
+      return 0;
+    });
+
+  return keys.map((k) => fields[k] ?? "").join("|");
+}
+
+/**
+ * Computes Instamojo v1.1 webhook HMAC-SHA1 MAC (lowercase hex digest)
+ * over values sorted case-insensitively alphabetically by key (excluding `mac`),
+ * joined with "|".
+ */
+export function signInstamojoWebhook(fields: Record<string, string>): string {
+  const salt = getInstamojoSalt();
+  const message = buildInstamojoMacMessage(fields);
+  return crypto
+    .createHmac("sha1", salt)
+    .update(message, "utf8")
+    .digest("hex")
+    .toLowerCase();
+}
+
+/**
+ * Verifies an Instamojo v1.1 webhook form payload MAC using constant-time comparison.
+ * Checks buffer length equality BEFORE crypto.timingSafeEqual so malformed MACs
+ * return false (HTTP 401) instead of throwing.
+ */
+export function verifyInstamojoWebhookMac(rawFormBody: string): boolean {
+  if (!process.env.INSTAMOJO_SALT?.trim()) {
+    return false;
+  }
+
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(rawFormBody);
+  } catch {
+    return false;
+  }
+
+  const providedMac = params.get("mac")?.trim().toLowerCase();
+  if (!providedMac || !/^[a-f0-9]+$/.test(providedMac)) {
+    return false;
+  }
+
+  const fields: Record<string, string> = {};
+  for (const [key, value] of params.entries()) {
+    if (key.toLowerCase() === "mac") continue;
+    fields[key] = value;
+  }
+
+  let expectedMac: string;
+  try {
+    expectedMac = signInstamojoWebhook(fields);
+  } catch {
+    return false;
+  }
+
+  const expectedBuf = Buffer.from(expectedMac, "utf8");
+  const providedBuf = Buffer.from(providedMac, "utf8");
+
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+export interface GatewayRefundParams {
+  orderId: string;
+  pgPaymentSessionId: string | null;
+  amountPaise: number;
+  idempotencyKey: string;
+  reason: string;
+}
+
+export type GatewayRefundResult =
+  | {
+      ok: true;
+      provider: PaymentProvider;
+      gateway_refund_id: string;
+      rrn_number: string | null;
+    }
+  | {
+      ok: false;
+      manual_required: true;
+      reason: string;
+    };
+
+/**
+ * Initiates a real programmatic refund against the active payment gateway
+ * (Instamojo v1.1 or Cashfree PG) using integer paise converted safely via
+ * `paiseToRupees`. Never fabricates fake RRNs — returns `manual_required: true`
+ * when in mock mode, missing gateway ref, or if the gateway API rejects.
+ */
+export async function initiateGatewayRefund(
+  params: GatewayRefundParams
+): Promise<GatewayRefundResult> {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+
+  const mode = getPaymentMode();
+  const provider = getPaymentProvider();
+
+  if (mode === "mock") {
+    return {
+      ok: false,
+      manual_required: true,
+      reason:
+        "Programmatic refund unavailable in PAYMENT_MODE=mock; manual RRN entry required.",
+    };
+  }
+
+  const amountRupeesStr = paiseToRupees(params.amountPaise);
+
+  if (provider === "instamojo") {
+    if (!params.pgPaymentSessionId?.trim()) {
+      return {
+        ok: false,
+        manual_required: true,
+        reason:
+          "Missing Instamojo payment request reference; manual RRN entry required.",
+      };
+    }
+
+    try {
+      const status = await fetchInstamojoPaymentRequestStatus(
+        params.pgPaymentSessionId.trim()
+      );
+      const paymentId = status.cf_order_id;
+      if (
+        status.order_status !== "PAID" ||
+        !paymentId ||
+        paymentId === params.pgPaymentSessionId.trim()
+      ) {
+        return {
+          ok: false,
+          manual_required: true,
+          reason:
+            "Instamojo payment_id not found on completed payment request; manual RRN entry required.",
+        };
+      }
+
+      const { apiKey, authToken } = getInstamojoCredentials(mode);
+      const form = new URLSearchParams();
+      form.set("transaction_id", params.idempotencyKey.slice(0, 40));
+      form.set("payment_id", paymentId);
+      form.set("type", "QFL");
+      form.set("body", params.reason.slice(0, 200));
+      form.set("refund_amount", amountRupeesStr);
+
+      const response = await fetch(`${getInstamojoBaseUrl(mode)}/refunds/`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-Api-Key": apiKey,
+          "X-Auth-Token": authToken,
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          manual_required: true,
+          reason: `Instamojo refund API failed (${response.status}): ${errText.slice(0, 200)}`,
+        };
+      }
+
+      const data = (await response.json()) as {
+        success?: boolean;
+        refund?: { id?: string };
+      };
+      const refundId = data.refund?.id?.trim();
+      if (!data.success || !refundId) {
+        return {
+          ok: false,
+          manual_required: true,
+          reason:
+            "Instamojo refund API returned no refund ID; manual RRN entry required.",
+        };
+      }
+
+      return {
+        ok: true,
+        provider: "instamojo",
+        gateway_refund_id: refundId,
+        rrn_number: refundId,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        manual_required: true,
+        reason:
+          err instanceof Error
+            ? `Instamojo refund error: ${err.message}`
+            : "Instamojo refund error.",
+      };
+    }
+  }
+
+  // Cashfree PG refund API
+  try {
+    const { appId, secretKey } = getCashfreeCredentials(mode);
+    const refundId = params.idempotencyKey
+      .replace(/[^A-Za-z0-9_-]/g, "")
+      .slice(0, 40);
+    const response = await fetch(
+      `${getCashfreeBaseUrl(mode)}/orders/${encodeURIComponent(params.orderId)}/refunds`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-version": "2023-08-01",
+          "x-client-id": appId,
+          "x-client-secret": secretKey,
+        },
+        body: JSON.stringify({
+          refund_amount: amountRupeesStr,
+          refund_id: refundId,
+          refund_note: params.reason.slice(0, 200),
+        }),
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      return {
+        ok: false,
+        manual_required: true,
+        reason: `Cashfree refund API failed (${response.status}): ${errText.slice(0, 200)}`,
+      };
+    }
+
+    const data = (await response.json()) as {
+      cf_refund_id?: string | number;
+      refund_arn?: string | null;
+      refund_id?: string;
+    };
+    const rrn =
+      data.refund_arn?.trim() ||
+      (data.cf_refund_id !== undefined ? String(data.cf_refund_id) : null) ||
+      data.refund_id?.trim() ||
+      null;
+    if (!rrn) {
+      return {
+        ok: false,
+        manual_required: true,
+        reason:
+          "Cashfree refund API returned no ARN/refund ID; manual RRN entry required.",
+      };
+    }
+
+    return {
+      ok: true,
+      provider: "cashfree",
+      gateway_refund_id:
+        data.cf_refund_id !== undefined ? String(data.cf_refund_id) : rrn,
+      rrn_number: rrn,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      manual_required: true,
+      reason:
+        err instanceof Error
+          ? `Cashfree refund error: ${err.message}`
+          : "Cashfree refund error.",
+    };
+  }
+}

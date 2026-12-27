@@ -1,0 +1,440 @@
+import "server-only";
+
+import { haversineDistanceMeters } from "@/lib/geo";
+import { computeGst5Paise } from "@/lib/gst";
+import { assertPositiveInt } from "@/lib/money";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { MenuItemRow, RestaurantRow } from "@/types/database";
+
+export const BASE_DELIVERY_FEE_PAISE = 2500; // ₹25.00 up to 2000m
+export const BASE_DELIVERY_DISTANCE_METERS = 2000;
+export const EXTRA_DISTANCE_STEP_METERS = 500;
+export const EXTRA_DISTANCE_STEP_FEE_PAISE = 400; // +₹4.00 per started 500m (₹8/km)
+export const PLATFORM_FEE_PAISE = 0; // Default ₹0.00 handling fee (configurable via PLATFORM_FEE_PAISE env var)
+
+/**
+ * Reads PLATFORM_FEE_PAISE strictly as a non-negative safe integer (zero floats).
+ * Defaults to 0 paise when unset or invalid.
+ */
+export function getPlatformFeePaise(): number {
+  const raw = process.env.PLATFORM_FEE_PAISE?.trim();
+  if (!raw || !/^\d+$/.test(raw)) {
+    return PLATFORM_FEE_PAISE;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : PLATFORM_FEE_PAISE;
+}
+
+export const MAX_QUOTE_ITEMS = 30;
+export const MAX_ITEM_QTY = 50;
+
+export type PricingErrorCode =
+  | "INVALID_INPUT"
+  | "RESTAURANT_NOT_FOUND"
+  | "RESTAURANT_CLOSED"
+  | "OUT_OF_PILOT_ZONE"
+  | "OUT_OF_DELIVERY_RANGE"
+  | "ITEM_NOT_FOUND"
+  | "CROSS_RESTAURANT_ITEM"
+  | "ITEM_UNAVAILABLE";
+
+export class PricingError extends Error {
+  readonly status: 400 | 404;
+  readonly code: PricingErrorCode;
+
+  constructor(status: 400 | 404, code: PricingErrorCode, message: string) {
+    super(message);
+    this.name = "PricingError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface PilotConfig {
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  maxRadiusMeters: number;
+}
+
+export function getPilotConfig(): PilotConfig {
+  const centerLat = Number(process.env.PILOT_CENTER_LAT ?? "16.4971");
+  const centerLng = Number(process.env.PILOT_CENTER_LNG ?? "80.6560");
+  const radiusKm = Number(process.env.PILOT_RADIUS_KM ?? "2.5");
+
+  const safeLat =
+    Number.isFinite(centerLat) && centerLat >= -90 && centerLat <= 90
+      ? centerLat
+      : 16.4971;
+  const safeLng =
+    Number.isFinite(centerLng) && centerLng >= -180 && centerLng <= 180
+      ? centerLng
+      : 80.656;
+  const safeRadiusKm =
+    Number.isFinite(radiusKm) && radiusKm > 0 ? radiusKm : 2.5;
+
+  return {
+    centerLat: safeLat,
+    centerLng: safeLng,
+    radiusKm: safeRadiusKm,
+    maxRadiusMeters: Math.round(safeRadiusKm * 1000),
+  };
+}
+
+/**
+ * Pure integer-paise delivery fee calculation:
+ * - Up to 2,000m: ₹25.00 (2500 paise)
+ * - Above 2,000m: +₹4.00 (400 paise) per additional 500m started
+ */
+export function calculateDeliveryFeePaise(distanceMeters: number): number {
+  if (
+    typeof distanceMeters !== "number" ||
+    !Number.isSafeInteger(distanceMeters) ||
+    distanceMeters < 0
+  ) {
+    throw new RangeError(
+      "distanceMeters must be a non-negative safe integer."
+    );
+  }
+
+  if (distanceMeters <= BASE_DELIVERY_DISTANCE_METERS) {
+    return BASE_DELIVERY_FEE_PAISE;
+  }
+
+  const extraMeters = distanceMeters - BASE_DELIVERY_DISTANCE_METERS;
+  const extraSteps = Math.floor(
+    (extraMeters + EXTRA_DISTANCE_STEP_METERS - 1) / EXTRA_DISTANCE_STEP_METERS
+  );
+
+  return BASE_DELIVERY_FEE_PAISE + extraSteps * EXTRA_DISTANCE_STEP_FEE_PAISE;
+}
+
+/**
+ * Computes road distance in meters between two coordinates.
+ * Uses Google Maps Distance Matrix API when GOOGLE_MAPS_API_KEY is configured,
+ * otherwise falls back cleanly to Math.round(haversine * 1.25).
+ */
+export async function computeRoadDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): Promise<number> {
+  const straightMeters = haversineDistanceMeters(lat1, lng1, lat2, lng2);
+  if (straightMeters === 0) {
+    return 0;
+  }
+
+  const apiKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      const url =
+        "https://maps.googleapis.com/maps/api/distancematrix/json" +
+        `?origins=${encodeURIComponent(`${lat1},${lng1}`)}` +
+        `&destinations=${encodeURIComponent(`${lat2},${lng2}`)}` +
+        "&mode=driving" +
+        `&key=${encodeURIComponent(apiKey)}`;
+
+      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      if (response.ok) {
+        const json = (await response.json()) as {
+          rows?: Array<{
+            elements?: Array<{
+              status?: string;
+              distance?: { value?: number };
+            }>;
+          }>;
+        };
+        const element = json.rows?.[0]?.elements?.[0];
+        const value = element?.distance?.value;
+        if (
+          element?.status === "OK" &&
+          typeof value === "number" &&
+          Number.isFinite(value) &&
+          value >= 0
+        ) {
+          return Math.round(value);
+        }
+      }
+    } catch {
+      // Fall back gracefully to Haversine road approximation
+    }
+  }
+
+  return Math.round(straightMeters * 1.25);
+}
+
+export interface QuoteItemInput {
+  menu_item_id: string;
+  qty: number;
+}
+
+export interface QuoteItemSnapshot {
+  menu_item_id: string;
+  name: string;
+  category: string;
+  is_veg: boolean;
+  qty: number;
+  unit_base_price_paise: number;
+  unit_gst_paise: number;
+  unit_price_paise: number;
+  line_base_paise: number;
+  line_gst_paise: number;
+  line_total_paise: number;
+}
+
+export interface AuthoritativeQuote {
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_area: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  distance_meters: number;
+  estimated_mins: number;
+  food_base_paise: number;
+  food_gst_paise: number;
+  food_subtotal_paise: number;
+  delivery_base_paise: number;
+  delivery_gst_paise: number;
+  delivery_fee_paise: number;
+  platform_fee_paise: number;
+  total_paise: number;
+  items: QuoteItemSnapshot[];
+}
+
+export interface BuildQuoteInput {
+  restaurantId: string;
+  items: QuoteItemInput[];
+  deliveryLat: number;
+  deliveryLng: number;
+}
+
+/**
+ * Computes an authoritative server-side pricing quote strictly from database
+ * `menu_items.dine_in_price_paise` values. Never trusts client-supplied prices.
+ *
+ * Geofencing uses straight-line Haversine distance against PILOT_RADIUS_KM so the
+ * 1.25x road multiplier does not reject customers living at 2.1–2.4 km.
+ * Road distance is used for delivery fee calculation and ETA.
+ */
+export async function buildAuthoritativeQuote(
+  input: BuildQuoteInput
+): Promise<AuthoritativeQuote> {
+  if (input.items.length < 1 || input.items.length > MAX_QUOTE_ITEMS) {
+    throw new PricingError(
+      400,
+      "INVALID_INPUT",
+      `Cart must contain between 1 and ${MAX_QUOTE_ITEMS} items.`
+    );
+  }
+
+  // Merge duplicate menu_item_id entries safely
+  const qtyByItemId = new Map<string, number>();
+  for (const line of input.items) {
+    assertPositiveInt(line.qty, "qty");
+    const nextQty = (qtyByItemId.get(line.menu_item_id) ?? 0) + line.qty;
+    if (nextQty > MAX_ITEM_QTY) {
+      throw new PricingError(
+        400,
+        "INVALID_INPUT",
+        `Maximum quantity per item is ${MAX_ITEM_QTY}.`
+      );
+    }
+    qtyByItemId.set(line.menu_item_id, nextQty);
+  }
+
+  const pilot = getPilotConfig();
+  const admin = createAdminClient();
+
+  const { data: restaurantData, error: restError } = await admin
+    .from("restaurants")
+    .select("id, name, area, lat, lng, is_open, avg_prep_mins")
+    .eq("id", input.restaurantId)
+    .maybeSingle();
+
+  if (restError) {
+    throw new Error(`Failed to fetch restaurant for quote: ${restError.message}`);
+  }
+
+  const restaurant = restaurantData as Pick<
+    RestaurantRow,
+    "id" | "name" | "area" | "lat" | "lng" | "is_open" | "avg_prep_mins"
+  > | null;
+
+  if (!restaurant) {
+    throw new PricingError(
+      404,
+      "RESTAURANT_NOT_FOUND",
+      "Restaurant not found."
+    );
+  }
+
+  if (!restaurant.is_open) {
+    throw new PricingError(
+      400,
+      "RESTAURANT_CLOSED",
+      `${restaurant.name} is currently closed.`
+    );
+  }
+
+  // Straight-line Haversine geofence check (Tweak #1)
+  const distanceFromPilotCenter = haversineDistanceMeters(
+    pilot.centerLat,
+    pilot.centerLng,
+    input.deliveryLat,
+    input.deliveryLng
+  );
+  if (distanceFromPilotCenter > pilot.maxRadiusMeters) {
+    throw new PricingError(
+      400,
+      "OUT_OF_PILOT_ZONE",
+      `Delivery location is outside the ${pilot.radiusKm} km Vijayawada pilot zone.`
+    );
+  }
+
+  const straightDistanceFromRestaurant = haversineDistanceMeters(
+    restaurant.lat,
+    restaurant.lng,
+    input.deliveryLat,
+    input.deliveryLng
+  );
+  if (straightDistanceFromRestaurant > pilot.maxRadiusMeters) {
+    throw new PricingError(
+      400,
+      "OUT_OF_DELIVERY_RANGE",
+      `Delivery address is beyond ${pilot.radiusKm} km from ${restaurant.name}.`
+    );
+  }
+
+  const itemIds = [...qtyByItemId.keys()];
+  const { data: menuData, error: menuError } = await admin
+    .from("menu_items")
+    .select(
+      "id, restaurant_id, name, category, is_veg, dine_in_price_paise, is_available"
+    )
+    .in("id", itemIds);
+
+  if (menuError) {
+    throw new Error(`Failed to fetch menu items for quote: ${menuError.message}`);
+  }
+
+  const itemMap = new Map<
+    string,
+    Pick<
+      MenuItemRow,
+      | "id"
+      | "restaurant_id"
+      | "name"
+      | "category"
+      | "is_veg"
+      | "dine_in_price_paise"
+      | "is_available"
+    >
+  >();
+
+  for (const row of (menuData ?? []) as Pick<
+    MenuItemRow,
+    | "id"
+    | "restaurant_id"
+    | "name"
+    | "category"
+    | "is_veg"
+    | "dine_in_price_paise"
+    | "is_available"
+  >[]) {
+    itemMap.set(row.id, row);
+  }
+
+  const snapshots: QuoteItemSnapshot[] = [];
+  let foodBasePaise = 0;
+  let foodGstPaise = 0;
+
+  for (const [menuItemId, qty] of qtyByItemId.entries()) {
+    const dbItem = itemMap.get(menuItemId);
+    if (!dbItem) {
+      throw new PricingError(
+        400,
+        "ITEM_NOT_FOUND",
+        `Menu item ${menuItemId} does not exist.`
+      );
+    }
+
+    if (dbItem.restaurant_id !== restaurant.id) {
+      throw new PricingError(
+        400,
+        "CROSS_RESTAURANT_ITEM",
+        `Item "${dbItem.name}" does not belong to ${restaurant.name}.`
+      );
+    }
+
+    if (!dbItem.is_available) {
+      throw new PricingError(
+        400,
+        "ITEM_UNAVAILABLE",
+        `Item "${dbItem.name}" is currently out of stock.`
+      );
+    }
+
+    assertPositiveInt(dbItem.dine_in_price_paise, "dine_in_price_paise");
+
+    const unitBasePricePaise = dbItem.dine_in_price_paise;
+    const unitGstPaise = computeGst5Paise(unitBasePricePaise);
+    const unitPricePaise = unitBasePricePaise + unitGstPaise;
+    const lineBasePaise = unitBasePricePaise * qty;
+    const lineGstPaise = computeGst5Paise(lineBasePaise);
+    const lineTotalPaise = lineBasePaise + lineGstPaise;
+    assertPositiveInt(lineTotalPaise, "line_total_paise");
+    foodBasePaise += lineBasePaise;
+    foodGstPaise += lineGstPaise;
+
+    snapshots.push({
+      menu_item_id: dbItem.id,
+      name: dbItem.name,
+      category: dbItem.category,
+      is_veg: dbItem.is_veg,
+      qty,
+      unit_base_price_paise: unitBasePricePaise,
+      unit_gst_paise: unitGstPaise,
+      unit_price_paise: unitPricePaise,
+      line_base_paise: lineBasePaise,
+      line_gst_paise: lineGstPaise,
+      line_total_paise: lineTotalPaise,
+    });
+  }
+
+  const foodSubtotalPaise = foodBasePaise + foodGstPaise;
+  const roadDistanceMeters = await computeRoadDistanceMeters(
+    restaurant.lat,
+    restaurant.lng,
+    input.deliveryLat,
+    input.deliveryLng
+  );
+  const deliveryBasePaise = calculateDeliveryFeePaise(roadDistanceMeters);
+  const deliveryGstPaise = computeGst5Paise(deliveryBasePaise);
+  const deliveryFeePaise = deliveryBasePaise + deliveryGstPaise;
+  const platformFeePaise = getPlatformFeePaise();
+  const totalPaise = foodSubtotalPaise + deliveryFeePaise + platformFeePaise;
+  assertPositiveInt(totalPaise, "total_paise");
+
+  const estimatedMins =
+    restaurant.avg_prep_mins + Math.max(5, Math.ceil(roadDistanceMeters / 350));
+
+  return {
+    restaurant_id: restaurant.id,
+    restaurant_name: restaurant.name,
+    restaurant_area: restaurant.area,
+    delivery_lat: input.deliveryLat,
+    delivery_lng: input.deliveryLng,
+    distance_meters: roadDistanceMeters,
+    estimated_mins: estimatedMins,
+    food_base_paise: foodBasePaise,
+    food_gst_paise: foodGstPaise,
+    food_subtotal_paise: foodSubtotalPaise,
+    delivery_base_paise: deliveryBasePaise,
+    delivery_gst_paise: deliveryGstPaise,
+    delivery_fee_paise: deliveryFeePaise,
+    platform_fee_paise: platformFeePaise,
+    total_paise: totalPaise,
+    items: snapshots,
+  };
+}

@@ -1,0 +1,211 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  fetchPaymentOrderStatus,
+  getPaymentMode,
+  getPaymentProvider,
+} from "@/lib/payments/provider";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { creditWalletAtomic } from "@/lib/wallet";
+import type { WalletTopupStatus } from "@/types/database";
+
+const verifyTopupSchema = z.object({
+  topup_order_id: z.string().regex(/^topup_[a-f0-9]{32}$/),
+});
+
+interface TopupRow {
+  id: string;
+  user_id: string;
+  amount_paise: number;
+  status: WalletTopupStatus;
+  payment_session_id: string | null;
+  cf_order_id: string | null;
+}
+
+export async function POST(request: Request) {
+  try {
+    const user = await requireRole(request, ["customer"]);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body.", code: "INVALID_JSON" },
+        { status: 400 }
+      );
+    }
+
+    const parsed = verifyTopupSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: "Invalid topup_order_id.",
+          code: "VALIDATION_ERROR",
+          issues: parsed.error.issues,
+        },
+        { status: 400 }
+      );
+    }
+
+    const admin = createAdminClient();
+    const { data: topupData, error: fetchError } = await admin
+      .from("wallet_topup_orders")
+      .select("id, user_id, amount_paise, status, payment_session_id, cf_order_id")
+      .eq("id", parsed.data.topup_order_id)
+      .maybeSingle();
+
+    if (fetchError) {
+      return NextResponse.json(
+        { error: fetchError.message, code: "DB_ERROR" },
+        { status: 500 }
+      );
+    }
+
+    const topup = topupData as TopupRow | null;
+    if (!topup) {
+      return NextResponse.json(
+        { error: "Wallet top-up order not found.", code: "TOPUP_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    if (topup.user_id !== user.id) {
+      return NextResponse.json(
+        { error: "Not authorized to verify this top-up.", code: "FORBIDDEN" },
+        { status: 403 }
+      );
+    }
+
+    // Already paid: crash-heal idempotent credit safely and return
+    if (topup.status === "PAID") {
+      await creditWalletAtomic({
+        userId: topup.user_id,
+        amountPaise: topup.amount_paise,
+        entryType: "CREDIT",
+        orderId: null,
+        note: `Wallet top-up via Cashfree (${topup.id})`,
+        idempotencyKey: `cf_topup_${topup.id}`,
+      });
+
+      return NextResponse.json(
+        {
+          topup_order_id: topup.id,
+          status: "PAID",
+          credited: true,
+          amount_paise: topup.amount_paise,
+        },
+        { status: 200 }
+      );
+    }
+
+    if (topup.status === "FAILED") {
+      return NextResponse.json(
+        {
+          topup_order_id: topup.id,
+          status: "FAILED",
+          credited: false,
+          amount_paise: topup.amount_paise,
+        },
+        { status: 200 }
+      );
+    }
+
+    if (getPaymentMode() === "mock") {
+      return NextResponse.json(
+        {
+          topup_order_id: topup.id,
+          status: topup.status,
+          credited: false,
+          amount_paise: topup.amount_paise,
+        },
+        { status: 200 }
+      );
+    }
+
+    const providerLabel =
+      getPaymentProvider() === "instamojo" ? "Instamojo" : "Cashfree";
+    const cfStatus = await fetchPaymentOrderStatus(
+      topup.id,
+      topup.payment_session_id ?? topup.cf_order_id
+    );
+
+    if (cfStatus.order_status === "PAID") {
+      if (
+        cfStatus.order_amount_paise !== null &&
+        cfStatus.order_amount_paise !== topup.amount_paise
+      ) {
+        return NextResponse.json(
+          {
+            error: `${providerLabel} paid amount does not match top-up amount.`,
+            code: "AMOUNT_MISMATCH",
+          },
+          { status: 400 }
+        );
+      }
+
+      await admin
+        .from("wallet_topup_orders")
+        .update({
+          status: "PAID",
+          ...(cfStatus.cf_order_id ? { cf_order_id: cfStatus.cf_order_id } : {}),
+        })
+        .eq("id", topup.id)
+        .eq("status", "PENDING");
+
+      // Same idempotency key `cf_topup_<id>` as webhook -> zero double-credit
+      await creditWalletAtomic({
+        userId: topup.user_id,
+        amountPaise: topup.amount_paise,
+        entryType: "CREDIT",
+        orderId: null,
+        note: `Wallet top-up via ${providerLabel} (${topup.id})`,
+        idempotencyKey: `cf_topup_${topup.id}`,
+      });
+
+      return NextResponse.json(
+        {
+          topup_order_id: topup.id,
+          status: "PAID",
+          credited: true,
+          amount_paise: topup.amount_paise,
+        },
+        { status: 200 }
+      );
+    }
+
+    if (
+      cfStatus.order_status === "EXPIRED" ||
+      cfStatus.order_status === "TERMINATED"
+    ) {
+      await admin
+        .from("wallet_topup_orders")
+        .update({ status: "FAILED" })
+        .eq("id", topup.id)
+        .eq("status", "PENDING");
+
+      return NextResponse.json(
+        {
+          topup_order_id: topup.id,
+          status: "FAILED",
+          credited: false,
+          amount_paise: topup.amount_paise,
+        },
+        { status: 200 }
+      );
+    }
+
+    return NextResponse.json(
+      {
+        topup_order_id: topup.id,
+        status: "PENDING",
+        credited: false,
+        amount_paise: topup.amount_paise,
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    return authErrorResponse(error);
+  }
+}

@@ -1,0 +1,186 @@
+import { NextResponse } from "next/server";
+import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  expireUnconfirmedOrders,
+  UNPAID_ORDER_EXPIRY_MS,
+} from "@/lib/orders/expire";
+import { canRevealDeliveryOtpToCustomer } from "@/lib/orders/otp-gate";
+import { canExposeDriverContactToCustomer } from "@/lib/orders/privacy";
+import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { OrderRow } from "@/types/database";
+
+export async function GET(request: Request) {
+  try {
+    const user = await requireRole(request, ["customer", "admin"]);
+    const admin = createAdminClient();
+
+    const ordersSelectCols =
+      "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, distance_meters, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, qr_scanned_at, delivered_at, merchant_deadline_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, handover_photo_url, all_items_confirmed, handover_mode, otp_unlocked_at, otp_verified_at, cancel_stage, created_at, updated_at";
+
+    const { data: orders, error } = await admin
+      .from("orders")
+      .select(ordersSelectCols)
+      .eq("customer_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(30);
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message, code: "DB_ERROR" },
+        { status: 500 }
+      );
+    }
+
+    let orderList = (orders ?? []) as OrderRow[];
+
+    // Lazy expiry only when this customer has an overdue PAID_ESCROW or stale CREATED order
+    const nowMs = Date.now();
+    const hasExpirableOrder = orderList.some(
+      (o) =>
+        (o.status === "PAID_ESCROW" &&
+          Boolean(o.merchant_deadline_at) &&
+          Date.parse(o.merchant_deadline_at as string) < nowMs) ||
+        (o.status === "CREATED" &&
+          Date.parse(o.created_at) < nowMs - UNPAID_ORDER_EXPIRY_MS)
+    );
+    if (hasExpirableOrder) {
+      await expireUnconfirmedOrders({ customerId: user.id }).catch((err) => {
+        console.warn("[FoodDirect][OrdersList] lazy expire error:", err);
+      });
+      const { data: refreshed } = await admin
+        .from("orders")
+        .select(ordersSelectCols)
+        .eq("customer_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (refreshed) {
+        orderList = refreshed as OrderRow[];
+      }
+    }
+    const restaurantIds = [...new Set(orderList.map((o) => o.restaurant_id))];
+    const orderIds = orderList.map((o) => o.id);
+
+    const restaurantMap = new Map<
+      string,
+      { id: string; name: string; area: string; lat?: number; lng?: number }
+    >();
+    if (restaurantIds.length > 0) {
+      const { data: rests } = await admin
+        .from("restaurants")
+        .select("id, name, area, lat, lng")
+        .in("id", restaurantIds);
+
+      for (const r of (rests ?? []) as {
+        id: string;
+        name: string;
+        area: string;
+        lat?: number;
+        lng?: number;
+      }[]) {
+        restaurantMap.set(r.id, r);
+      }
+    }
+
+    const activeDriverIds = [
+      ...new Set(
+        orderList
+          .filter(
+            (o) =>
+              o.driver_id &&
+              canExposeDriverContactToCustomer(
+                o.status,
+                o.customer_id === user.id,
+                true
+              )
+          )
+          .map((o) => o.driver_id as string)
+      ),
+    ];
+
+    const driverContactMap = new Map<
+      string,
+      { full_name: string | null; phone: string | null }
+    >();
+    if (activeDriverIds.length > 0) {
+      const { data: driverUsers } = await admin
+        .from("users")
+        .select("id, full_name, phone")
+        .in("id", activeDriverIds);
+
+      for (const du of (driverUsers ?? []) as Array<{
+        id: string;
+        full_name: string | null;
+        phone: string | null;
+      }>) {
+        driverContactMap.set(du.id, {
+          full_name: du.full_name ?? null,
+          phone: du.phone ?? null,
+        });
+      }
+    }
+
+    const itemCounts = new Map<string, number>();
+    if (orderIds.length > 0) {
+      const { data: itemRows } = await admin
+        .from("order_items")
+        .select("order_id, qty")
+        .in("order_id", orderIds);
+
+      for (const row of (itemRows ?? []) as { order_id: string; qty: number }[]) {
+        itemCounts.set(row.order_id, (itemCounts.get(row.order_id) ?? 0) + row.qty);
+      }
+    }
+
+    // STRICT SECURITY RULE: Only query/return OTPs for orders explicitly unlocked via Path 1 or Path 2
+    const unlockedOtpIds = orderList
+      .filter((o) => canRevealDeliveryOtpToCustomer(o, user.id))
+      .map((o) => o.id);
+
+    const otpMap = new Map<string, string>();
+    if (unlockedOtpIds.length > 0) {
+      const { data: otpRows } = await admin
+        .from("order_delivery_otps")
+        .select("order_id, otp_code")
+        .in("order_id", unlockedOtpIds);
+
+      for (const row of (otpRows ?? []) as { order_id: string; otp_code: string }[]) {
+        otpMap.set(row.order_id, row.otp_code);
+      }
+    }
+
+    const signedOrders = await Promise.all(
+      orderList.map(async (order) => {
+        const exposeDriver =
+          order.driver_id &&
+          canExposeDriverContactToCustomer(
+            order.status,
+            order.customer_id === user.id,
+            true
+          );
+        const driverContact = exposeDriver
+          ? driverContactMap.get(order.driver_id as string)
+          : undefined;
+        const allowOtp = canRevealDeliveryOtpToCustomer(order, user.id);
+        return signOrderEvidencePhotos(admin, {
+          ...order,
+          driver_arrived_at: order.driver_arrived_at ?? null,
+          pickup_bill_photo_url: order.pickup_bill_photo_url ?? null,
+          handover_photo_url: order.handover_photo_url ?? null,
+          all_items_confirmed: Boolean(order.all_items_confirmed),
+          handover_mode: order.handover_mode ?? null,
+          otp_unlocked_at: order.otp_unlocked_at ?? null,
+          driver_name: driverContact?.full_name ?? null,
+          driver_phone: driverContact?.phone ?? null,
+          delivery_otp: allowOtp ? (otpMap.get(order.id) ?? null) : null,
+          restaurant: restaurantMap.get(order.restaurant_id) ?? null,
+          item_count: itemCounts.get(order.id) ?? 0,
+        });
+      })
+    );
+
+    return NextResponse.json({ orders: signedOrders });
+  } catch (error) {
+    return authErrorResponse(error);
+  }
+}

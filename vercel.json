@@ -1,0 +1,16 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/order-sla-monitor",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/orders/expire-unconfirmed",
+      "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/admin/payouts/retry-pending",
+      "schedule": "30 2 * * *"
+    }
+  ]
+}

@@ -1,0 +1,269 @@
+import { NextResponse } from "next/server";
+import { authErrorResponse, requireRole } from "@/lib/auth";
+import { canExposeCustomerContactToDriver } from "@/lib/orders/privacy";
+import { formatOrderPayoutIdempotencyKey } from "@/lib/payments/payouts";
+import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { OrderStatus } from "@/types/database";
+
+const DRIVER_ACTIVE_STATUSES: OrderStatus[] = [
+  "DRIVER_ASSIGNED",
+  "DRIVER_AT_RESTAURANT",
+  "QR_SCANNED_PAID",
+  "OUT_FOR_DELIVERY",
+];
+
+interface SafeDriverOrderRow {
+  id: string;
+  order_code: string;
+  customer_id?: string | null;
+  restaurant_id: string;
+  driver_id: string | null;
+  status: OrderStatus;
+  delivery_address: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  distance_meters: number;
+  delivery_base_paise?: number | null;
+  delivery_fee_paise: number;
+  food_base_paise?: number | null;
+  food_subtotal_paise: number;
+  qr_scanned_at: string | null;
+  merchant_ready_at?: string | null;
+  driver_arrived_at?: string | null;
+  pickup_bill_photo_url?: string | null;
+  pickup_photo_meta?: Record<string, unknown> | null;
+  handover_photo_url?: string | null;
+  handover_photo_meta?: Record<string, unknown> | null;
+  dispute_open_bag_photo_url?: string | null;
+  dispute_open_bag_photo_meta?: Record<string, unknown> | null;
+  all_items_confirmed?: boolean;
+  handover_mode?: string | null;
+  otp_unlocked_at?: string | null;
+  doorstep_dispute_json?: Record<string, unknown> | null;
+  deadlock_escalated_at?: string | null;
+  created_at: string;
+}
+
+interface SafeRestaurantRow {
+  id: string;
+  name: string;
+  area: string;
+  address: string;
+  lat: number;
+  lng: number;
+}
+
+export async function GET(request: Request) {
+  try {
+    const user = await requireRole(request, ["driver"]);
+    const admin = createAdminClient();
+
+    const { data: profileData } = await admin
+      .from("driver_profiles")
+      .select("user_id, vehicle_number, is_online, current_lat, current_lng, last_ping_at")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    const profile = {
+      is_online: Boolean(profileData?.is_online),
+      vehicle_number: (profileData?.vehicle_number as string | null) ?? null,
+    };
+
+    // Active order assigned to this driver (no delivery_otp exposed)
+    const { data: activeRows } = await admin
+      .from("orders")
+      .select(
+        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, distance_meters, delivery_base_paise, delivery_fee_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, pickup_photo_meta, handover_photo_url, handover_photo_meta, dispute_open_bag_photo_url, dispute_open_bag_photo_meta, all_items_confirmed, handover_mode, otp_unlocked_at, doorstep_dispute_json, deadlock_escalated_at, created_at"
+      )
+      .eq("driver_id", user.id)
+      .in("status", DRIVER_ACTIVE_STATUSES)
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    const activeRaw = ((activeRows ?? []) as SafeDriverOrderRow[])[0] ?? null;
+
+    // Safeguard #3: return empty available_jobs when driver is offline
+    let availableRaw: SafeDriverOrderRow[] = [];
+    if (profile.is_online) {
+      // ONLY return CONFIRMED unassigned jobs — NEVER PAID_ESCROW or CREATED!
+      const { data: openRows, error: openError } = await admin
+        .from("orders")
+        .select(
+          "id, order_code, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, distance_meters, delivery_base_paise, delivery_fee_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, created_at"
+        )
+        .eq("status", "CONFIRMED")
+        .order("created_at", { ascending: true })
+        .limit(20);
+
+      if (openError) {
+        return NextResponse.json(
+          { error: openError.message, code: "DB_ERROR" },
+          { status: 500 }
+        );
+      }
+
+      availableRaw = ((openRows ?? []) as SafeDriverOrderRow[]).filter(
+        (o) => o.status === "CONFIRMED" && o.driver_id === null
+      );
+    }
+
+    const allOrders = activeRaw ? [activeRaw, ...availableRaw] : availableRaw;
+    const restaurantIds = [...new Set(allOrders.map((o) => o.restaurant_id))];
+    const orderIds = allOrders.map((o) => o.id);
+
+    const restaurantMap = new Map<string, SafeRestaurantRow>();
+    if (restaurantIds.length > 0) {
+      // Safe columns ONLY — never qr_secret_token or pg_beneficiary_id
+      const { data: restRows } = await admin
+        .from("restaurants")
+        .select("id, name, area, address, lat, lng")
+        .in("id", restaurantIds);
+
+      for (const r of (restRows ?? []) as SafeRestaurantRow[]) {
+        restaurantMap.set(r.id, r);
+      }
+    }
+
+    const itemCounts = new Map<string, number>();
+    const itemsByOrder = new Map<
+      string,
+      Array<{ id: string; item_name_snapshot: string; qty: number; unit_price_paise: number }>
+    >();
+    if (orderIds.length > 0) {
+      const { data: itemRows } = await admin
+        .from("order_items")
+        .select("id, order_id, item_name_snapshot, qty, unit_price_paise")
+        .in("order_id", orderIds);
+
+      for (const row of (itemRows ?? []) as {
+        id: string;
+        order_id: string;
+        item_name_snapshot: string;
+        qty: number;
+        unit_price_paise: number;
+      }[]) {
+        itemCounts.set(row.order_id, (itemCounts.get(row.order_id) ?? 0) + row.qty);
+        const list = itemsByOrder.get(row.order_id) ?? [];
+        list.push({
+          id: row.id,
+          item_name_snapshot: row.item_name_snapshot,
+          qty: row.qty,
+          unit_price_paise: row.unit_price_paise,
+        });
+        itemsByOrder.set(row.order_id, list);
+      }
+    }
+
+    let activePayoutRef: string | null = null;
+    let activePayoutStatus: string | null = null;
+    let activeCustomerName: string | null = null;
+    let activeCustomerPhone: string | null = null;
+    if (activeRaw) {
+      const payoutKey = formatOrderPayoutIdempotencyKey(activeRaw.id);
+      const { data: transferData } = await admin
+        .from("payout_transfers")
+        .select("pg_transfer_ref, status")
+        .eq("idempotency_key", payoutKey)
+        .maybeSingle();
+
+      if (transferData) {
+        activePayoutRef =
+          (transferData.pg_transfer_ref as string | null) ?? null;
+        activePayoutStatus = (transferData.status as string | null) ?? null;
+      }
+
+      // Privacy gate: ONLY expose customer contact to assigned driver during OUT_FOR_DELIVERY
+      if (
+        activeRaw.customer_id &&
+        canExposeCustomerContactToDriver(
+          activeRaw.status,
+          activeRaw.driver_id === user.id
+        )
+      ) {
+        const { data: custData } = await admin
+          .from("users")
+          .select("full_name, phone")
+          .eq("id", activeRaw.customer_id)
+          .maybeSingle();
+
+        if (custData) {
+          activeCustomerName = (custData.full_name as string | null) ?? null;
+          activeCustomerPhone = (custData.phone as string | null) ?? null;
+        }
+      }
+    }
+
+    const enrich = (order: SafeDriverOrderRow, includeItems = false) => {
+      const exposeCustomer =
+        includeItems &&
+        canExposeCustomerContactToDriver(
+          order.status,
+          order.driver_id === user.id
+        );
+      return {
+        id: order.id,
+        order_code: order.order_code,
+        status: order.status,
+        delivery_address: order.delivery_address,
+        delivery_lat: order.delivery_lat,
+        delivery_lng: order.delivery_lng,
+        distance_meters: order.distance_meters,
+        delivery_base_paise:
+          typeof order.delivery_base_paise === "number"
+            ? order.delivery_base_paise
+            : order.delivery_fee_paise,
+        delivery_fee_paise: order.delivery_fee_paise,
+        food_base_paise:
+          typeof order.food_base_paise === "number" && order.food_base_paise > 0
+            ? order.food_base_paise
+            : order.food_subtotal_paise,
+        food_subtotal_paise: order.food_subtotal_paise,
+        qr_scanned_at: order.qr_scanned_at,
+        merchant_ready_at: order.merchant_ready_at ?? null,
+        driver_arrived_at: includeItems ? (order.driver_arrived_at ?? null) : null,
+        ...(includeItems
+          ? {
+              pickup_bill_photo_url: order.pickup_bill_photo_url ?? null,
+              pickup_photo_meta: order.pickup_photo_meta ?? null,
+              handover_photo_url: order.handover_photo_url ?? null,
+              handover_photo_meta: order.handover_photo_meta ?? null,
+              dispute_open_bag_photo_url:
+                order.dispute_open_bag_photo_url ?? null,
+              dispute_open_bag_photo_meta:
+                order.dispute_open_bag_photo_meta ?? null,
+              all_items_confirmed: Boolean(order.all_items_confirmed),
+              handover_mode: order.handover_mode ?? null,
+              otp_unlocked_at: order.otp_unlocked_at ?? null,
+              doorstep_dispute_json: order.doorstep_dispute_json ?? null,
+              deadlock_escalated_at: order.deadlock_escalated_at ?? null,
+            }
+          : {}),
+        customer_name: exposeCustomer ? activeCustomerName : null,
+        customer_phone: exposeCustomer ? activeCustomerPhone : null,
+        item_count: itemCounts.get(order.id) ?? 0,
+        ...(includeItems
+          ? {
+              items: itemsByOrder.get(order.id) ?? [],
+              payout_transfer_ref: activePayoutRef,
+              payout_status: activePayoutStatus,
+            }
+          : {}),
+        created_at: order.created_at,
+        restaurant: restaurantMap.get(order.restaurant_id) ?? null,
+      };
+    };
+
+    const enrichedActive = activeRaw
+      ? await signOrderEvidencePhotos(admin, enrich(activeRaw, true))
+      : null;
+
+    return NextResponse.json({
+      profile,
+      active_order: enrichedActive,
+      available_jobs: availableRaw.map((o) => enrich(o, false)),
+    });
+  } catch (error) {
+    return authErrorResponse(error);
+  }
+}

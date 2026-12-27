@@ -1,0 +1,4334 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowRight,
+  BellRing,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  KeyRound,
+  Loader2,
+  LogOut,
+  MapPin,
+  Minus,
+  Navigation,
+  Phone,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShoppingBag,
+  User,
+  Wallet,
+  X,
+  XCircle,
+} from "lucide-react";
+import { ActiveOrderStickyBanner } from "@/components/customer/ActiveOrderStickyBanner";
+import { CravingCarousel } from "@/components/customer/CravingCarousel";
+import { FilterPills, type FilterKey } from "@/components/customer/FilterPills";
+import { HelpSupportModal } from "@/components/customer/HelpSupportModal";
+import { LiveOrderMap } from "@/components/customer/LiveOrderMap";
+import {
+  RefundTrackerCard,
+  type RefundTicketSummary,
+} from "@/components/customer/RefundTrackerCard";
+import {
+  RestaurantCard,
+  type RestaurantCardData,
+} from "@/components/customer/RestaurantCard";
+import {
+  RestaurantMenuView,
+  type CartEntry,
+  type MenuDishItem,
+} from "@/components/customer/RestaurantMenuView";
+import {
+  composeFullAddress,
+  detectPresentAddress,
+  loadSavedCustomerLocation,
+  PILOT_CENTER_LAT,
+  PILOT_CENTER_LNG,
+  PILOT_RADIUS_METERS,
+  saveCustomerLocation,
+  type CustomerLocation,
+} from "@/lib/browser-geo";
+import { CRAVINGS } from "@/lib/food-catalog";
+import { haversineDistanceMeters } from "@/lib/geo";
+import { formatINR, rupeesToPaise } from "@/lib/money";
+import {
+  ACTIVE_BANNER_STATUSES,
+  sanitizeTelHref,
+} from "@/lib/orders/privacy";
+import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  playChimeBeep,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from "@/lib/web-alert";
+import type { OrderStatus } from "@/types/database";
+
+interface LocationPreset {
+  label: string;
+  address: string;
+  lat: number;
+  lng: number;
+}
+
+const PILOT_PRESETS: LocationPreset[] = [
+  {
+    label: "Benz Circle",
+    address: "MG Road, Benz Circle, Vijayawada",
+    lat: 16.4971,
+    lng: 80.656,
+  },
+  {
+    label: "Labbipet",
+    address: "Tikkle Road, Labbipet, Vijayawada",
+    lat: 16.5018,
+    lng: 80.6485,
+  },
+  {
+    label: "Patamata",
+    address: "High School Road, Patamata, Vijayawada",
+    lat: 16.4932,
+    lng: 80.6625,
+  },
+];
+
+interface MeState {
+  user: {
+    id: string;
+    phone: string;
+    full_name: string | null;
+    role: string;
+  };
+  wallet: {
+    cached_balance_paise: number;
+    held_balance_paise: number;
+  };
+}
+
+interface ServerQuote {
+  restaurant_id: string;
+  restaurant_name: string;
+  distance_meters: number;
+  estimated_mins: number;
+  food_subtotal_paise: number;
+  delivery_fee_paise: number;
+  platform_fee_paise: number;
+  total_paise: number;
+}
+
+interface OrderSummary {
+  id: string;
+  order_code: string;
+  driver_id?: string | null;
+  status: string;
+  delivery_lat?: number;
+  delivery_lng?: number;
+  distance_meters?: number;
+  wallet_used_paise: number;
+  upi_paid_paise: number;
+  total_paise: number;
+  delivery_otp: string | null;
+  driver_arrived_at?: string | null;
+  pickup_bill_photo_url?: string | null;
+  handover_photo_url?: string | null;
+  all_items_confirmed?: boolean;
+  handover_mode?: string | null;
+  otp_unlocked_at?: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
+  item_count: number;
+  created_at: string;
+  restaurant: {
+    id: string;
+    name: string;
+    area: string;
+    lat?: number;
+    lng?: number;
+  } | null;
+}
+
+interface TaxInvoicePayload {
+  invoice_number: string;
+  order_code: string;
+  issued_at: string;
+  operator_legal_name?: string;
+  operator_trade_name?: string;
+  udyam_number?: string;
+  operator_gstin?: string;
+  place_of_supply?: string;
+  food_sac_code?: string;
+  delivery_sac_code?: string;
+  platform_fee_sac_code?: string;
+  restaurant_name: string;
+  restaurant_area: string;
+  delivery_address: string;
+  items: Array<{
+    name: string;
+    qty: number;
+    taxable_paise: number;
+    gst_paise: number;
+    total_paise: number;
+  }>;
+  delivery: {
+    taxable_paise: number;
+    gst_paise: number;
+    total_paise: number;
+  };
+  platform_fee_paise: number;
+  total_taxable_paise: number;
+  food_cgst_paise: number;
+  food_sgst_paise: number;
+  delivery_cgst_paise: number;
+  delivery_sgst_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  total_gst_paise: number;
+  grand_total_paise: number;
+  section_9_5_note: string;
+}
+
+interface OrderDetailPayload {
+  order: {
+    id: string;
+    order_code: string;
+    driver_id: string | null;
+    status: string;
+    delivery_address: string;
+    delivery_lat: number;
+    delivery_lng: number;
+    food_subtotal_paise: number;
+    delivery_fee_paise: number;
+    platform_fee_paise: number;
+    wallet_used_paise: number;
+    upi_paid_paise: number;
+    total_paise: number;
+    delivery_otp: string | null;
+    otp_type?: string | null;
+    merchant_ready_at?: string | null;
+    driver_arrived_at?: string | null;
+    pickup_bill_photo_url?: string | null;
+    handover_photo_url?: string | null;
+    dispute_open_bag_photo_url?: string | null;
+    all_items_confirmed?: boolean;
+    handover_mode?: string | null;
+    otp_unlocked_at?: string | null;
+    otp_verified_at?: string | null;
+    doorstep_dispute_json?: {
+      action: "PARTIAL_REFUND" | "FULL_REJECT";
+      affected_items: Array<{ item_name: string; qty: number }>;
+    } | null;
+    driver_name?: string | null;
+    driver_phone?: string | null;
+    cancel_stage: string | null;
+    created_at: string;
+  };
+  items: Array<{
+    id: string;
+    item_name_snapshot: string;
+    qty: number;
+    unit_price_paise: number;
+  }>;
+  restaurant: {
+    id: string;
+    name: string;
+    area: string;
+    lat?: number;
+    lng?: number;
+  } | null;
+  driver_location?: {
+    lat: number;
+    lng: number;
+    heading: number | null;
+    updated_at: string | null;
+    is_stale: boolean;
+  } | null;
+  cancel_policy: {
+    can_cancel: boolean;
+    stage: "STAGE_1_FREE" | "STAGE_2_PENALTY" | "LOCKED";
+    estimated_refund_paise: number;
+    cancellation_fee_paise?: number;
+    driver_travel_comp_paise: number;
+    restaurant_food_retained_paise: number;
+    delay_90m_unlocked?: boolean;
+    summary: string;
+  };
+  refund_tickets?: RefundTicketSummary[];
+  tax_invoice?: TaxInvoicePayload;
+}
+
+interface WalletPayload {
+  cached_balance_paise: number;
+  held_balance_paise: number;
+  payment_mode?: "mock" | "sandbox" | "live";
+  payment_provider?: "instamojo" | "cashfree";
+  ledger: Array<{
+    id: string;
+    entry_type: string;
+    amount_paise: number;
+    balance_after_paise: number;
+    note: string | null;
+    created_at: string;
+  }>;
+}
+
+const CART_STORAGE_KEY = "fd_customer_cart_v1";
+
+interface SavedCartPayload {
+  rest: { id: string; name: string };
+  items: CartEntry[];
+}
+
+function loadSavedCart(): SavedCartPayload | null {
+  try {
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedCartPayload>;
+    if (
+      !parsed.rest ||
+      typeof parsed.rest.id !== "string" ||
+      typeof parsed.rest.name !== "string" ||
+      !Array.isArray(parsed.items)
+    ) {
+      return null;
+    }
+    const cleanItems: CartEntry[] = parsed.items
+      .filter(
+        (i): i is CartEntry =>
+          Boolean(i) &&
+          typeof i.menu_item_id === "string" &&
+          typeof i.name === "string" &&
+          typeof i.dine_in_price_paise === "number" &&
+          typeof i.is_veg === "boolean" &&
+          typeof i.qty === "number" &&
+          Number.isFinite(i.qty) &&
+          i.qty >= 1
+      )
+      .map((i) => ({ ...i, qty: Math.min(50, Math.floor(i.qty)) }));
+    if (cleanItems.length === 0) return null;
+    return { rest: { id: parsed.rest.id, name: parsed.rest.name }, items: cleanItems };
+  } catch {
+    return null;
+  }
+}
+
+function saveCartToStorage(rest: { id: string; name: string }, items: CartEntry[]) {
+  try {
+    window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ rest, items }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearSavedCart() {
+  try {
+    window.localStorage.removeItem(CART_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function makeClientIdempotencyKey(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const TERMINAL_STATUSES = new Set([
+  "DELIVERED",
+  "CANCELLED_FREE",
+  "CANCELLED_POST_ACCEPT",
+]);
+
+const PROGRESS_STEPS = [
+  { key: "paid", label: "Order Paid" },
+  { key: "check", label: "Restaurant Check" },
+  { key: "prep", label: "Preparing" },
+  { key: "driver", label: "Driver Assigned" },
+  { key: "counter", label: "Paid at Counter" },
+  { key: "out", label: "Out for Delivery" },
+  { key: "done", label: "Delivered" },
+];
+
+function getStepState(status: string): { completed: number; active: number } {
+  switch (status) {
+    case "CREATED":
+      return { completed: 0, active: 0 };
+    case "PAID_ESCROW":
+      return { completed: 1, active: 1 };
+    case "CONFIRMED":
+      return { completed: 2, active: 2 };
+    case "DRIVER_ASSIGNED":
+      return { completed: 3, active: 3 };
+    case "DRIVER_AT_RESTAURANT":
+    case "QR_SCANNED_PAID":
+      return { completed: 4, active: 4 };
+    case "OUT_FOR_DELIVERY":
+      return { completed: 5, active: 5 };
+    case "DELIVERED":
+      return { completed: 7, active: -1 };
+    default:
+      return { completed: 0, active: -1 };
+  }
+}
+
+function statusPillClass(status: string): string {
+  if (
+    status === "DELIVERED" ||
+    status === "PAID_ESCROW" ||
+    status === "CONFIRMED" ||
+    status === "QR_SCANNED_PAID"
+  ) {
+    return "bg-[#00A859]/10 text-[#008F4C] border-[#00A859]/25";
+  }
+  if (status.startsWith("CANCELLED")) {
+    return "bg-[#D32F2F]/10 text-[#D32F2F] border-[#D32F2F]/25";
+  }
+  if (status === "CREATED") {
+    return "bg-[#F4F5F7] text-[#686B78] border-[#EAECEF]";
+  }
+  return "bg-[#1BA672]/10 text-[#0F8A65] border-[#1BA672]/25";
+}
+
+function ledgerPillClass(entryType: string): string {
+  if (
+    entryType === "CREDIT" ||
+    entryType === "RELEASE" ||
+    entryType === "DRIVER_EARNING"
+  ) {
+    return "bg-[#00A859]/10 text-[#008F4C] border-[#00A859]/25";
+  }
+  if (entryType === "HOLD" || entryType === "TRAVEL_COMP") {
+    return "bg-[#F4F5F7] text-[#111827] border-[#EAECEF]";
+  }
+  return "bg-[#F4F5F7] text-[#686B78] border-[#EAECEF]";
+}
+
+export function CustomerWebApp({
+  mockModeEnabled,
+  paymentMode = "mock",
+  initialMe,
+}: {
+  mockModeEnabled: boolean;
+  paymentMode?: "mock" | "sandbox" | "live";
+  initialMe?: MeState | null;
+}) {
+  const [tab, setTab] = useState<"explore" | "orders" | "wallet">("explore");
+  const [me, setMe] = useState<MeState | null>(initialMe ?? null);
+  const [authLoaded, setAuthLoaded] = useState(initialMe !== undefined);
+
+  const [detectedLocation, setDetectedLocation] =
+    useState<CustomerLocation | null>(null);
+  const [draftLocation, setDraftLocation] = useState<CustomerLocation | null>(
+    null
+  );
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [locationSheetOpen, setLocationSheetOpen] = useState(false);
+  const [detectingGps, setDetectingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsWarning, setGpsWarning] = useState<string | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const [restaurants, setRestaurants] = useState<RestaurantCardData[]>([]);
+  const [restLoading, setRestLoading] = useState(true);
+  const [restError, setRestError] = useState<string | null>(null);
+  const [restSearch, setRestSearch] = useState("");
+  const [selectedCraving, setSelectedCraving] = useState<string | null>(null);
+  const [activeFilters, setActiveFilters] = useState<Set<FilterKey>>(
+    () => new Set()
+  );
+
+  const [selectedRest, setSelectedRest] = useState<RestaurantCardData | null>(
+    null
+  );
+  const [menuItems, setMenuItems] = useState<MenuDishItem[]>([]);
+  const [menuLoading, setMenuLoading] = useState(false);
+
+  const [cartRest, setCartRest] = useState<{ id: string; name: string } | null>(
+    null
+  );
+  const [cartItems, setCartItems] = useState<CartEntry[]>([]);
+  const [pendingCartReplace, setPendingCartReplace] = useState<{
+    rest: RestaurantCardData;
+    item: MenuDishItem;
+  } | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [useWallet, setUseWallet] = useState(true);
+  const [quote, setQuote] = useState<ServerQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+
+  const [mockPayModal, setMockPayModal] = useState<{
+    orderId: string;
+    orderCode: string;
+    upiPayablePaise: number;
+  } | null>(null);
+  const [mockPayBusy, setMockPayBusy] = useState(false);
+
+  const [orders, setOrders] = useState<OrderSummary[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [trackingOrderId, setTrackingOrderId] = useState<string | null>(null);
+  const [trackingDetail, setTrackingDetail] =
+    useState<OrderDetailPayload | null>(null);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [bannerDriverLocation, setBannerDriverLocation] =
+    useState<OrderDetailPayload["driver_location"]>(null);
+  const [arrivalHighlightOrderId, setArrivalHighlightOrderId] = useState<
+    string | null
+  >(null);
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("unsupported");
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
+
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpOrderCtx, setHelpOrderCtx] = useState<{
+    id: string;
+    code: string;
+    driverPhone?: string | null;
+    refundTickets?: RefundTicketSummary[];
+  } | null>(null);
+  const [packedPhotoOpen, setPackedPhotoOpen] = useState(false);
+  const [issueModalOpen, setIssueModalOpen] = useState(false);
+  const [issueAction, setIssueAction] = useState<"PARTIAL_REFUND" | "FULL_REJECT">("PARTIAL_REFUND");
+  const [issueSelectedIds, setIssueSelectedIds] = useState<string[]>([]);
+  const [issueNotes, setIssueNotes] = useState("");
+  const [gateDropModalOpen, setGateDropModalOpen] = useState(false);
+  const [handoverBusy, setHandoverBusy] = useState(false);
+  const [handoverError, setHandoverError] = useState<string | null>(null);
+  const [orderingHours, setOrderingHours] = useState<{
+    ordering_open: boolean;
+    reason: string | null;
+    last_checkout_time?: string;
+    support_close_time?: string;
+  } | null>(null);
+
+  const [walletData, setWalletData] = useState<WalletPayload | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [toppingUp, setToppingUp] = useState(false);
+  const [walletMsg, setWalletMsg] = useState<string | null>(null);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [customTopupRupees, setCustomTopupRupees] = useState("");
+
+  const placingRef = useRef(false);
+  const mockTopUpRef = useRef(false);
+  const gatewayTopUpRef = useRef(false);
+  const cartHydratedRef = useRef(false);
+  const checkoutIdempRef = useRef<{ sig: string; key: string } | null>(null);
+  const trackingInFlightRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const prevArrivedByOrderRef = useRef<Map<string, string | null>>(new Map());
+  const arrivedAlertedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    void fetch("/api/settings/ordering-hours", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json && typeof json.ordering_open === "boolean") {
+          setOrderingHours(json);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleConfirmAllItems = async (orderId: string) => {
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/confirm-items`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not unlock OTP.");
+      await loadOrderDetail(orderId);
+      void loadOrders();
+    } catch (err) {
+      setHandoverError(err instanceof Error ? err.message : "Failed to unlock OTP.");
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
+
+  const handleReportDoorstepIssue = async (orderId: string) => {
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/doorstep-issue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: issueAction,
+          affected_item_ids:
+            issueAction === "FULL_REJECT" ? [] : issueSelectedIds,
+          ...(issueNotes.trim() ? { notes: issueNotes.trim() } : {}),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not report issue.");
+      setIssueModalOpen(false);
+      setIssueNotes("");
+      await loadOrderDetail(orderId);
+    } catch (err) {
+      setHandoverError(err instanceof Error ? err.message : "Failed to report issue.");
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
+
+  const handleConfirmGateDrop = async (orderId: string) => {
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/waive-gate-drop`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accepted_waiver: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not waive gate drop.");
+      setGateDropModalOpen(false);
+      await loadOrderDetail(orderId);
+    } catch (err) {
+      setHandoverError(err instanceof Error ? err.message : "Failed to confirm gate drop.");
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
+
+  const loadMe = useCallback(async () => {
+    try {
+      const res = await fetch("/api/me", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (res.ok) {
+        setMe((await res.json()) as MeState);
+      } else if (res.status === 401 || res.status === 403) {
+        setMe(null);
+      }
+    } catch {
+      // Preserve current session state on transient network errors
+    } finally {
+      setAuthLoaded(true);
+    }
+  }, []);
+
+  const loadRestaurants = useCallback(async (lat: number, lng: number) => {
+    setRestLoading(true);
+    setRestError(null);
+    try {
+      const res = await fetch(`/api/restaurants?lat=${lat}&lng=${lng}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (!res.ok)
+        throw new Error(json.error ?? "Failed to load restaurants.");
+      setRestaurants((json.restaurants ?? []) as RestaurantCardData[]);
+    } catch (err) {
+      setRestError(
+        err instanceof Error ? err.message : "Failed to load restaurants."
+      );
+    } finally {
+      setRestLoading(false);
+    }
+  }, []);
+
+  const triggerArrivalAlert = useCallback(
+    (orderId: string, orderCode: string) => {
+      if (arrivedAlertedRef.current.has(orderId)) return;
+      arrivedAlertedRef.current.add(orderId);
+      setArrivalHighlightOrderId(orderId);
+
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (AudioCtx && !audioCtxRef.current) {
+          audioCtxRef.current = new AudioCtx();
+        }
+        playChimeBeep(audioCtxRef.current);
+      } catch {
+        // Ignore browser autoplay restrictions
+      }
+
+      sendBrowserNotification(
+        `Rider has arrived! (${orderCode})`,
+        "Your rider has arrived at your doorstep! Open Food Direct to inspect your order and unlock your Delivery OTP."
+      );
+
+      window.setTimeout(() => {
+        setArrivalHighlightOrderId((curr) => (curr === orderId ? null : curr));
+      }, 10_000);
+    },
+    []
+  );
+
+  const observeArrivalTransition = useCallback(
+    (
+      orderId: string,
+      orderCode: string,
+      nextArrivedAt: string | null | undefined
+    ) => {
+      const normalized = nextArrivedAt ?? null;
+      const hadPrev = prevArrivedByOrderRef.current.has(orderId);
+      const prev = prevArrivedByOrderRef.current.get(orderId) ?? null;
+      prevArrivedByOrderRef.current.set(orderId, normalized);
+      if (hadPrev && !prev && normalized) {
+        triggerArrivalAlert(orderId, orderCode);
+      }
+    },
+    [triggerArrivalAlert]
+  );
+
+  const handleEnableArrivalAlerts = useCallback(async () => {
+    const permission = await requestBrowserNotificationPermission();
+    setNotifPermission(permission);
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx && !audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      playChimeBeep(audioCtxRef.current);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPermission(Notification.permission);
+    }
+  }, []);
+
+  const loadOrders = useCallback(async () => {
+    if (!me || me.user.role !== "customer") return;
+    setOrdersLoading(true);
+    try {
+      const res = await fetch("/api/orders", { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json();
+        const nextOrders = (json.orders ?? []) as OrderSummary[];
+        for (const o of nextOrders) {
+          observeArrivalTransition(
+            o.id,
+            o.order_code,
+            o.driver_arrived_at
+          );
+        }
+        setOrders(nextOrders);
+      }
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, [me, observeArrivalTransition]);
+
+  const loadWallet = useCallback(async () => {
+    if (!me || me.user.role !== "customer") return;
+    setWalletLoading(true);
+    try {
+      const res = await fetch("/api/wallet", { cache: "no-store" });
+      if (res.ok) {
+        setWalletData((await res.json()) as WalletPayload);
+      }
+    } finally {
+      setWalletLoading(false);
+    }
+  }, [me]);
+
+  const loadOrderDetail = useCallback(
+    async (orderId: string, silent = false) => {
+      if (silent && trackingInFlightRef.current) return;
+      trackingInFlightRef.current = true;
+      if (!silent) setTrackingLoading(true);
+      try {
+        const res = await fetch(`/api/orders/${orderId}`, { cache: "no-store" });
+        if (res.ok) {
+          const detail = (await res.json()) as OrderDetailPayload;
+          observeArrivalTransition(
+            detail.order.id,
+            detail.order.order_code,
+            detail.order.driver_arrived_at
+          );
+          setTrackingDetail(detail);
+          setBannerDriverLocation(detail.driver_location ?? null);
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === detail.order.id
+                ? {
+                    ...o,
+                    status: detail.order.status,
+                    driver_id: detail.order.driver_id,
+                    driver_arrived_at: detail.order.driver_arrived_at ?? null,
+                    driver_name: detail.order.driver_name ?? null,
+                    driver_phone: detail.order.driver_phone ?? null,
+                    delivery_otp: detail.order.delivery_otp ?? o.delivery_otp,
+                  }
+                : o
+            )
+          );
+        }
+      } finally {
+        trackingInFlightRef.current = false;
+        if (!silent) setTrackingLoading(false);
+      }
+    },
+    [observeArrivalTransition]
+  );
+
+  useEffect(() => {
+    void loadMe();
+
+    if (
+      !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    ) {
+      return;
+    }
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((event) => {
+        if (
+          event === "SIGNED_IN" ||
+          event === "TOKEN_REFRESHED" ||
+          event === "USER_UPDATED"
+        ) {
+          void loadMe();
+        }
+      });
+      return () => {
+        subscription.unsubscribe();
+      };
+    } catch {
+      return;
+    }
+  }, [loadMe]);
+
+  // Hydrate persisted present address and cart from localStorage after mount (SSR-safe)
+  useEffect(() => {
+    const saved = loadSavedCustomerLocation();
+    if (saved) {
+      setDetectedLocation(saved);
+      setDeliveryAddress(composeFullAddress(saved));
+    }
+    const savedCart = loadSavedCart();
+    if (savedCart) {
+      setCartRest(savedCart.rest);
+      setCartItems(savedCart.items);
+    }
+    cartHydratedRef.current = true;
+  }, []);
+
+  // Persist cart changes to localStorage so browsing logged out survives /login redirect
+  useEffect(() => {
+    if (!cartHydratedRef.current) return;
+    if (cartRest && cartItems.length > 0) {
+      saveCartToStorage(cartRest, cartItems);
+    } else {
+      clearSavedCart();
+    }
+  }, [cartRest, cartItems]);
+
+  // Verify payment gateway redirect return params (`wallet_topup_id` or `payment_order_id`)
+  useEffect(() => {
+    if (!me || me.user.role !== "customer") return;
+    const params = new URLSearchParams(window.location.search);
+    const topupId = params.get("wallet_topup_id");
+    const paymentOrderId = params.get("payment_order_id");
+    if (!topupId && !paymentOrderId) return;
+
+    void (async () => {
+      if (topupId) {
+        setTab("wallet");
+        setWalletMsg("Verifying payment status...");
+        try {
+          const res = await fetch("/api/wallet/topup/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ topup_order_id: topupId }),
+          });
+          const json = await res.json();
+          if (res.ok && json.credited) {
+            setWalletMsg(
+              `Added ${formatINR(json.amount_paise as number)} to your Food Direct Wallet.`
+            );
+          } else if (res.ok && json.status === "FAILED") {
+            setWalletMsg(
+              "Payment was cancelled or failed. No amount was added."
+            );
+          } else {
+            setWalletMsg(
+              json.error ??
+                "Verification is pending confirmation from Instamojo. Refresh in a moment."
+            );
+          }
+          await Promise.all([loadMe(), loadWallet()]);
+        } catch {
+          setWalletMsg("Could not verify status right now. Please refresh.");
+        }
+      } else if (paymentOrderId) {
+        try {
+          const res = await fetch(
+            `/api/orders/${encodeURIComponent(paymentOrderId)}/verify-payment`,
+            {
+              method: "POST",
+            }
+          );
+          const json = (await res.json().catch(() => ({}))) as {
+            paid?: boolean;
+            status?: string;
+          };
+
+          if (res.ok && json.paid) {
+            setCartItems([]);
+            setCartRest(null);
+            clearSavedCart();
+            checkoutIdempRef.current = null;
+            setSelectedRest(null);
+            setTab("orders");
+            await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+            setTrackingOrderId(paymentOrderId);
+            await loadOrderDetail(paymentOrderId);
+          } else {
+            // Release any held refund credits on an abandoned CREATED order
+            if (res.ok && json.status === "CREATED") {
+              await fetch(
+                `/api/orders/${encodeURIComponent(paymentOrderId)}/cancel`,
+                { method: "POST" }
+              ).catch(() => undefined);
+            }
+            await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+            const hasCart = Boolean(loadSavedCart());
+            if (hasCart) {
+              setCheckoutOpen(true);
+              setQuoteError(
+                "Payment was not completed. Your cart is still saved — please try again."
+              );
+            } else {
+              setTab("orders");
+              setTrackingOrderId(paymentOrderId);
+              await loadOrderDetail(paymentOrderId);
+            }
+          }
+        } catch {
+          setTab("orders");
+          await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+        }
+      }
+
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("wallet_topup_id");
+      cleanUrl.searchParams.delete("payment_order_id");
+      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search);
+    })();
+  }, [me, loadMe, loadWallet, loadOrders, loadOrderDetail]);
+
+  const isOutsidePilotZone = useCallback((lat: number, lng: number) => {
+    return (
+      haversineDistanceMeters(lat, lng, PILOT_CENTER_LAT, PILOT_CENTER_LNG) >
+      PILOT_RADIUS_METERS
+    );
+  }, []);
+
+  const activeBrowseLat =
+    detectedLocation &&
+    !isOutsidePilotZone(detectedLocation.lat, detectedLocation.lng)
+      ? detectedLocation.lat
+      : PILOT_CENTER_LAT;
+  const activeBrowseLng =
+    detectedLocation &&
+    !isOutsidePilotZone(detectedLocation.lat, detectedLocation.lng)
+      ? detectedLocation.lng
+      : PILOT_CENTER_LNG;
+
+  const activeDeliveryLat = detectedLocation?.lat ?? null;
+  const activeDeliveryLng = detectedLocation?.lng ?? null;
+
+  useEffect(() => {
+    void loadRestaurants(activeBrowseLat, activeBrowseLng);
+  }, [activeBrowseLat, activeBrowseLng, loadRestaurants]);
+
+  useEffect(() => {
+    if (me && me.user.role === "customer") void loadOrders();
+  }, [me, loadOrders]);
+
+  useEffect(() => {
+    if (me && me.user.role === "customer" && tab === "orders")
+      void loadOrders();
+    if (me && me.user.role === "customer" && tab === "wallet")
+      void loadWallet();
+  }, [me, tab, loadOrders, loadWallet]);
+
+  const activeBannerOrder = useMemo(() => {
+    return (
+      orders.find((o) => ACTIVE_BANNER_STATUSES.has(o.status as OrderStatus)) ??
+      null
+    );
+  }, [orders]);
+
+  // Live tracking for both the open modal and the persistent sticky top banner
+  const liveOrderId = trackingOrderId ?? activeBannerOrder?.id ?? null;
+  const trackingStatus = trackingDetail?.order.status ?? null;
+  const liveOrderIsTerminal = trackingOrderId
+    ? trackingStatus
+      ? TERMINAL_STATUSES.has(trackingStatus)
+      : false
+    : false;
+  useEffect(() => {
+    if (!liveOrderId || liveOrderIsTerminal || !me || me.user.role !== "customer") {
+      return;
+    }
+
+    let cancelled = false;
+    let pollInFlight = false;
+
+    const applyDriverArrived = (arrivedAt: string) => {
+      const matchingSummary = orders.find((o) => o.id === liveOrderId);
+      const orderCode =
+        trackingDetail?.order.id === liveOrderId
+          ? trackingDetail.order.order_code
+          : matchingSummary?.order_code ?? "Order";
+
+      observeArrivalTransition(liveOrderId, orderCode, arrivedAt);
+      triggerArrivalAlert(liveOrderId, orderCode);
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === liveOrderId ? { ...o, driver_arrived_at: arrivedAt } : o
+        )
+      );
+      setTrackingDetail((prev) =>
+        prev && prev.order.id === liveOrderId
+          ? {
+              ...prev,
+              order: {
+                ...prev.order,
+                driver_arrived_at: prev.order.driver_arrived_at ?? arrivedAt,
+              },
+            }
+          : prev
+      );
+    };
+
+    const pollLocation = async () => {
+      if (cancelled || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(liveOrderId)}/location`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          status: string;
+          driver_id: string | null;
+          driver_arrived_at?: string | null;
+          pickup_bill_photo_url?: string | null;
+          handover_photo_url?: string | null;
+          dispute_open_bag_photo_url?: string | null;
+          handover_mode?: string | null;
+          otp_unlocked_at?: string | null;
+          driver_location: OrderDetailPayload["driver_location"];
+        };
+        if (cancelled) return;
+
+        setBannerDriverLocation(json.driver_location ?? null);
+
+        const nextArrivedAt = json.driver_arrived_at ?? null;
+        if (nextArrivedAt) {
+          const summary = orders.find((o) => o.id === liveOrderId);
+          observeArrivalTransition(
+            liveOrderId,
+            trackingDetail?.order.id === liveOrderId
+              ? trackingDetail.order.order_code
+              : summary?.order_code ?? "Order",
+            nextArrivedAt
+          );
+        }
+
+        let needsFullReload = false;
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== liveOrderId) return o;
+            if (
+              o.status !== json.status ||
+              (o.driver_id ?? null) !== (json.driver_id ?? null) ||
+              (o.pickup_bill_photo_url ?? null) !==
+                (json.pickup_bill_photo_url ?? null) ||
+              (o.handover_photo_url ?? null) !==
+                (json.handover_photo_url ?? null) ||
+              (o.handover_mode ?? null) !== (json.handover_mode ?? null) ||
+              (o.otp_unlocked_at ?? null) !== (json.otp_unlocked_at ?? null)
+            ) {
+              needsFullReload = true;
+            }
+            return {
+              ...o,
+              status: json.status,
+              driver_id: json.driver_id,
+              driver_arrived_at: nextArrivedAt ?? o.driver_arrived_at ?? null,
+              pickup_bill_photo_url:
+                json.pickup_bill_photo_url ?? o.pickup_bill_photo_url ?? null,
+              handover_photo_url:
+                json.handover_photo_url ?? o.handover_photo_url ?? null,
+              handover_mode: json.handover_mode ?? o.handover_mode ?? null,
+              otp_unlocked_at:
+                json.otp_unlocked_at ?? o.otp_unlocked_at ?? null,
+            };
+          })
+        );
+
+        setTrackingDetail((prev) => {
+          if (!prev || prev.order.id !== liveOrderId) return prev;
+          if (
+            prev.order.status !== json.status ||
+            (prev.order.driver_id ?? null) !== (json.driver_id ?? null) ||
+            (prev.order.pickup_bill_photo_url ?? null) !==
+              (json.pickup_bill_photo_url ?? null) ||
+            (prev.order.handover_photo_url ?? null) !==
+              (json.handover_photo_url ?? null) ||
+            (prev.order.dispute_open_bag_photo_url ?? null) !==
+              (json.dispute_open_bag_photo_url ?? null) ||
+            (prev.order.handover_mode ?? null) !==
+              (json.handover_mode ?? null) ||
+            (prev.order.otp_unlocked_at ?? null) !==
+              (json.otp_unlocked_at ?? null)
+          ) {
+            needsFullReload = true;
+            return prev;
+          }
+          return {
+            ...prev,
+            order: {
+              ...prev.order,
+              driver_arrived_at:
+                nextArrivedAt ?? prev.order.driver_arrived_at ?? null,
+            },
+            driver_location: json.driver_location ?? null,
+          };
+        });
+
+        if (needsFullReload) {
+          void loadOrders();
+          if (trackingOrderId === liveOrderId) {
+            void loadOrderDetail(liveOrderId, true);
+          }
+        }
+      } catch {
+        // Quiet retry on next poll
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    void pollLocation();
+    const pollId = setInterval(() => {
+      void pollLocation();
+    }, 12_000);
+
+    let cleanupRealtime: (() => void) | undefined;
+    if (
+      process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    ) {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const orderChannel = supabase
+          .channel(`customer-order-${liveOrderId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "UPDATE",
+              schema: "public",
+              table: "orders",
+              filter: `id=eq.${liveOrderId}`,
+            },
+            () => {
+              void loadOrders();
+              if (trackingOrderId === liveOrderId) {
+                void loadOrderDetail(liveOrderId, true);
+              }
+            }
+          )
+          .subscribe();
+
+        let gpsChannel: ReturnType<typeof supabase.channel> | null = null;
+        void (async () => {
+          try {
+            const { data } = await supabase.auth.getSession();
+            if (cancelled) return;
+            if (data.session?.access_token) {
+              await supabase.realtime.setAuth(data.session.access_token);
+            }
+            if (cancelled) return;
+            gpsChannel = supabase
+              .channel(`order-gps:${liveOrderId}`, {
+                config: { private: true },
+              })
+              .on(
+                "broadcast",
+                { event: "driver_location" },
+                (msg: { payload?: Record<string, unknown> }) => {
+                  const p = msg.payload;
+                  if (
+                    !p ||
+                    typeof p.lat !== "number" ||
+                    typeof p.lng !== "number"
+                  ) {
+                    return;
+                  }
+                  const nextLoc = {
+                    lat: p.lat,
+                    lng: p.lng,
+                    heading: typeof p.heading === "number" ? p.heading : null,
+                    updated_at:
+                      typeof p.updated_at === "string"
+                        ? p.updated_at
+                        : new Date().toISOString(),
+                    is_stale: false,
+                  };
+                  setBannerDriverLocation(nextLoc);
+                  const broadcastStatus =
+                    typeof p.status === "string" ? p.status : null;
+                  let statusChanged = false;
+                  setTrackingDetail((prev) => {
+                    if (!prev || prev.order.id !== liveOrderId) return prev;
+                    if (
+                      broadcastStatus &&
+                      prev.order.status !== broadcastStatus
+                    ) {
+                      statusChanged = true;
+                    }
+                    return {
+                      ...prev,
+                      driver_location: nextLoc,
+                    };
+                  });
+                  if (statusChanged) {
+                    void loadOrders();
+                    if (trackingOrderId === liveOrderId) {
+                      void loadOrderDetail(liveOrderId, true);
+                    }
+                  }
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "driver_arrived" },
+                (msg: { payload?: Record<string, unknown> }) => {
+                  const p = msg.payload;
+                  const arrivedAt =
+                    typeof p?.driver_arrived_at === "string"
+                      ? p.driver_arrived_at
+                      : new Date().toISOString();
+                  applyDriverArrived(arrivedAt);
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "pickup_photo_uploaded" },
+                () => {
+                  void loadOrders();
+                  void loadOrderDetail(liveOrderId, true);
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "handover_photo_uploaded" },
+                () => {
+                  setTrackingOrderId(liveOrderId);
+                  void loadOrders();
+                  void loadOrderDetail(liveOrderId, true);
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "dispute_photo_uploaded" },
+                () => {
+                  void loadOrders();
+                  void loadOrderDetail(liveOrderId, true);
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "admin_force_closed" },
+                () => {
+                  void loadOrders();
+                  void loadOrderDetail(liveOrderId, true);
+                }
+              )
+              .subscribe();
+          } catch {
+            // Lightweight fallback poll covers local dev bypass or offline auth
+          }
+        })();
+
+        cleanupRealtime = () => {
+          void supabase.removeChannel(orderChannel);
+          if (gpsChannel) {
+            void supabase.removeChannel(gpsChannel);
+          }
+        };
+      } catch {
+        // Lightweight fallback poll remains active
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollId);
+      if (cleanupRealtime) cleanupRealtime();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    liveOrderId,
+    liveOrderIsTerminal,
+    trackingOrderId,
+    me?.user.id,
+    me?.user.role,
+    loadOrders,
+    loadOrderDetail,
+    observeArrivalTransition,
+    triggerArrivalAlert,
+  ]);
+
+  // Fetch server-locked quote when checkout opens or cart/location changes
+  useEffect(() => {
+    if (
+      !checkoutOpen ||
+      !me ||
+      me.user.role !== "customer" ||
+      !cartRest ||
+      cartItems.length === 0
+    ) {
+      return;
+    }
+
+    if (activeDeliveryLat === null || activeDeliveryLng === null) {
+      setQuote(null);
+      setQuoteError(null);
+      setQuoteLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setQuoteLoading(true);
+    setQuoteError(null);
+
+    void (async () => {
+      try {
+        const res = await fetch("/api/orders/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            restaurant_id: cartRest.id,
+            items: cartItems.map((i) => ({
+              menu_item_id: i.menu_item_id,
+              qty: i.qty,
+            })),
+            delivery_lat: activeDeliveryLat,
+            delivery_lng: activeDeliveryLng,
+          }),
+        });
+        const json = await res.json();
+        if (cancelled) return;
+        if (!res.ok) {
+          if (
+            json.code === "ITEM_UNAVAILABLE" ||
+            json.code === "RESTAURANT_CLOSED"
+          ) {
+            setQuote(null);
+            setQuoteError(
+              json.error ??
+                "One or more items in your cart are unavailable right now. Menu refreshed."
+            );
+            void loadRestaurants(activeBrowseLat, activeBrowseLng);
+            void (async () => {
+              const menuRes = await fetch(`/api/restaurants/${cartRest.id}`, {
+                cache: "no-store",
+              });
+              if (menuRes.ok) {
+                const menuJson = await menuRes.json();
+                setMenuItems((menuJson.menu_items ?? []) as MenuDishItem[]);
+                if (menuJson.restaurant) {
+                  setSelectedRest((prev) =>
+                    prev && prev.id === cartRest.id
+                      ? { ...prev, is_open: Boolean(menuJson.restaurant.is_open) }
+                      : prev
+                  );
+                }
+              }
+            })();
+            return;
+          }
+          throw new Error(json.error ?? "Failed to compute server quote.");
+        }
+        setQuote(json.quote as ServerQuote);
+      } catch (err) {
+        if (!cancelled) {
+          setQuote(null);
+          setQuoteError(err instanceof Error ? err.message : "Quote failed.");
+        }
+      } finally {
+        if (!cancelled) setQuoteLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    checkoutOpen,
+    me,
+    cartRest,
+    cartItems,
+    activeDeliveryLat,
+    activeDeliveryLng,
+    activeBrowseLat,
+    activeBrowseLng,
+    loadRestaurants,
+  ]);
+
+  async function openRestaurant(rest: RestaurantCardData) {
+    setSelectedRest(rest);
+    setTab("explore");
+    setMenuLoading(true);
+    setMenuItems([]);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    try {
+      const res = await fetch(`/api/restaurants/${rest.id}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setMenuItems((json.menu_items ?? []) as MenuDishItem[]);
+      }
+    } finally {
+      setMenuLoading(false);
+    }
+  }
+
+  function addItemToCart(rest: RestaurantCardData, item: MenuDishItem) {
+    const inclusivePricePaise =
+      item.display_price_paise ?? item.dine_in_price_paise;
+
+    if (cartRest && cartRest.id !== rest.id && cartItems.length > 0) {
+      setPendingCartReplace({ rest, item });
+      return;
+    }
+
+    setCartRest({ id: rest.id, name: rest.name });
+    setCartItems((prev) => {
+      const existing = prev.find((p) => p.menu_item_id === item.id);
+      if (existing) {
+        return prev.map((p) =>
+          p.menu_item_id === item.id
+            ? { ...p, qty: Math.min(50, p.qty + 1) }
+            : p
+        );
+      }
+      return [
+        ...prev,
+        {
+          menu_item_id: item.id,
+          name: item.name,
+          dine_in_price_paise: inclusivePricePaise,
+          is_veg: item.is_veg,
+          qty: 1,
+        },
+      ];
+    });
+  }
+
+  function confirmReplaceCart() {
+    if (!pendingCartReplace) return;
+    const { rest, item } = pendingCartReplace;
+    const inclusivePricePaise =
+      item.display_price_paise ?? item.dine_in_price_paise;
+    checkoutIdempRef.current = null;
+    setCartRest({ id: rest.id, name: rest.name });
+    setCartItems([
+      {
+        menu_item_id: item.id,
+        name: item.name,
+        dine_in_price_paise: inclusivePricePaise,
+        is_veg: item.is_veg,
+        qty: 1,
+      },
+    ]);
+    setPendingCartReplace(null);
+  }
+
+  function updateCartQty(menuItemId: string, delta: number) {
+    setCartItems((prev) => {
+      const next = prev
+        .map((p) =>
+          p.menu_item_id === menuItemId
+            ? { ...p, qty: Math.min(50, p.qty + delta) }
+            : p
+        )
+        .filter((p) => p.qty > 0);
+      if (next.length === 0) {
+        setCartRest(null);
+        checkoutIdempRef.current = null;
+      }
+      return next;
+    });
+  }
+
+  function toggleFilter(key: FilterKey) {
+    setActiveFilters((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  const cartItemCount = useMemo(
+    () => cartItems.reduce((sum, i) => sum + i.qty, 0),
+    [cartItems]
+  );
+  const cartSubtotalPaise = useMemo(
+    () => cartItems.reduce((sum, i) => sum + i.dine_in_price_paise * i.qty, 0),
+    [cartItems]
+  );
+
+  const availableWalletPaise = me?.wallet.cached_balance_paise ?? 0;
+  const shouldUseWallet = useWallet && availableWalletPaise > 0;
+  const walletAppliedPaise =
+    quote && shouldUseWallet
+      ? Math.min(availableWalletPaise, quote.total_paise)
+      : 0;
+  const remainingUpiPaise = quote ? quote.total_paise - walletAppliedPaise : 0;
+
+  async function refreshActiveRestaurantAndFeed(restaurantId: string) {
+    void loadRestaurants(activeBrowseLat, activeBrowseLng);
+    try {
+      const res = await fetch(`/api/restaurants/${restaurantId}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setMenuItems((json.menu_items ?? []) as MenuDishItem[]);
+        if (json.restaurant) {
+          setSelectedRest((prev) =>
+            prev && prev.id === restaurantId
+              ? { ...prev, is_open: Boolean(json.restaurant.is_open) }
+              : prev
+          );
+        }
+      }
+    } catch {
+      // Best-effort refresh
+    }
+  }
+
+  async function handlePlaceOrder() {
+    if (!cartRest || cartItems.length === 0 || !quote || placingRef.current) return;
+    if (activeDeliveryLat === null || activeDeliveryLng === null) {
+      setQuoteError("Please set your delivery location before placing an order.");
+      return;
+    }
+
+    placingRef.current = true;
+    setPlacingOrder(true);
+    setQuoteError(null);
+    setCheckoutNotice(null);
+
+    const itemsSig = [...cartItems]
+      .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id))
+      .map((i) => `${i.menu_item_id}:${i.qty}`)
+      .join(",");
+    const attemptSig = `${cartRest.id}|${itemsSig}|${activeDeliveryLat.toFixed(
+      5
+    )},${activeDeliveryLng.toFixed(5)}|${shouldUseWallet ? "1" : "0"}`;
+    if (!checkoutIdempRef.current || checkoutIdempRef.current.sig !== attemptSig) {
+      checkoutIdempRef.current = {
+        sig: attemptSig,
+        key: makeClientIdempotencyKey("ord"),
+      };
+    }
+
+    try {
+      const res = await fetch("/api/orders/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurant_id: cartRest.id,
+          items: cartItems.map((i) => ({
+            menu_item_id: i.menu_item_id,
+            qty: i.qty,
+          })),
+          delivery_address: deliveryAddress.trim(),
+          delivery_lat: activeDeliveryLat,
+          delivery_lng: activeDeliveryLng,
+          use_wallet: shouldUseWallet,
+          wallet_only: shouldUseWallet && availableWalletPaise >= quote.total_paise,
+          client_idempotency_key: checkoutIdempRef.current.key,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        if (
+          json.code === "ITEM_UNAVAILABLE" ||
+          json.code === "RESTAURANT_CLOSED"
+        ) {
+          setQuote(null);
+          void refreshActiveRestaurantAndFeed(cartRest.id);
+        }
+        throw new Error(json.error ?? "Failed to place order.");
+      }
+
+      const orderId = json.order.id as string;
+      const orderCode = json.order.order_code as string;
+
+      if (!json.payment?.required) {
+        setCartItems([]);
+        setCartRest(null);
+        clearSavedCart();
+        checkoutIdempRef.current = null;
+        setSelectedRest(null);
+        setCheckoutOpen(false);
+        setTab("orders");
+        await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+        setTrackingOrderId(orderId);
+        await loadOrderDetail(orderId);
+      } else if (json.payment.mode === "mock") {
+        if (mockModeEnabled) {
+          setCheckoutOpen(false);
+          setMockPayModal({
+            orderId,
+            orderCode,
+            upiPayablePaise: json.payment.upi_payable_paise as number,
+          });
+        } else {
+          setCheckoutNotice(
+            `Order ${orderCode} created. Online UPI checkout requires PAYMENT_MODE set to sandbox or live with active payment gateway keys.`
+          );
+          await Promise.all([loadMe(), loadOrders()]);
+        }
+      } else if (
+        json.payment.mode === "sandbox" ||
+        json.payment.mode === "live"
+      ) {
+        const provider = (json.payment.provider as string | undefined) ?? "instamojo";
+        const paymentUrl = (json.payment.payment_url as string | null) ?? null;
+        let launched = false;
+        if (provider !== "cashfree" && paymentUrl) {
+          window.location.href = paymentUrl;
+          launched = true;
+        } else if (provider === "cashfree") {
+          launched = await launchCashfreeCheckout(
+            json.payment.payment_session_id as string,
+            json.payment.mode as "sandbox" | "live",
+            paymentUrl
+          );
+        } else if (paymentUrl) {
+          window.location.href = paymentUrl;
+          launched = true;
+        }
+        if (!launched) {
+          // Cancel abandoned CREATED order immediately so applied refund credits are released
+          await fetch(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+            method: "POST",
+          }).catch(() => undefined);
+          await Promise.all([loadMe(), loadWallet(), loadOrders()]);
+          checkoutIdempRef.current = null;
+          setQuoteError(
+            "Payment window could not be opened. Your cart is still saved — please try again."
+          );
+        }
+      } else if (json.payment.payment_url) {
+        window.open(
+          json.payment.payment_url as string,
+          "_blank",
+          "noopener,noreferrer"
+        );
+        setCheckoutOpen(false);
+        setTab("orders");
+        setTrackingOrderId(orderId);
+        await loadOrderDetail(orderId);
+      }
+    } catch (err) {
+      setQuoteError(
+        err instanceof Error ? err.message : "Could not place order."
+      );
+    } finally {
+      setPlacingOrder(false);
+      placingRef.current = false;
+    }
+  }
+
+  async function handleMockPayment(outcome: "SUCCESS" | "FAILED") {
+    if (!mockPayModal) return;
+    setMockPayBusy(true);
+    try {
+      const res = await fetch("/api/payments/mock-complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: mockPayModal.orderId, outcome }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Mock completion failed.");
+
+      const orderId = mockPayModal.orderId;
+      setMockPayModal(null);
+      if (outcome === "SUCCESS") {
+        setCartItems([]);
+        setCartRest(null);
+        clearSavedCart();
+        checkoutIdempRef.current = null;
+        setSelectedRest(null);
+        setTab("orders");
+        await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+        setTrackingOrderId(orderId);
+        await loadOrderDetail(orderId);
+      } else {
+        checkoutIdempRef.current = null;
+        await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+        setQuoteError(
+          "Mock UPI failed — any applied refund credits were released back."
+        );
+        setCheckoutOpen(true);
+      }
+    } catch (err) {
+      setQuoteError(
+        err instanceof Error ? err.message : "Mock payment error."
+      );
+    } finally {
+      setMockPayBusy(false);
+    }
+  }
+
+  async function launchCashfreeCheckout(
+    paymentSessionId: string,
+    mode: "sandbox" | "live",
+    fallbackUrl: string | null
+  ): Promise<boolean> {
+    try {
+      const { load } = await import("@cashfreepayments/cashfree-js");
+      const cashfree = await load({
+        mode: mode === "live" ? "production" : "sandbox",
+      });
+      await cashfree.checkout({
+        paymentSessionId,
+        redirectTarget: "_self",
+      });
+      return true;
+    } catch {
+      if (fallbackUrl) {
+        window.location.href = fallbackUrl;
+        return true;
+      }
+      return false;
+    }
+  }
+
+  async function handleGatewayTopUp(amountPaise: number) {
+    if (gatewayTopUpRef.current) return;
+    gatewayTopUpRef.current = true;
+    setToppingUp(true);
+    setWalletMsg(null);
+    setWalletError(null);
+    try {
+      const res = await fetch("/api/wallet/topup/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          amount_paise: amountPaise,
+          client_idempotency_key: makeClientIdempotencyKey("wallet_topup"),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        mode?: "mock" | "sandbox" | "live";
+        provider?: "instamojo" | "cashfree";
+        payment_session_id?: string | null;
+        payment_url?: string | null;
+      };
+      if (!res.ok) {
+        setWalletError(json.error ?? "Could not start wallet top-up.");
+        return;
+      }
+
+      const provider = json.provider ?? walletData?.payment_provider ?? "instamojo";
+      const paymentUrl = json.payment_url ?? null;
+      if (provider !== "cashfree" && paymentUrl) {
+        window.location.href = paymentUrl;
+        return;
+      }
+      if (provider === "cashfree" && json.payment_session_id) {
+        const launchMode =
+          json.mode === "live" || json.mode === "sandbox"
+            ? json.mode
+            : paymentMode === "live"
+              ? "live"
+              : "sandbox";
+        const launched = await launchCashfreeCheckout(
+          json.payment_session_id,
+          launchMode,
+          paymentUrl
+        );
+        if (launched) return;
+      }
+      if (paymentUrl) {
+        window.location.href = paymentUrl;
+        return;
+      }
+      setWalletError(
+        "Payment window could not be opened. Please try again in a moment."
+      );
+    } catch (err) {
+      setWalletError(
+        err instanceof Error ? err.message : "Could not start wallet top-up."
+      );
+    } finally {
+      setToppingUp(false);
+      gatewayTopUpRef.current = false;
+    }
+  }
+
+  async function handleCustomGatewayTopUp() {
+    setWalletError(null);
+    setWalletMsg(null);
+    const trimmed = customTopupRupees.trim();
+    let paise: number;
+    try {
+      paise = rupeesToPaise(trimmed);
+    } catch {
+      setWalletError("Enter a valid Rupee amount (e.g. 250 or 250.00).");
+      return;
+    }
+    if (paise < 1000 || paise > 500000) {
+      setWalletError("Top-up amount must be between ₹10 and ₹5,000.");
+      return;
+    }
+    await handleGatewayTopUp(paise);
+  }
+
+  async function handleMockTopUp(amountPaise: number) {
+    if (mockTopUpRef.current) return;
+    mockTopUpRef.current = true;
+    setToppingUp(true);
+    setWalletMsg(null);
+    setWalletError(null);
+    try {
+      const res = await fetch("/api/wallet/mock-topup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          amount_paise: amountPaise,
+          client_idempotency_key: makeClientIdempotencyKey("mock_credit"),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to add test credit.");
+      setWalletMsg(
+        `Added ${formatINR(amountPaise)} test credit (mock mode).`
+      );
+      await Promise.all([loadMe(), loadWallet()]);
+    } catch (err) {
+      setWalletMsg(
+        err instanceof Error ? err.message : "Failed to add test credit."
+      );
+    } finally {
+      setToppingUp(false);
+      mockTopUpRef.current = false;
+    }
+  }
+
+  async function handleCancelOrder() {
+    if (!trackingDetail) return;
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/orders/${trackingDetail.order.id}/cancel`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not cancel order.");
+      setCancelConfirmOpen(false);
+      await Promise.all([
+        loadMe(),
+        loadOrders(),
+        loadWallet(),
+        loadOrderDetail(trackingDetail.order.id, true),
+      ]);
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setProfileMenuOpen(false);
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+    }).catch(() => undefined);
+    try {
+      const supabase = createSupabaseBrowserClient();
+      await supabase.auth.signOut();
+    } catch {
+      // Ignore if public env unavailable
+    }
+    setMe(null);
+    setOrders([]);
+    setWalletData(null);
+    setTab("explore");
+    window.location.assign("/login?next=/app");
+  }
+
+  function openLocationPicker() {
+    setGpsError(null);
+    setDraftLocation(detectedLocation);
+    setLocationSheetOpen(true);
+  }
+
+  async function handleDetectGps(commitImmediately = false) {
+    if (detectingGps) return;
+    setDetectingGps(true);
+    setGpsError(null);
+    setGpsWarning(null);
+    try {
+      const result = await detectPresentAddress();
+      if (!result.ok) {
+        setGpsError(result.message);
+        return;
+      }
+      setDraftLocation(result.location);
+      if (commitImmediately) {
+        setDetectedLocation(result.location);
+        if (result.location.geocodeFailed) {
+          setGpsWarning(
+            "GPS pinned — please enter your door number & street name."
+          );
+        } else {
+          setDeliveryAddress(composeFullAddress(result.location));
+          saveCustomerLocation(result.location);
+        }
+      }
+    } finally {
+      setDetectingGps(false);
+    }
+  }
+
+  function handleConfirmDraftLocation() {
+    if (!draftLocation) return;
+    const cleaned: CustomerLocation = {
+      ...draftLocation,
+      formattedAddress:
+        draftLocation.formattedAddress.trim() ||
+        `Current Location (${draftLocation.lat.toFixed(4)}, ${draftLocation.lng.toFixed(4)})`,
+      landmark: draftLocation.landmark.trim(),
+    };
+    setDetectedLocation(cleaned);
+    setDeliveryAddress(composeFullAddress(cleaned));
+    saveCustomerLocation(cleaned);
+    setGpsError(null);
+    setGpsWarning(null);
+    setLocationSheetOpen(false);
+  }
+
+  function handleSelectPreset(preset: LocationPreset) {
+    const loc: CustomerLocation = {
+      area: preset.label,
+      formattedAddress: preset.address,
+      street: "",
+      city: "Vijayawada",
+      state: "Andhra Pradesh",
+      pincode: "520010",
+      landmark: "",
+      lat: preset.lat,
+      lng: preset.lng,
+      isGpsVerified: false,
+      geocodeFailed: false,
+    };
+    setDraftLocation(loc);
+    setDetectedLocation(loc);
+    setDeliveryAddress(composeFullAddress(loc));
+    saveCustomerLocation(loc);
+    setGpsError(null);
+    setGpsWarning(null);
+    setLocationSheetOpen(false);
+  }
+
+  const availableCravingIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rest of restaurants) {
+      const searchable = [
+        rest.name,
+        rest.area,
+        rest.address,
+        ...(rest.categories ?? []),
+        ...(rest.dish_names ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      for (const craving of CRAVINGS) {
+        if (craving.keywords.some((kw) => searchable.includes(kw))) {
+          ids.add(craving.id);
+        }
+      }
+    }
+    return ids;
+  }, [restaurants]);
+
+  useEffect(() => {
+    if (
+      restaurants.length > 0 &&
+      selectedCraving &&
+      !availableCravingIds.has(selectedCraving)
+    ) {
+      setSelectedCraving(null);
+    }
+  }, [restaurants.length, selectedCraving, availableCravingIds]);
+
+  const filteredRestaurants = useMemo(() => {
+    const query = restSearch.trim().toLowerCase();
+    const cravingObj = selectedCraving
+      ? CRAVINGS.find((c) => c.id === selectedCraving)
+      : null;
+
+    return restaurants.filter((rest) => {
+      const searchable = [
+        rest.name,
+        rest.area,
+        rest.address,
+        ...(rest.categories ?? []),
+        ...(rest.dish_names ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      if (query) {
+        if (query === "under 99" || query === "under ₹99" || query === "99") {
+          if (
+            rest.min_price_paise === null ||
+            rest.min_price_paise === undefined ||
+            rest.min_price_paise > 9900
+          ) {
+            return false;
+          }
+        } else if (!searchable.includes(query)) {
+          return false;
+        }
+      }
+
+      if (cravingObj) {
+        const matchesCraving = cravingObj.keywords.some((kw) =>
+          searchable.includes(kw)
+        );
+        if (!matchesCraving) return false;
+      }
+
+      if (activeFilters.has("under99")) {
+        if (
+          rest.min_price_paise === null ||
+          rest.min_price_paise === undefined ||
+          rest.min_price_paise > 9900
+        ) {
+          return false;
+        }
+      }
+
+      if (activeFilters.has("pureVeg") && !rest.is_pure_veg) {
+        return false;
+      }
+
+      if (activeFilters.has("fastDelivery") && rest.avg_prep_mins > 20) {
+        return false;
+      }
+
+      // "menuPrice" & "zeroPlatformFee" apply to every Food Direct partner restaurant
+      return true;
+    });
+  }, [restaurants, restSearch, selectedCraving, activeFilters]);
+
+  // Strict Role Guard: prevent Merchant/Driver/Admin from using Customer portal
+  if (authLoaded && me && me.user.role !== "customer") {
+    const portalPath = getPortalPathForRole(me.user.role);
+    const portalLabel = getPortalLabelForRole(me.user.role);
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-white px-4">
+        <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827]">
+            <ShieldAlert className="size-6" />
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-[#111827]">
+            Wrong Portal for This Account
+          </h1>
+          <p className="text-[13px] leading-relaxed text-[#686B78]">
+            You are signed in as{" "}
+            <strong className="uppercase text-[#111827]">{me.user.role}</strong>{" "}
+            ({me.user.phone}). Switch accounts to order as a customer.
+          </p>
+          <Link
+            href={portalPath}
+            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-sm font-bold text-white hover:bg-[#008F4C]"
+          >
+            <span>Open {portalLabel}</span>
+            <ArrowRight className="size-4" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-sm font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+          >
+            <LogOut className="size-4" />
+            <span>Sign Out / Switch Account</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh bg-white text-[#111827]">
+      {/* Sticky Compact Header */}
+      <header className="sticky top-0 z-30 border-b border-[#EAECEF] bg-white">
+        <div className="mx-auto w-full max-w-md px-4 md:max-w-5xl">
+          {/* Row 1: Delivery Location Selector (Left) + Profile Icon (Right) */}
+          <div className="flex h-14 items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={openLocationPicker}
+              className="flex min-w-0 items-center gap-2 text-left focus:outline-none"
+            >
+              <MapPin className="size-5 shrink-0 fill-[#00A859] text-[#00A859]" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1">
+                  <span className="truncate text-[15px] font-extrabold tracking-tight text-[#111827]">
+                    {detectedLocation
+                      ? detectedLocation.area
+                      : "Set Delivery Location"}
+                  </span>
+                  <ChevronDown className="size-4 shrink-0 text-[#111827]" />
+                </div>
+                <p className="truncate text-[11px] font-medium text-[#686B78]">
+                  {detectedLocation
+                    ? composeFullAddress(detectedLocation)
+                    : "Tap to detect GPS or choose delivery area"}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {authLoaded && me && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRest(null);
+                    setTab("wallet");
+                  }}
+                  className={`hidden items-center gap-1 rounded-full border px-3 py-1.5 text-[12px] font-bold tabular-nums transition-colors sm:inline-flex ${
+                    tab === "wallet"
+                      ? "border-[#00A859] bg-[#00A859]/10 text-[#008F4C]"
+                      : "border-[#EAECEF] bg-[#F4F5F7] text-[#111827] hover:bg-[#EAECEF]"
+                  }`}
+                >
+                  <Wallet className="size-3.5 text-[#00A859]" />
+                  <span>{formatINR(me.wallet.cached_balance_paise)}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRest(null);
+                  setTab("orders");
+                }}
+                aria-label="My Orders"
+                className={`relative flex size-9 items-center justify-center rounded-full transition-colors ${
+                  tab === "orders"
+                    ? "bg-[#00A859]/10 text-[#00A859]"
+                    : "bg-[#F4F5F7] text-[#111827] hover:bg-[#EAECEF]"
+                }`}
+              >
+                <ReceiptText className="size-[18px]" />
+              </button>
+
+              {authLoaded && me ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setProfileMenuOpen((v) => !v)}
+                    aria-label="Profile menu"
+                    className="flex size-9 items-center justify-center rounded-full bg-[#111827] text-white hover:bg-[#111827]/90"
+                  >
+                    <User className="size-[18px]" />
+                  </button>
+
+                  {profileMenuOpen && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Close profile menu"
+                        onClick={() => setProfileMenuOpen(false)}
+                        className="fixed inset-0 z-40 cursor-default"
+                      />
+                      <div className="absolute right-0 top-11 z-50 w-56 overflow-hidden rounded-2xl border border-[#EAECEF] bg-white p-1.5 shadow-[0_8px_24px_rgba(17,24,39,0.10)]">
+                        <div className="border-b border-[#EAECEF] px-3 py-2">
+                          <p className="truncate text-[13px] font-bold text-[#111827]">
+                            {me.user.full_name || "Food Direct Customer"}
+                          </p>
+                          <p className="text-[11px] font-medium text-[#686B78] tabular-nums">
+                            {me.user.phone}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setSelectedRest(null);
+                            setTab("explore");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <Search className="size-4 text-[#686B78]" />
+                          <span>Explore Food</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setSelectedRest(null);
+                            setTab("orders");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <ReceiptText className="size-4 text-[#686B78]" />
+                          <span>My Orders</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setSelectedRest(null);
+                            setTab("wallet");
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Wallet className="size-4 text-[#00A859]" />
+                            <span>Refund Credits</span>
+                          </span>
+                          <span className="text-[12px] font-bold text-[#00A859] tabular-nums">
+                            {formatINR(me.wallet.cached_balance_paise)}
+                          </span>
+                        </button>
+                        <div className="my-1 border-t border-[#EAECEF]" />
+                        <button
+                          type="button"
+                          onClick={() => void handleSignOut()}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#D32F2F] hover:bg-[#D32F2F]/5"
+                        >
+                          <LogOut className="size-4" />
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <Link
+                  href="/login?next=/app"
+                  aria-label="Sign in"
+                  className="flex size-9 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827] hover:bg-[#EAECEF]"
+                >
+                  <User className="size-[18px]" />
+                </Link>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: Rounded-xl search bar directly below (Home Explore view) */}
+          {tab === "explore" && !selectedRest && (
+            <div className="pb-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
+                <input
+                  type="text"
+                  value={restSearch}
+                  onChange={(e) => setRestSearch(e.target.value)}
+                  placeholder="Search 'Biryani', 'Dosa', 'Under ₹99'..."
+                  className="h-11 w-full rounded-xl bg-[#F4F5F7] pl-10 pr-9 text-[13px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/35"
+                />
+                {restSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setRestSearch("")}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[#686B78] hover:bg-[#EAECEF]"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Persistent Sticky Top Live Order Highlighter Banner */}
+        {activeBannerOrder && (
+          <ActiveOrderStickyBanner
+            order={activeBannerOrder}
+            driverLocation={
+              trackingDetail?.order.id === activeBannerOrder.id
+                ? (trackingDetail.driver_location ?? bannerDriverLocation ?? null)
+                : (bannerDriverLocation ?? null)
+            }
+            isArrivalHighlighted={
+              arrivalHighlightOrderId === activeBannerOrder.id
+            }
+            onTrack={() => {
+              setTrackingOrderId(activeBannerOrder.id);
+              setCancelConfirmOpen(false);
+              void loadOrderDetail(activeBannerOrder.id);
+            }}
+          />
+        )}
+      </header>
+
+      <main
+        className={`mx-auto w-full max-w-md px-4 pt-5 md:max-w-5xl ${
+          cartItemCount > 0 && !checkoutOpen ? "pb-24" : "pb-8"
+        }`}
+      >
+        {/* HOME EXPLORE TAB */}
+        {tab === "explore" && !selectedRest && (
+          <div className="space-y-6">
+            {/* Craving Carousel */}
+            <CravingCarousel
+              selectedCraving={selectedCraving}
+              onSelectCraving={setSelectedCraving}
+              availableCravingIds={
+                restaurants.length > 0 ? availableCravingIds : undefined
+              }
+            />
+
+            {/* Single-row scrollable filter pills */}
+            <div className="-mt-2">
+              <FilterPills
+                activeFilters={activeFilters}
+                onToggleFilter={toggleFilter}
+              />
+            </div>
+
+            {/* Restaurant Feed */}
+            <section aria-labelledby="restaurants-heading" className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2
+                    id="restaurants-heading"
+                    className="text-[18px] font-extrabold tracking-tight text-[#111827]"
+                  >
+                    Restaurants near you
+                  </h2>
+                  <span className="rounded-full bg-[#FF2E7E]/10 px-2 py-0.5 text-[11px] font-extrabold text-[#FF2E7E]">
+                    0% Markup
+                  </span>
+                </div>
+                {!restLoading && (
+                  <span className="text-[12px] font-semibold text-[#686B78] tabular-nums">
+                    {filteredRestaurants.filter((r) => r.is_open).length} open
+                  </span>
+                )}
+              </div>
+
+              {restError && (
+                <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-medium text-[#D32F2F]">
+                  {restError}
+                </div>
+              )}
+
+              {restLoading ? (
+                <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="space-y-2.5">
+                      <div className="aspect-[16/10] w-full animate-pulse rounded-2xl bg-[#F4F5F7]" />
+                      <div className="h-4 w-3/4 animate-pulse rounded bg-[#F4F5F7]" />
+                      <div className="h-3 w-1/2 animate-pulse rounded bg-[#F4F5F7]" />
+                    </div>
+                  ))}
+                </div>
+              ) : filteredRestaurants.length === 0 ? (
+                <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-12 text-center">
+                  <p className="text-[15px] font-bold text-[#111827]">
+                    No restaurants match your filters
+                  </p>
+                  <p className="mt-1 text-[13px] text-[#686B78]">
+                    Try another craving or clear active filters to browse all
+                    kitchens.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestSearch("");
+                      setSelectedCraving(null);
+                      setActiveFilters(new Set());
+                    }}
+                    className="mt-4 rounded-xl bg-[#00A859] px-5 py-2.5 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                  >
+                    Clear all filters
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredRestaurants.map((rest, idx) => (
+                    <RestaurantCard
+                      key={rest.id}
+                      restaurant={rest}
+                      onSelect={(r) => void openRestaurant(r)}
+                      priority={idx < 3}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* SELECTED RESTAURANT MENU */}
+        {tab === "explore" && selectedRest && (
+          <RestaurantMenuView
+            restaurant={selectedRest}
+            menuItems={menuItems}
+            menuLoading={menuLoading}
+            cartItems={cartItems}
+            initialUnder99={activeFilters.has("under99")}
+            onBack={() => setSelectedRest(null)}
+            onAddItem={addItemToCart}
+            onUpdateQty={updateCartQty}
+          />
+        )}
+
+        {/* ORDERS TAB */}
+        {tab === "orders" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab("explore")}
+                  className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF]"
+                >
+                  ← Food
+                </button>
+                <h1 className="text-[20px] font-extrabold tracking-tight text-[#111827]">
+                  My Orders
+                </h1>
+              </div>
+              {me && (
+                <button
+                  type="button"
+                  onClick={() => void loadOrders()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Refresh</span>
+                </button>
+              )}
+            </div>
+
+            {!me ? (
+              <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
+                <p className="text-[13px] font-medium text-[#686B78]">
+                  Sign in to view your live orders and Delivery OTPs.
+                </p>
+                <Link
+                  href="/login?next=/app"
+                  className="inline-flex h-10 items-center rounded-xl bg-[#00A859] px-6 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                >
+                  Sign In
+                </Link>
+              </div>
+            ) : ordersLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[#686B78]">
+                <Loader2 className="size-4 animate-spin text-[#00A859]" />
+                <span>Loading orders...</span>
+              </div>
+            ) : orders.length === 0 ? (
+              <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
+                <p className="text-[14px] font-bold text-[#111827]">
+                  No orders yet
+                </p>
+                <p className="text-[13px] text-[#686B78]">
+                  Browse kitchens near{" "}
+                  {detectedLocation?.area ?? "Benz Circle"} to place your first
+                  order.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTab("explore")}
+                  className="rounded-xl bg-[#00A859] px-5 py-2 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                >
+                  Browse Restaurants
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {orders.map((order) => (
+                  <button
+                    key={order.id}
+                    type="button"
+                    onClick={() => {
+                      setTrackingOrderId(order.id);
+                      setCancelConfirmOpen(false);
+                      void loadOrderDetail(order.id);
+                    }}
+                    className="w-full rounded-2xl border border-[#EAECEF] bg-white p-4 text-left transition-colors hover:border-[#00A859]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[13px] font-bold text-[#111827]">
+                        {order.order_code}
+                      </span>
+                      <span
+                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusPillClass(
+                          order.status
+                        )}`}
+                      >
+                        {order.status}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[15px] font-bold text-[#111827]">
+                      {order.restaurant?.name ?? "Restaurant"}
+                    </p>
+                    <p className="text-[12px] text-[#686B78] tabular-nums">
+                      {order.item_count} items •{" "}
+                      {new Date(order.created_at).toLocaleString()}
+                    </p>
+                    {order.status === "OUT_FOR_DELIVERY" &&
+                      order.otp_unlocked_at &&
+                      order.delivery_otp && (
+                        <div className="mt-2 inline-block rounded-lg border border-[#00A859]/30 bg-[#00A859]/10 px-3 py-1 font-mono text-[12px] font-extrabold text-[#008F4C] tabular-nums">
+                          Delivery OTP: {order.delivery_otp}
+                        </div>
+                      )}
+                    <div className="mt-3 flex items-center justify-between border-t border-[#EAECEF] pt-2.5 text-[12px]">
+                      <span className="text-[#686B78] tabular-nums">
+                        Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
+                        {formatINR(order.upi_paid_paise)}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setHelpOrderCtx({
+                              id: order.id,
+                              code: order.order_code,
+                              driverPhone: order.driver_phone ?? null,
+                            });
+                            setHelpOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.stopPropagation();
+                              setHelpOrderCtx({
+                                id: order.id,
+                                code: order.order_code,
+                                driverPhone: order.driver_phone ?? null,
+                              });
+                              setHelpOpen(true);
+                            }
+                          }}
+                          className="rounded-full border border-[#00A859]/30 bg-[#00A859]/5 px-2.5 py-0.5 text-[11px] font-bold text-[#008F4C]"
+                        >
+                          Help
+                        </span>
+                        <span className="text-[14px] font-extrabold text-[#111827] tabular-nums">
+                          {formatINR(order.total_paise)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* REFUND CREDITS TAB */}
+        {tab === "wallet" && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTab("explore")}
+                className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF]"
+              >
+                ← Food
+              </button>
+              <h1 className="text-[20px] font-extrabold tracking-tight text-[#111827]">
+                Food Direct Wallet
+              </h1>
+            </div>
+
+            {!me ? (
+              <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
+                <p className="text-[13px] font-medium text-[#686B78]">
+                  Sign in to add money, view your wallet balance, and check
+                  ledger history.
+                </p>
+                <Link
+                  href="/login?next=/app"
+                  className="inline-flex h-10 items-center rounded-xl bg-[#00A859] px-6 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                >
+                  Sign In
+                </Link>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-2xl bg-[#00A859] p-5 text-white">
+                    <p className="text-[11px] font-bold tracking-wide text-white/85 uppercase">
+                      Available Wallet Balance
+                    </p>
+                    <p className="mt-1 text-3xl font-extrabold tabular-nums">
+                      {formatINR(
+                        walletData?.cached_balance_paise ??
+                          me.wallet.cached_balance_paise
+                      )}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] p-5">
+                    <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                      Applied to Active Orders
+                    </p>
+                    <p className="mt-1 text-3xl font-extrabold text-[#111827] tabular-nums">
+                      {formatINR(
+                        walletData?.held_balance_paise ??
+                          me.wallet.held_balance_paise
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {mockModeEnabled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#00A859]/25 bg-[#00A859]/5 p-4">
+                    <div>
+                      <p className="text-[14px] font-bold text-[#111827]">
+                        Add Test Credit (Mock Mode)
+                      </p>
+                      <p className="text-[12px] text-[#686B78]">
+                        Adds local test credits via atomic ledger RPC (disabled
+                        in sandbox and live modes).
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={toppingUp}
+                        onClick={() => void handleMockTopUp(50000)}
+                        className="rounded-xl bg-[#00A859] px-3.5 py-2 text-[12px] font-bold text-white tabular-nums hover:bg-[#008F4C] disabled:opacity-50"
+                      >
+                        + ₹500
+                      </button>
+                      <button
+                        type="button"
+                        disabled={toppingUp}
+                        onClick={() => void handleMockTopUp(100000)}
+                        className="rounded-xl border border-[#00A859] bg-white px-3.5 py-2 text-[12px] font-bold text-[#00A859] tabular-nums hover:bg-[#F4F5F7] disabled:opacity-50"
+                      >
+                        + ₹1,000
+                      </button>
+                    </div>
+                  </div>
+                ) : paymentMode === "sandbox" || paymentMode === "live" ? (
+                  <div className="space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[15px] font-extrabold text-[#111827]">
+                          Add Money to Wallet
+                        </p>
+                        <p className="mt-0.5 text-[12px] text-[#686B78]">
+                          Pay via PhonePe, Google Pay, UPI, Cards, or NetBanking
+                        </p>
+                      </div>
+                      <span className="inline-flex rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-1 text-[10px] font-bold tracking-wide text-[#111827] uppercase">
+                        {walletData?.payment_provider === "cashfree"
+                          ? "Cashfree"
+                          : "Instamojo"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {[10000, 20000, 50000, 100000].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          disabled={toppingUp}
+                          onClick={() => void handleGatewayTopUp(amt)}
+                          className="h-10 rounded-xl border border-[#00A859] bg-white px-3 text-[13px] font-bold text-[#00A859] tabular-nums hover:bg-[#00A859]/5 disabled:opacity-50"
+                        >
+                          + {formatINR(amt)}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form
+                      className="flex flex-col gap-2 sm:flex-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleCustomGatewayTopUp();
+                      }}
+                    >
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={customTopupRupees}
+                        onChange={(e) => setCustomTopupRupees(e.target.value)}
+                        placeholder="Enter amount (₹10 – ₹5,000)"
+                        aria-label="Wallet top-up amount in rupees"
+                        disabled={toppingUp}
+                        className="h-11 flex-1 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 text-[13px] font-semibold text-[#111827] tabular-nums placeholder:text-[#686B78] focus:border-[#00A859] focus:bg-white focus:outline-none disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={toppingUp || !customTopupRupees.trim()}
+                        className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#00A859] px-5 text-[13px] font-bold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                      >
+                        {toppingUp && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        Add Money
+                      </button>
+                    </form>
+
+                    <p className="text-[11px] leading-relaxed text-[#686B78]">
+                      Eligible refunds from cancelled or out-of-stock orders are
+                      also credited here automatically and apply at checkout.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/70 p-4">
+                    <p className="text-[14px] font-bold text-[#111827]">
+                      How Refund Credits Work
+                    </p>
+                    <p className="mt-1 text-[12px] leading-relaxed text-[#686B78]">
+                      Orders are paid directly per order via UPI, card, or net
+                      banking. Whenever an order is cancelled or an item is out
+                      of stock, eligible refunds appear here automatically and
+                      apply toward your next order.
+                    </p>
+                  </div>
+                )}
+
+                {walletError && (
+                  <div className="rounded-xl border border-[#D32F2F]/30 bg-[#D32F2F]/10 px-4 py-2.5 text-[12px] font-semibold text-[#D32F2F]">
+                    {walletError}
+                  </div>
+                )}
+
+                {walletMsg && (
+                  <div className="rounded-xl border border-[#00A859]/25 bg-[#00A859]/10 px-4 py-2.5 text-[12px] font-semibold text-[#008F4C]">
+                    {walletMsg}
+                  </div>
+                )}
+
+                <div className="rounded-2xl border border-[#EAECEF] bg-white p-4">
+                  <h2 className="mb-2 text-[14px] font-extrabold text-[#111827]">
+                    Ledger History
+                  </h2>
+                  {walletLoading ? (
+                    <p className="py-6 text-center text-[12px] text-[#686B78]">
+                      Loading ledger...
+                    </p>
+                  ) : !walletData || walletData.ledger.length === 0 ? (
+                    <p className="py-6 text-center text-[12px] text-[#686B78]">
+                      No refund credit transactions yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#EAECEF]">
+                      {walletData.ledger.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-center justify-between gap-3 py-3 text-[12px]"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
+                                  entry.entry_type === "HOLD" ||
+                                  entry.entry_type === "DEBIT"
+                                    ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
+                                    : ledgerPillClass(entry.entry_type)
+                                }`}
+                              >
+                                {entry.entry_type === "HOLD"
+                                  ? "Reserved"
+                                  : entry.entry_type === "DEBIT"
+                                    ? "Applied to Order"
+                                    : entry.entry_type}
+                              </span>
+                              <span className="truncate font-semibold text-[#111827]">
+                                {entry.note ?? "Credit transaction"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#686B78]">
+                              {new Date(entry.created_at).toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <p className="font-extrabold text-[#111827]">
+                              {entry.entry_type === "DEBIT" ||
+                              entry.entry_type === "HOLD"
+                                ? ""
+                                : "+"}
+                              {formatINR(entry.amount_paise)}
+                            </p>
+                            <p className="text-[11px] text-[#686B78]">
+                              Bal: {formatINR(entry.balance_after_paise)}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Sticky Floating Bottom Cart Bar */}
+      {cartItemCount > 0 && !checkoutOpen && (
+        <div className="fixed bottom-4 left-1/2 z-30 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 md:max-w-xl">
+          <button
+            type="button"
+            onClick={() => setCheckoutOpen(true)}
+            className="flex w-full items-center justify-between rounded-2xl bg-[#00A859] px-5 py-3.5 text-white shadow-[0_8px_24px_rgba(0,168,89,0.28)] transition-colors hover:bg-[#008F4C]"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-left">
+              <ShoppingBag className="size-4 shrink-0" />
+              <div className="min-w-0">
+                <span className="block text-[14px] font-extrabold tabular-nums">
+                  {cartItemCount} {cartItemCount === 1 ? "item" : "items"} |{" "}
+                  {formatINR(cartSubtotalPaise)}
+                </span>
+                {cartRest?.name && (
+                  <span className="block truncate text-[11px] font-semibold text-white/90">
+                    {cartRest.name}
+                  </span>
+                )}
+              </div>
+            </div>
+            <span className="shrink-0 text-[14px] font-extrabold tracking-tight">
+              View Cart →
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Location Picker Sheet / Modal */}
+      {locationSheetOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 sm:rounded-2xl">
+            <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
+              <h2 className="text-[16px] font-extrabold text-[#111827]">
+                Select delivery location
+              </h2>
+              <button
+                type="button"
+                onClick={() => setLocationSheetOpen(false)}
+                aria-label="Close location picker"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {/* Prominent GPS CTA */}
+              <button
+                type="button"
+                disabled={detectingGps}
+                onClick={() => void handleDetectGps(false)}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-70"
+              >
+                {detectingGps ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Detecting your present address...</span>
+                  </>
+                ) : (
+                  <>
+                    <Navigation className="size-4" />
+                    <span>Use Current Location (GPS)</span>
+                  </>
+                )}
+              </button>
+
+              {gpsError && (
+                <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3.5 py-2.5 text-[12px] font-medium text-[#D32F2F]">
+                  {gpsError}
+                </div>
+              )}
+
+              {/* Present Address Card */}
+              {draftLocation && (
+                <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                      Present Address
+                    </span>
+                    {draftLocation.isGpsVerified && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#1BA672]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#1BA672]">
+                        <CheckCircle2 className="size-3" />
+                        GPS Verified
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <p className="text-[14px] font-extrabold text-[#111827]">
+                      {draftLocation.area}
+                    </p>
+                    <p className="mt-0.5 text-[12px] leading-relaxed text-[#686B78]">
+                      {draftLocation.formattedAddress}
+                    </p>
+                    {(draftLocation.city || draftLocation.pincode) && (
+                      <p className="mt-1 text-[11px] font-semibold text-[#686B78] tabular-nums">
+                        {[draftLocation.city, draftLocation.pincode]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </p>
+                    )}
+                  </div>
+
+                  {draftLocation.geocodeFailed && (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold text-[#111827]">
+                        Coordinates captured — type your street or area below:
+                      </p>
+                      <input
+                        value={draftLocation.formattedAddress}
+                        onChange={(e) =>
+                          setDraftLocation((prev) =>
+                            prev
+                              ? { ...prev, formattedAddress: e.target.value }
+                              : prev
+                          )
+                        }
+                        placeholder="Street, Area, City, Pincode"
+                        className="h-9 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] focus:border-[#00A859] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {isOutsidePilotZone(draftLocation.lat, draftLocation.lng) && (
+                    <div className="rounded-xl border border-[#EAECEF] bg-white px-3 py-2 text-[11px] font-medium text-[#686B78]">
+                      Outside current pilot zone — you can still browse or enter
+                      a delivery address in our service area.
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-[#111827]">
+                      Flat / Door No. / Landmark
+                    </label>
+                    <input
+                      value={draftLocation.landmark}
+                      onChange={(e) =>
+                        setDraftLocation((prev) =>
+                          prev ? { ...prev, landmark: e.target.value } : prev
+                        )
+                      }
+                      placeholder="e.g. Flat 302, Near Sai Baba Temple"
+                      className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:border-[#00A859] focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmDraftLocation}
+                    className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white transition-colors hover:bg-[#008F4C]"
+                  >
+                    Confirm Delivery Address
+                  </button>
+                </div>
+              )}
+
+              {/* Quick Pilot Zone Presets */}
+              <div className="space-y-2 border-t border-[#EAECEF] pt-3">
+                <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                  Pilot Service Areas (Vijayawada)
+                </p>
+                {PILOT_PRESETS.map((preset) => {
+                  const isSelected =
+                    detectedLocation &&
+                    !detectedLocation.isGpsVerified &&
+                    detectedLocation.area === preset.label;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => handleSelectPreset(preset)}
+                      className={`flex w-full items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                        isSelected
+                          ? "border-[#00A859] bg-[#00A859]/5"
+                          : "border-[#EAECEF] bg-white hover:bg-[#F4F5F7]"
+                      }`}
+                    >
+                      <MapPin
+                        className={`mt-0.5 size-4 shrink-0 ${
+                          isSelected ? "text-[#00A859]" : "text-[#686B78]"
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-bold text-[#111827]">
+                          {preset.label}
+                        </p>
+                        <p className="truncate text-[11px] text-[#686B78]">
+                          {preset.address}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Checkout Drawer/Modal */}
+      {checkoutOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5">
+            <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
+              <h2 className="text-[18px] font-extrabold text-[#111827]">
+                Your Cart &amp; Checkout
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCheckoutOpen(false)}
+                aria-label="Close checkout"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {cartItems.length === 0 ? (
+              <p className="py-10 text-center text-[13px] text-[#686B78]">
+                Your cart is empty. Add dishes to continue.
+              </p>
+            ) : (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <p className="text-[13px] font-extrabold text-[#111827]">
+                    {cartRest?.name}
+                  </p>
+                  <div className="mt-2 divide-y divide-[#EAECEF] rounded-xl border border-[#EAECEF] px-3">
+                    {cartItems.map((item) => (
+                      <div
+                        key={item.menu_item_id}
+                        className="flex items-center justify-between gap-2 py-2.5 text-[13px]"
+                      >
+                        <span className="truncate font-semibold text-[#111827]">
+                          {item.name}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          <div className="flex items-center gap-1 rounded-lg border border-[#EAECEF] bg-[#F4F5F7] px-1 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCartQty(item.menu_item_id, -1)
+                              }
+                              aria-label={`Remove one ${item.name}`}
+                              className="rounded p-1 text-[#00A859] hover:bg-white"
+                            >
+                              <Minus className="size-3 stroke-[2.5]" />
+                            </button>
+                            <span className="w-4 text-center text-[12px] font-extrabold text-[#00A859] tabular-nums">
+                              {item.qty}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={item.qty >= 50}
+                              onClick={() =>
+                                updateCartQty(item.menu_item_id, 1)
+                              }
+                              aria-label={`Add one more ${item.name}`}
+                              className="rounded p-1 text-[#00A859] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <Plus className="size-3 stroke-[2.5]" />
+                            </button>
+                          </div>
+                          <span className="w-16 text-right font-extrabold text-[#111827] tabular-nums">
+                            {formatINR(item.dine_in_price_paise * item.qty)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[12px] font-bold text-[#111827]">
+                      Delivery Address
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={openLocationPicker}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                      >
+                        <MapPin className="size-3 text-[#00A859]" />
+                        <span>Change Delivery Location</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={detectingGps}
+                        onClick={() => void handleDetectGps(true)}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#00A859]/30 bg-[#00A859]/5 px-2.5 py-1 text-[11px] font-bold text-[#00A859] hover:bg-[#00A859]/10 disabled:opacity-60"
+                      >
+                        {detectingGps ? (
+                          <>
+                            <Loader2 className="size-3 animate-spin" />
+                            <span>Detecting...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Navigation className="size-3" />
+                            <span>Use Current GPS</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="House / Street / Landmark"
+                    className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/35"
+                  />
+                  {gpsWarning && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                      {gpsWarning}
+                    </p>
+                  )}
+                  {gpsError && (
+                    <p className="text-[11px] font-medium text-[#D32F2F]">
+                      {gpsError}
+                    </p>
+                  )}
+                  {!detectedLocation && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3 py-2 text-[11px]">
+                      <span className="font-medium text-[#111827]">
+                        Select or detect your delivery location to calculate the
+                        delivery fee.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openLocationPicker}
+                        className="font-bold text-[#00A859] hover:underline"
+                      >
+                        Set Location
+                      </button>
+                    </div>
+                  )}
+                  {detectedLocation &&
+                    isOutsidePilotZone(
+                      detectedLocation.lat,
+                      detectedLocation.lng
+                    ) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/20 bg-[#D32F2F]/5 px-3 py-2 text-[11px]">
+                        <span className="font-medium text-[#D32F2F]">
+                          Your pinned GPS is outside the Vijayawada pilot zone.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openLocationPicker}
+                          className="font-bold text-[#111827] underline"
+                        >
+                          Switch Area
+                        </button>
+                      </div>
+                    )}
+                </div>
+
+                {!me ? (
+                  <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4 text-center">
+                    <p className="text-[13px] text-[#686B78]">
+                      Sign in with your mobile number to get your server-locked
+                      quote and place this order.
+                    </p>
+                    <Link
+                      href="/login?next=/app"
+                      className="inline-flex h-10 items-center rounded-xl bg-[#00A859] px-5 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                    >
+                      Sign In to Place Order
+                    </Link>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3.5 text-[13px]">
+                      {!detectedLocation ? (
+                        <p className="text-[#686B78]">
+                          Choose a delivery location above to see your exact
+                          bill summary.
+                        </p>
+                      ) : quoteLoading ? (
+                        <p className="flex items-center gap-2 text-[#686B78]">
+                          <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                          Computing bill summary...
+                        </p>
+                      ) : quote ? (
+                        <>
+                          <div className="flex justify-between">
+                            <span className="text-[#686B78]">Items Total</span>
+                            <span className="font-bold text-[#111827] tabular-nums">
+                              {formatINR(quote.food_subtotal_paise)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-[#686B78]">Delivery Fee</span>
+                            <span className="font-bold text-[#111827] tabular-nums">
+                              {formatINR(quote.delivery_fee_paise)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-[#686B78]">Platform Fee</span>
+                            <span className="font-bold text-[#00A859] tabular-nums">
+                              {formatINR(quote.platform_fee_paise)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between border-t border-[#EAECEF] pt-2 text-[15px] font-extrabold text-[#111827]">
+                            <span>Grand Total</span>
+                            <span className="tabular-nums">
+                              {formatINR(quote.total_paise)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#686B78]">
+                            All prices inclusive of applicable taxes.
+                          </p>
+
+                          {availableWalletPaise > 0 && (
+                            <label className="mt-2 flex cursor-pointer items-center justify-between rounded-xl border border-[#EAECEF] bg-white p-2.5 text-[12px]">
+                              <span className="flex items-center gap-2 font-bold text-[#111827] tabular-nums">
+                                <input
+                                  type="checkbox"
+                                  checked={useWallet}
+                                  onChange={(e) =>
+                                    setUseWallet(e.target.checked)
+                                  }
+                                  className="accent-[#00A859]"
+                                />
+                                Apply Refund Credits (
+                                {formatINR(availableWalletPaise)})
+                              </span>
+                              <span className="font-extrabold text-[#00A859] tabular-nums">
+                                -{formatINR(walletAppliedPaise)}
+                              </span>
+                            </label>
+                          )}
+
+                          <div className="flex justify-between text-[12px] font-bold text-[#111827]">
+                            <span>Payable via UPI / Card</span>
+                            <span className="tabular-nums">
+                              {formatINR(remainingUpiPaise)}
+                            </span>
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+
+                    {quoteError && (
+                      <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-medium text-[#D32F2F]">
+                        {quoteError}
+                      </div>
+                    )}
+
+                    {checkoutNotice && (
+                      <div className="rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3 text-[12px] text-[#111827]">
+                        {checkoutNotice}
+                      </div>
+                    )}
+
+                    {orderingHours && !orderingHours.ordering_open && (
+                      <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-semibold text-[#D32F2F]">
+                        {orderingHours.reason ??
+                          "New checkouts are paused 30 minutes before support closes."}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={
+                        placingOrder ||
+                        quoteLoading ||
+                        !detectedLocation ||
+                        !quote ||
+                        deliveryAddress.trim().length < 5 ||
+                        Boolean(orderingHours && !orderingHours.ordering_open)
+                      }
+                      onClick={() => void handlePlaceOrder()}
+                      className="flex h-12 w-full items-center justify-center rounded-xl bg-[#00A859] text-[14px] font-extrabold text-white tabular-nums transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                    >
+                      {placingOrder ? (
+                        <>
+                          <Loader2 className="mr-2 size-4 animate-spin" />
+                          Placing Order...
+                        </>
+                      ) : !detectedLocation ? (
+                        "Set Delivery Location to Continue"
+                      ) : shouldUseWallet &&
+                        remainingUpiPaise === 0 &&
+                        quote ? (
+                        `Pay ${formatINR(quote.total_paise)} with Refund Credits`
+                      ) : (
+                        `Place Order & Pay ${formatINR(
+                          quote ? remainingUpiPaise : cartSubtotalPaise
+                        )}`
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mock UPI Checkout Modal */}
+      {mockPayModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 text-center">
+            <h3 className="text-[16px] font-extrabold text-[#111827]">
+              Mock UPI Order Checkout
+            </h3>
+            <p className="font-mono text-[12px] text-[#686B78]">
+              Order {mockPayModal.orderCode}
+            </p>
+            <p className="text-3xl font-extrabold text-[#00A859] tabular-nums">
+              {formatINR(mockPayModal.upiPayablePaise)}
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={mockPayBusy}
+                onClick={() => void handleMockPayment("SUCCESS")}
+                className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white hover:bg-[#008F4C] disabled:opacity-50"
+              >
+                Simulate UPI Success
+              </button>
+              <button
+                type="button"
+                disabled={mockPayBusy}
+                onClick={() => void handleMockPayment("FAILED")}
+                className="h-11 w-full rounded-xl border border-[#D32F2F]/35 bg-white text-[13px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+              >
+                Simulate UPI Failed
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Order Tracking Modal */}
+      {trackingOrderId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5">
+            <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
+              <h2 className="text-[16px] font-extrabold text-[#111827]">
+                Live Order Tracking
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setTrackingOrderId(null);
+                  setTrackingDetail(null);
+                  setCancelConfirmOpen(false);
+                  setInvoiceOpen(false);
+                }}
+                aria-label="Close tracking"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {trackingLoading || !trackingDetail ? (
+              <p className="py-10 text-center text-[13px] text-[#686B78]">
+                Loading live order status...
+              </p>
+            ) : (
+              <div className="mt-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-[14px] font-bold text-[#111827]">
+                      {trackingDetail.order.order_code}
+                    </p>
+                    <p className="text-[12px] text-[#686B78]">
+                      {trackingDetail.restaurant?.name ?? "Restaurant"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {trackingDetail.order.merchant_ready_at &&
+                      (trackingDetail.order.status === "CONFIRMED" ||
+                        trackingDetail.order.status === "DRIVER_ASSIGNED" ||
+                        trackingDetail.order.status ===
+                          "DRIVER_AT_RESTAURANT") && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[#1BA672]/30 bg-[#1BA672]/10 px-2 py-0.5 text-[11px] font-bold text-[#1BA672]">
+                          <CheckCircle2 className="size-3" />
+                          Food Ready for Pickup
+                        </span>
+                      )}
+                    <span
+                      className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusPillClass(
+                        trackingDetail.order.status
+                      )}`}
+                    >
+                      {trackingDetail.order.status}
+                    </span>
+                  </div>
+                </div>
+
+                {!liveOrderIsTerminal &&
+                  typeof trackingDetail.restaurant?.lat === "number" &&
+                  typeof trackingDetail.restaurant?.lng === "number" && (
+                    <LiveOrderMap
+                      orderStatus={trackingDetail.order.status}
+                      driverAssigned={Boolean(trackingDetail.order.driver_id)}
+                      driverArrivedAt={
+                        trackingDetail.order.driver_arrived_at ?? null
+                      }
+                      restaurant={{
+                        name: trackingDetail.restaurant.name,
+                        lat: trackingDetail.restaurant.lat,
+                        lng: trackingDetail.restaurant.lng,
+                      }}
+                      customer={{
+                        address: trackingDetail.order.delivery_address,
+                        lat: trackingDetail.order.delivery_lat,
+                        lng: trackingDetail.order.delivery_lng,
+                      }}
+                      driverLocation={trackingDetail.driver_location ?? null}
+                    />
+                  )}
+
+                {/* Instant Driver Arrival Highlight Banner */}
+                {trackingDetail.order.driver_arrived_at &&
+                  trackingDetail.order.status === "OUT_FOR_DELIVERY" && (
+                    <div
+                      className={`flex items-center gap-3 rounded-2xl border border-[#00A859] bg-[#00A859]/10 p-3.5 text-[#0F8A65] ${
+                        arrivalHighlightOrderId === trackingDetail.order.id
+                          ? "ring-2 ring-[#00A859]/40"
+                          : ""
+                      }`}
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#00A859] text-white">
+                        <BellRing className="size-4 animate-bounce" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-extrabold text-[#111827]">
+                          Rider has arrived!
+                        </p>
+                        <p className="text-[12px] font-semibold text-[#0F8A65]">
+                          {trackingDetail.order.otp_unlocked_at &&
+                          trackingDetail.order.delivery_otp
+                            ? `Share ${trackingDetail.order.otp_type ?? "Delivery"} OTP: ${trackingDetail.order.delivery_otp}`
+                            : "Inspect your items below to unlock your 4-digit OTP."}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                {/* Photo 1: Pickup + Bill Preview Button */}
+                {trackingDetail.order.pickup_bill_photo_url && (
+                  <button
+                    type="button"
+                    onClick={() => setPackedPhotoOpen(true)}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#00A859]/30 bg-[#00A859]/5 px-4 py-3 text-left transition-colors hover:bg-[#00A859]/10"
+                  >
+                    <div className="flex items-center gap-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={trackingDetail.order.pickup_bill_photo_url}
+                        alt="Packed order with bill"
+                        className="size-12 rounded-xl border border-[#EAECEF] object-cover"
+                      />
+                      <div>
+                        <p className="text-[13px] font-extrabold text-[#111827]">
+                          Order Picked Up — View Packed Order
+                        </p>
+                        <p className="text-[11px] font-medium text-[#008F4C]">
+                          Tap to view closed containers + printed restaurant bill
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                {/* Privacy-Gated Call Rider Card */}
+                {(() => {
+                  const riderTelHref = sanitizeTelHref(
+                    trackingDetail.order.driver_phone
+                  );
+                  if (!riderTelHref) return null;
+                  return (
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] px-4 py-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                          Delivery Partner
+                        </p>
+                        <p className="truncate text-[14px] font-extrabold text-[#111827]">
+                          {trackingDetail.order.driver_name ??
+                            "Food Direct Rider"}
+                        </p>
+                      </div>
+                      <a
+                        href={riderTelHref}
+                        className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#111827] px-4 text-[12px] font-bold text-white transition-colors hover:bg-[#111827]/90"
+                      >
+                        <Phone className="size-3.5" />
+                        <span>Call Rider</span>
+                      </a>
+                    </div>
+                  );
+                })()}
+
+                {notifPermission === "default" && !liveOrderIsTerminal && (
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableArrivalAlerts()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#00A859]/40 bg-[#00A859]/5 py-2 text-[11px] font-bold text-[#008F4C] hover:bg-[#00A859]/10"
+                  >
+                    <BellRing className="size-3.5" />
+                    <span>Enable browser arrival alerts &amp; chime</span>
+                  </button>
+                )}
+
+                {/* Doorstep Verification Gate (Single-Tick OTP Unlock + 4 Paths) */}
+                {trackingDetail.order.status === "OUT_FOR_DELIVERY" &&
+                  (() => {
+                    const totalItemsCount = trackingDetail.items.reduce(
+                      (acc, it) => acc + it.qty,
+                      0
+                    );
+                    const hasHandoverPhoto = Boolean(
+                      trackingDetail.order.handover_photo_url
+                    );
+                    const isUnlocked =
+                      Boolean(trackingDetail.order.otp_unlocked_at) &&
+                      Boolean(trackingDetail.order.delivery_otp);
+                    const isDisputePending =
+                      trackingDetail.order.handover_mode ===
+                        "DOORSTEP_ISSUE_OTP" &&
+                      !trackingDetail.order.otp_unlocked_at;
+                    const isGateDrop =
+                      trackingDetail.order.handover_mode === "GATE_DROP_WAIVED";
+
+                    if (isUnlocked) {
+                      return (
+                        <div className="rounded-2xl bg-[#00A859] p-4 text-center text-white">
+                          <div className="flex items-center justify-center gap-1.5 text-[12px] font-bold text-white/90">
+                            <KeyRound className="size-4" />
+                            <span>
+                              4-Digit{" "}
+                              {trackingDetail.order.otp_type === "RETURN"
+                                ? "Return"
+                                : trackingDetail.order.otp_type === "ISSUE"
+                                  ? "Issue"
+                                  : "Delivery"}{" "}
+                              OTP
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-3xl font-extrabold tracking-[0.4em] tabular-nums">
+                            {trackingDetail.order.delivery_otp}
+                          </p>
+                          <p className="mt-1 text-[11px] text-white/90">
+                            Share this OTP with your rider at your doorstep to
+                            close the trip.
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    if (isGateDrop) {
+                      return (
+                        <div className="rounded-2xl border border-[#00A859]/30 bg-[#00A859]/10 p-4 text-center text-[12px] font-bold text-[#0F8A65]">
+                          Gate drop confirmed (OTP waived). Rider will leave the
+                          sealed bag at your gate with the GPS-locked photo.
+                        </div>
+                      );
+                    }
+
+                    if (isDisputePending) {
+                      return (
+                        <div className="space-y-2 rounded-2xl border border-[#D32F2F]/30 bg-[#D32F2F]/5 p-4 text-[12px]">
+                          <p className="font-extrabold text-[#D32F2F]">
+                            Issue Reported — Waiting for Driver Open-Bag Photo
+                          </p>
+                          <p className="text-[#111827]">
+                            Your rider has been prompted to take 1 photo of the
+                            opened bag &amp; bill. Your Issue/Return OTP will
+                            unlock here immediately after upload.
+                          </p>
+                          <p className="font-mono text-lg font-extrabold tracking-[0.35em] text-[#686B78]">
+                            ● ● ● ●
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-3 rounded-2xl border-2 border-[#00A859]/40 bg-[#F9FAFB] p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[13px] font-extrabold text-[#111827]">
+                            Doorstep Verification Gate
+                          </p>
+                          <span className="rounded-full bg-[#111827] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {totalItemsCount} items
+                          </span>
+                        </div>
+
+                        {trackingDetail.order.handover_photo_url && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={trackingDetail.order.handover_photo_url}
+                            alt="Doorstep handover bag"
+                            className="h-32 w-full rounded-xl border border-[#EAECEF] object-cover"
+                          />
+                        )}
+
+                        <div className="rounded-xl border border-[#EAECEF] bg-white p-2.5 text-[12px]">
+                          {trackingDetail.items.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex items-center justify-between py-0.5"
+                            >
+                              <span className="font-medium text-[#111827]">
+                                {item.item_name_snapshot}
+                              </span>
+                              <span className="font-bold text-[#111827] tabular-nums">
+                                × {item.qty}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <label
+                          className={`flex items-start gap-2.5 rounded-xl border p-3 text-[12px] font-bold ${
+                            hasHandoverPhoto
+                              ? "cursor-pointer border-[#00A859] bg-white text-[#111827]"
+                              : "cursor-not-allowed border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!hasHandoverPhoto || handoverBusy}
+                            checked={false}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                void handleConfirmAllItems(
+                                  trackingDetail.order.id
+                                );
+                              }
+                            }}
+                            className="mt-0.5 size-4 accent-[#00A859]"
+                          />
+                          <span>
+                            I have checked and received all {totalItemsCount}{" "}
+                            items in good condition.
+                          </span>
+                        </label>
+
+                        <div className="rounded-xl border border-dashed border-[#EAECEF] bg-white p-3 text-center">
+                          <p className="text-[11px] font-bold text-[#686B78]">
+                            Delivery OTP
+                          </p>
+                          <p className="mt-0.5 font-mono text-xl font-extrabold tracking-[0.4em] text-[#111827]">
+                            ● ● ● ●
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-[#686B78]">
+                            {hasHandoverPhoto
+                              ? "Tick the box above to reveal"
+                              : "Available once rider uploads doorstep handover photo"}
+                          </p>
+                        </div>
+
+                        {handoverError && (
+                          <p className="text-[11px] font-semibold text-[#D32F2F]">
+                            {handoverError}
+                          </p>
+                        )}
+
+                        {hasHandoverPhoto && (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              disabled={handoverBusy}
+                              onClick={() => {
+                                setIssueSelectedIds(
+                                  trackingDetail.items.map((it) => it.id)
+                                );
+                                setIssueModalOpen(true);
+                              }}
+                              className="h-10 rounded-xl border border-[#D32F2F]/40 bg-white text-[12px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5"
+                            >
+                              Item Missing / Damaged
+                            </button>
+                            <button
+                              type="button"
+                              disabled={handoverBusy}
+                              onClick={() => setGateDropModalOpen(true)}
+                              className="h-10 rounded-xl border border-[#EAECEF] bg-white text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                            >
+                              Skip Check &amp; Leave at Gate
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                {trackingDetail.order.status.startsWith("CANCELLED") ? (
+                  <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] text-[#D32F2F]">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <XCircle className="size-4" />
+                      <span>Order Cancelled</span>
+                    </div>
+                    <p className="mt-1">
+                      Stage: {trackingDetail.order.cancel_stage ?? "CANCELLED"}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {PROGRESS_STEPS.map((step, i) => {
+                      const state = getStepState(trackingDetail.order.status);
+                      const done = i < state.completed;
+                      const active = i === state.active;
+                      return (
+                        <div
+                          key={step.key}
+                          className="flex items-center gap-2.5 text-[12px]"
+                        >
+                          <span
+                            className={`flex size-5 items-center justify-center rounded-full ${
+                              done
+                                ? "bg-[#00A859] text-white"
+                                : active
+                                  ? "bg-[#111827] text-white"
+                                  : "bg-[#F4F5F7] text-[#686B78]"
+                            }`}
+                          >
+                            {done ? (
+                              <CheckCircle2 className="size-3.5" />
+                            ) : active ? (
+                              <Clock className="size-3" />
+                            ) : (
+                              i + 1
+                            )}
+                          </span>
+                          <span
+                            className={
+                              done || active
+                                ? "font-bold text-[#111827]"
+                                : "text-[#686B78]"
+                            }
+                          >
+                            {step.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="space-y-1 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3 text-[12px]">
+                  {trackingDetail.items.map((item) => (
+                    <div key={item.id} className="flex justify-between py-0.5">
+                      <span className="text-[#111827]">
+                        {item.qty} × {item.item_name_snapshot}
+                      </span>
+                      <span className="font-bold text-[#111827] tabular-nums">
+                        {formatINR(item.unit_price_paise * item.qty)}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="mt-2 space-y-1 border-t border-[#EAECEF] pt-2">
+                    <div className="flex justify-between text-[#686B78]">
+                      <span>Items Total</span>
+                      <span className="font-semibold tabular-nums">
+                        {formatINR(trackingDetail.order.food_subtotal_paise)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#686B78]">
+                      <span>Delivery Fee</span>
+                      <span className="font-semibold tabular-nums">
+                        {formatINR(trackingDetail.order.delivery_fee_paise)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#686B78]">
+                      <span>Platform Fee</span>
+                      <span className="font-semibold text-[#00A859] tabular-nums">
+                        {formatINR(trackingDetail.order.platform_fee_paise)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex justify-between border-t border-[#EAECEF] pt-2 text-[14px] font-extrabold text-[#111827]">
+                    <span>Grand Total</span>
+                    <span className="tabular-nums">
+                      {formatINR(trackingDetail.order.total_paise)}
+                    </span>
+                  </div>
+                  <p className="pt-1 text-[11px] text-[#686B78]">
+                    All prices inclusive of applicable taxes.
+                  </p>
+                </div>
+
+                {(trackingDetail.refund_tickets ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    {(trackingDetail.refund_tickets ?? []).map((ticket) => (
+                      <RefundTrackerCard
+                        key={ticket.id}
+                        ticket={ticket}
+                        onUpdated={() =>
+                          void loadOrderDetail(trackingDetail.order.id)
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHelpOrderCtx({
+                      id: trackingDetail.order.id,
+                      code: trackingDetail.order.order_code,
+                      driverPhone: trackingDetail.order.driver_phone ?? null,
+                      refundTickets: trackingDetail.refund_tickets ?? [],
+                    });
+                    setHelpOpen(true);
+                  }}
+                  className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#00A859] bg-[#00A859]/10 text-[12px] font-extrabold text-[#008F4C] hover:bg-[#00A859]/15"
+                >
+                  <span>Help &amp; Support</span>
+                </button>
+
+                {trackingDetail.order.status === "DELIVERED" &&
+                  trackingDetail.tax_invoice && (
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceOpen(true)}
+                      className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#00A859]/30 bg-[#00A859]/5 text-[12px] font-bold text-[#008F4C] hover:bg-[#00A859]/10"
+                    >
+                      <ReceiptText className="size-3.5" />
+                      <span>View Tax Invoice</span>
+                    </button>
+                  )}
+
+                {trackingDetail.cancel_policy.can_cancel &&
+                  (!cancelConfirmOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setCancelConfirmOpen(true)}
+                      className="h-10 w-full rounded-xl border border-[#D32F2F]/35 bg-white text-[13px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5"
+                    >
+                      Cancel Order
+                    </button>
+                  ) : (
+                    <div className="space-y-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3 text-[12px]">
+                      <div className="flex items-center gap-1.5 font-bold text-[#111827]">
+                        <AlertTriangle className="size-4 text-[#D32F2F]" />
+                        <span>Confirm Cancellation</span>
+                      </div>
+                      <p className="text-[#686B78]">
+                        {trackingDetail.cancel_policy.summary}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 rounded-lg bg-white p-2 text-[11px] tabular-nums">
+                        <div>
+                          <p className="text-[#686B78]">Cancellation Fee</p>
+                          <p className="font-extrabold text-[#D32F2F]">
+                            {formatINR(
+                              trackingDetail.cancel_policy
+                                .cancellation_fee_paise ?? 0
+                            )}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[#686B78]">Estimated Refund</p>
+                          <p className="font-extrabold text-[#008F4C]">
+                            {formatINR(
+                              trackingDetail.cancel_policy
+                                .estimated_refund_paise
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={cancelling}
+                          onClick={() => setCancelConfirmOpen(false)}
+                          className="h-9 flex-1 rounded-lg border border-[#EAECEF] bg-white font-bold text-[#111827]"
+                        >
+                          Keep Order
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancelling}
+                          onClick={() => void handleCancelOrder()}
+                          className="h-9 flex-1 rounded-lg bg-[#D32F2F] font-bold text-white"
+                        >
+                          {cancelling ? "Cancelling..." : "Confirm Cancel"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Compact Section 9(5) Tax Invoice Modal */}
+      {invoiceOpen && trackingDetail?.tax_invoice && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5">
+            <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
+              <div>
+                <h3 className="text-[16px] font-extrabold text-[#111827]">
+                  Tax Invoice
+                </h3>
+                <p className="font-mono text-[11px] text-[#686B78]">
+                  {trackingDetail.tax_invoice.invoice_number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInvoiceOpen(false)}
+                aria-label="Close invoice"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-[12px]">
+              <div className="rounded-xl bg-[#F4F5F7] p-3 text-[#111827]">
+                <p className="font-bold">
+                  {trackingDetail.tax_invoice.restaurant_name}
+                </p>
+                <p className="text-[#686B78]">
+                  {trackingDetail.tax_invoice.restaurant_area}
+                </p>
+                <p className="mt-1 text-[11px] text-[#686B78]">
+                  Issued:{" "}
+                  {new Date(
+                    trackingDetail.tax_invoice.issued_at
+                  ).toLocaleString()}
+                </p>
+                <p className="mt-1 text-[11px] text-[#686B78]">
+                  Ship to: {trackingDetail.tax_invoice.delivery_address}
+                </p>
+                <div className="mt-2 border-t border-[#EAECEF] pt-2 text-[10px] leading-relaxed text-[#686B78]">
+                  <p>
+                    ECO:{" "}
+                    <strong className="text-[#111827]">
+                      {trackingDetail.tax_invoice.operator_legal_name ??
+                        "MUDUNURI PRASHANTH"}
+                    </strong>{" "}
+                    (
+                    {trackingDetail.tax_invoice.operator_trade_name ??
+                      "Food Direct"}
+                    )
+                  </p>
+                  <p>
+                    Udyam:{" "}
+                    {trackingDetail.tax_invoice.udyam_number ??
+                      "UDYAM-AP-20-0125704"}{" "}
+                    • POS:{" "}
+                    {trackingDetail.tax_invoice.place_of_supply ??
+                      "Andhra Pradesh (37)"}
+                  </p>
+                  <p>
+                    GSTIN:{" "}
+                    {trackingDetail.tax_invoice.operator_gstin ??
+                      "GST Registration In Progress (Sec 9(5) ECO)"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="min-w-[340px] space-y-1.5">
+                  <div className="grid grid-cols-12 border-b border-[#EAECEF] pb-1 text-[10px] font-bold text-[#686B78] uppercase">
+                    <span className="col-span-5">Item</span>
+                    <span className="col-span-2 text-right">Taxable</span>
+                    <span className="col-span-2 text-right">GST 5%</span>
+                    <span className="col-span-3 text-right">Total</span>
+                  </div>
+                  {trackingDetail.tax_invoice.items.map((item, idx) => (
+                    <div
+                      key={`${item.name}-${idx}`}
+                      className="grid grid-cols-12 py-0.5 tabular-nums"
+                    >
+                      <span className="col-span-5 pr-1 font-medium text-[#111827]">
+                        {item.qty}× {item.name}{" "}
+                        <span className="text-[10px] font-normal text-[#686B78]">
+                          (SAC {trackingDetail.tax_invoice?.food_sac_code ?? "996331"})
+                        </span>
+                      </span>
+                      <span className="col-span-2 text-right text-[#686B78]">
+                        {formatINR(item.taxable_paise)}
+                      </span>
+                      <span className="col-span-2 text-right text-[#686B78]">
+                        {formatINR(item.gst_paise)}
+                      </span>
+                      <span className="col-span-3 text-right font-semibold text-[#111827]">
+                        {formatINR(item.total_paise)}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="grid grid-cols-12 border-t border-dashed border-[#EAECEF] pt-1.5 tabular-nums">
+                    <span className="col-span-5 pr-1 font-medium text-[#111827]">
+                      Delivery Service{" "}
+                      <span className="text-[10px] font-normal text-[#686B78]">
+                        (SAC{" "}
+                        {trackingDetail.tax_invoice.delivery_sac_code ?? "996812"}
+                        )
+                      </span>
+                    </span>
+                    <span className="col-span-2 text-right text-[#686B78]">
+                      {formatINR(
+                        trackingDetail.tax_invoice.delivery.taxable_paise
+                      )}
+                    </span>
+                    <span className="col-span-2 text-right text-[#686B78]">
+                      {formatINR(trackingDetail.tax_invoice.delivery.gst_paise)}
+                    </span>
+                    <span className="col-span-3 text-right font-semibold text-[#111827]">
+                      {formatINR(trackingDetail.tax_invoice.delivery.total_paise)}
+                    </span>
+                  </div>
+                  {trackingDetail.tax_invoice.platform_fee_paise > 0 && (
+                    <div className="grid grid-cols-12 border-t border-dashed border-[#EAECEF] pt-1.5 tabular-nums">
+                      <span className="col-span-5 pr-1 font-medium text-[#111827]">
+                        Platform Convenience Fee{" "}
+                        <span className="text-[10px] font-normal text-[#686B78]">
+                          (SAC{" "}
+                          {trackingDetail.tax_invoice.platform_fee_sac_code ??
+                            "998599"}
+                          )
+                        </span>
+                      </span>
+                      <span className="col-span-2 text-right text-[#686B78]">
+                        {formatINR(
+                          trackingDetail.tax_invoice.platform_fee_paise
+                        )}
+                      </span>
+                      <span className="col-span-2 text-right text-[#686B78]">
+                        {formatINR(0)}
+                      </span>
+                      <span className="col-span-3 text-right font-semibold text-[#111827]">
+                        {formatINR(
+                          trackingDetail.tax_invoice.platform_fee_paise
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3 tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-[#686B78]">Taxable Value</span>
+                  <span className="font-semibold text-[#111827]">
+                    {formatINR(trackingDetail.tax_invoice.total_taxable_paise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#686B78]">CGST (2.5%)</span>
+                  <span className="font-semibold text-[#111827]">
+                    {formatINR(trackingDetail.tax_invoice.cgst_paise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#686B78]">SGST (2.5%)</span>
+                  <span className="font-semibold text-[#111827]">
+                    {formatINR(trackingDetail.tax_invoice.sgst_paise)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-[#EAECEF] pt-2 text-[14px] font-extrabold text-[#111827]">
+                  <span>Total</span>
+                  <span>
+                    {formatINR(trackingDetail.tax_invoice.grand_total_paise)}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-[#686B78]">
+                {trackingDetail.tax_invoice.section_9_5_note}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => setInvoiceOpen(false)}
+                className="h-10 w-full rounded-xl bg-[#111827] text-[12px] font-bold text-white hover:bg-[#111827]/90"
+              >
+                Close Invoice
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Cross-Restaurant Cart Replace Modal */}
+      {pendingCartReplace && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5">
+            <div className="space-y-1.5">
+              <h3 className="text-[16px] font-extrabold text-[#111827]">
+                Replace cart items from {cartRest?.name}?
+              </h3>
+              <p className="text-[13px] leading-relaxed text-[#686B78]">
+                Your cart currently contains dishes from{" "}
+                <strong className="text-[#111827]">{cartRest?.name}</strong>. Do
+                you want to discard them and add items from{" "}
+                <strong className="text-[#111827]">
+                  {pendingCartReplace.rest.name}
+                </strong>
+                ?
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingCartReplace(null)}
+                className="h-10 flex-1 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+              >
+                Keep Current
+              </button>
+              <button
+                type="button"
+                onClick={confirmReplaceCart}
+                className="h-10 flex-1 rounded-xl bg-[#00A859] text-[13px] font-bold text-white hover:bg-[#008F4C]"
+              >
+                Replace Cart
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Photo 1 Lightbox: Order Picked Up — View Packed Order */}
+      {packedPhotoOpen && trackingDetail?.order.pickup_bill_photo_url && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-extrabold text-[#111827]">
+                Packed Order + Printed Bill
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPackedPhotoOpen(false)}
+                className="flex size-8 items-center justify-center rounded-full bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={trackingDetail.order.pickup_bill_photo_url}
+              alt="Packed order with printed bill"
+              className="max-h-[65dvh] w-full rounded-xl border border-[#EAECEF] object-contain"
+            />
+            <p className="text-[11px] text-[#686B78]">
+              Captured live by your delivery partner before sealing the order at{" "}
+              {trackingDetail.restaurant?.name ?? "the restaurant"}.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Path 2 Modal: Item Missing / Damaged */}
+      {issueModalOpen && trackingDetail && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-extrabold text-[#111827]">
+                Report Missing / Damaged Item
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIssueModalOpen(false)}
+                className="flex size-8 items-center justify-center rounded-full bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => setIssueAction("PARTIAL_REFUND")}
+                className={`rounded-xl border p-3 text-left text-[12px] ${
+                  issueAction === "PARTIAL_REFUND"
+                    ? "border-[#00A859] bg-[#00A859]/10 font-bold text-[#111827]"
+                    : "border-[#EAECEF] bg-white text-[#686B78]"
+                }`}
+              >
+                (a) Keep available items &amp; refund missing/damaged item(s)
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssueAction("FULL_REJECT")}
+                className={`rounded-xl border p-3 text-left text-[12px] ${
+                  issueAction === "FULL_REJECT"
+                    ? "border-[#D32F2F] bg-[#D32F2F]/10 font-bold text-[#D32F2F]"
+                    : "border-[#EAECEF] bg-white text-[#686B78]"
+                }`}
+              >
+                (b) Reject full order &amp; get Return OTP
+              </button>
+            </div>
+
+            {issueAction === "PARTIAL_REFUND" && (
+              <div className="space-y-1.5 rounded-xl border border-[#EAECEF] bg-[#F9FAFB] p-3 text-[12px]">
+                <p className="font-bold text-[#111827]">
+                  Select affected item(s):
+                </p>
+                {trackingDetail.items.map((it) => {
+                  const checked = issueSelectedIds.includes(it.id);
+                  return (
+                    <label key={it.id} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setIssueSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, it.id]
+                              : prev.filter((id) => id !== it.id)
+                          );
+                        }}
+                        className="size-4 accent-[#D32F2F]"
+                      />
+                      <span>
+                        {it.qty} × {it.item_name_snapshot}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <textarea
+              value={issueNotes}
+              onChange={(e) => setIssueNotes(e.target.value)}
+              rows={2}
+              placeholder="Optional note about missing/damaged items..."
+              className="w-full rounded-xl border border-[#EAECEF] p-2.5 text-[12px]"
+            />
+
+            <button
+              type="button"
+              disabled={
+                handoverBusy ||
+                (issueAction === "PARTIAL_REFUND" &&
+                  issueSelectedIds.length === 0)
+              }
+              onClick={() =>
+                void handleReportDoorstepIssue(trackingDetail.order.id)
+              }
+              className="h-11 w-full rounded-xl bg-[#D32F2F] text-[13px] font-extrabold text-white disabled:opacity-50"
+            >
+              {handoverBusy
+                ? "Submitting..."
+                : "Notify Driver to Take Open-Bag Photo"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Path 3 Modal: Skip Check & Leave at Gate Waiver */}
+      {gateDropModalOpen && trackingDetail && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5">
+            <h3 className="text-[16px] font-extrabold text-[#111827]">
+              Skip Check &amp; Leave at Gate?
+            </h3>
+            <p className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-semibold text-[#D32F2F]">
+              Missing-item and spillage refund claims will not apply after a
+              gate drop.
+            </p>
+            <p className="text-[12px] text-[#686B78]">
+              Your Delivery OTP will be waived and your rider will complete the
+              drop using the GPS-locked handover photo. Food-quality claims
+              remain open for 2 hours with a photo.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={handoverBusy}
+                onClick={() => setGateDropModalOpen(false)}
+                className="h-10 flex-1 rounded-xl border border-[#EAECEF] text-[12px] font-bold text-[#111827]"
+              >
+                Go Back
+              </button>
+              <button
+                type="button"
+                disabled={handoverBusy}
+                onClick={() =>
+                  void handleConfirmGateDrop(trackingDetail.order.id)
+                }
+                className="h-10 flex-1 rounded-xl bg-[#111827] text-[12px] font-extrabold text-white disabled:opacity-50"
+              >
+                {handoverBusy ? "Confirming..." : "Confirm Gate Drop"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Help & Support Triage Modal */}
+      <HelpSupportModal
+        open={helpOpen}
+        orderId={helpOrderCtx?.id ?? trackingDetail?.order.id ?? null}
+        orderCode={helpOrderCtx?.code ?? trackingDetail?.order.order_code ?? null}
+        driverPhone={
+          helpOrderCtx?.driverPhone ?? trackingDetail?.order.driver_phone ?? null
+        }
+        refundTickets={
+          helpOrderCtx?.refundTickets ?? trackingDetail?.refund_tickets ?? []
+        }
+        onClose={() => setHelpOpen(false)}
+        onOrderRefresh={() => {
+          const targetId = helpOrderCtx?.id ?? trackingDetail?.order.id;
+          if (targetId) void loadOrderDetail(targetId);
+          void loadOrders();
+        }}
+        onOpenCancel={
+          trackingDetail?.cancel_policy.can_cancel
+            ? () => {
+                setCancelConfirmOpen(true);
+              }
+            : undefined
+        }
+      />
+    </div>
+  );
+}

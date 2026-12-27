@@ -1,0 +1,260 @@
+import { Redirect, Tabs, useRouter } from "expo-router";
+import {
+  ArrowLeft,
+  ReceiptText,
+  UtensilsCrossed,
+  Wallet,
+} from "lucide-react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { ActiveOrderStickyBanner } from "@/components/ActiveOrderStickyBanner";
+import { RoleHeaderRight } from "@/components/RoleHeaderRight";
+import {
+  ActiveOrderProvider,
+  useActiveOrder,
+} from "@/context/ActiveOrderContext";
+import { useAuth } from "@/context/AuthContext";
+import { CartProvider } from "@/context/CartContext";
+import { COLORS } from "@/lib/theme";
+
+function HeaderBackButton() {
+  const router = useRouter();
+  return (
+    <Pressable
+      onPress={() => {
+        if (router.canGoBack()) {
+          router.back();
+        } else {
+          router.replace("/(customer)");
+        }
+      }}
+      style={styles.backBtn}
+    >
+      <ArrowLeft size={20} color={COLORS.white} />
+    </Pressable>
+  );
+}
+
+function CustomerHeader({
+  title,
+  showBack,
+  showRoleRight,
+  routeName,
+  routeOrderId,
+}: {
+  title: string;
+  showBack?: boolean;
+  showRoleRight?: boolean;
+  routeName: string;
+  routeOrderId?: string;
+}) {
+  const insets = useSafeAreaInsets();
+  const { activeOrder, driverLocation } = useActiveOrder();
+
+  const hideBanner =
+    !activeOrder ||
+    (routeName === "order/[id]" && routeOrderId === activeOrder.id);
+
+  return (
+    <View style={styles.headerWrapper}>
+      <View style={[styles.headerBar, { paddingTop: insets.top }]}>
+        <View style={styles.headerLeft}>
+          {showBack ? <HeaderBackButton /> : null}
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {title}
+          </Text>
+        </View>
+        {showRoleRight ? <RoleHeaderRight /> : null}
+      </View>
+      {!hideBanner && activeOrder ? (
+        <ActiveOrderStickyBanner
+          order={activeOrder}
+          driverLocation={driverLocation}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export default function CustomerLayout() {
+  const insets = useSafeAreaInsets();
+  const { user, isLoading, isAuthenticated } = useAuth();
+  const bottomPadding = Math.max(insets.bottom, 8);
+
+  if (isLoading) {
+    return (
+      <View style={styles.loading}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+      </View>
+    );
+  }
+
+  if (!isAuthenticated || !user) {
+    return <Redirect href="/(auth)/login" />;
+  }
+
+  if (user.role === "driver") {
+    return <Redirect href="/(driver)" />;
+  }
+
+  if (user.role === "merchant") {
+    return <Redirect href="/(merchant)" />;
+  }
+
+  return (
+    <CartProvider>
+      <ActiveOrderProvider>
+        <Tabs
+          screenOptions={({ route }) => {
+            const params = route.params as { id?: string | string[] } | undefined;
+            const routeOrderId = Array.isArray(params?.id)
+              ? params.id[0]
+              : params?.id;
+            return {
+              headerStyle: { backgroundColor: COLORS.primary },
+              headerTintColor: COLORS.white,
+              headerTitleStyle: { fontWeight: "700", fontSize: 16 },
+              header: ({ options }) => (
+                <CustomerHeader
+                  title={
+                    typeof options.headerTitle === "string"
+                      ? options.headerTitle
+                      : typeof options.title === "string"
+                        ? options.title
+                        : "Food Direct"
+                  }
+                  showBack={Boolean(options.headerLeft)}
+                  showRoleRight={options.headerRight !== undefined ? Boolean(options.headerRight({ canGoBack: false })) : true}
+                  routeName={route.name}
+                  routeOrderId={routeOrderId}
+                />
+              ),
+              headerRight: () => <RoleHeaderRight />,
+              tabBarActiveTintColor: COLORS.accent,
+              tabBarInactiveTintColor: COLORS.textMuted,
+              tabBarStyle: {
+                backgroundColor: COLORS.white,
+                borderTopColor: COLORS.border,
+                paddingTop: 6,
+                paddingBottom: bottomPadding,
+                height: 58 + bottomPadding,
+              },
+              tabBarLabelStyle: {
+                fontSize: 11,
+                fontWeight: "600",
+              },
+            };
+          }}
+        >
+        <Tabs.Screen
+          name="index"
+          options={{
+            title: "Explore",
+            headerTitle: "Customer",
+            tabBarIcon: ({ color, size }) => (
+              <UtensilsCrossed color={color} size={size} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="orders"
+          options={{
+            title: "Orders",
+            headerTitle: "My Orders",
+            tabBarIcon: ({ color, size }) => (
+              <ReceiptText color={color} size={size} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="wallet"
+          options={{
+            title: "Wallet",
+            headerTitle: "Escrow Wallet",
+            tabBarIcon: ({ color, size }) => (
+              <Wallet color={color} size={size} />
+            ),
+          }}
+        />
+        {/* Hidden screens: hide tab bar so sticky bottom CTAs never collide on Android (Tweak #3) */}
+        <Tabs.Screen
+          name="restaurant/[id]"
+          options={{
+            href: null,
+            headerTitle: "Dine-In Menu",
+            headerLeft: () => <HeaderBackButton />,
+            headerRight: () => null,
+            tabBarStyle: { display: "none" },
+          }}
+        />
+        <Tabs.Screen
+          name="checkout"
+          options={{
+            href: null,
+            headerTitle: "Checkout Quote",
+            headerLeft: () => <HeaderBackButton />,
+            headerRight: () => null,
+            tabBarStyle: { display: "none" },
+          }}
+        />
+        <Tabs.Screen
+          name="order/[id]"
+          options={{
+            href: null,
+            headerTitle: "Order Status",
+            headerLeft: () => <HeaderBackButton />,
+            headerRight: () => null,
+            tabBarStyle: { display: "none" },
+          }}
+        />
+        <Tabs.Screen
+          name="refund-policy"
+          options={{
+            href: null,
+            headerTitle: "Refund & Policy",
+            headerLeft: () => <HeaderBackButton />,
+            headerRight: () => null,
+            tabBarStyle: { display: "none" },
+          }}
+        />
+        </Tabs>
+      </ActiveOrderProvider>
+    </CartProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  headerWrapper: {
+    backgroundColor: COLORS.primary,
+  },
+  headerBar: {
+    backgroundColor: COLORS.primary,
+    minHeight: 54,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  headerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  headerTitle: {
+    color: COLORS.white,
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  backBtn: {
+    padding: 4,
+  },
+  loading: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: COLORS.white,
+  },
+});
