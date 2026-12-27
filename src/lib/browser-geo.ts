@@ -36,7 +36,10 @@ export type GeoSuccessResult = {
   accuracy?: number;
 };
 
-function mapGeoError(err: GeolocationPositionError): GeoErrorResult {
+function mapGeoError(
+  err: GeolocationPositionError,
+  context: "customer" | "driver" = "customer"
+): GeoErrorResult {
   if (err.code === 1) {
     return {
       ok: false,
@@ -50,7 +53,9 @@ function mapGeoError(err: GeolocationPositionError): GeoErrorResult {
       ok: false,
       code: "POSITION_UNAVAILABLE",
       message:
-        "Your device could not determine its position right now. Turn on Wi-Fi or Location Services and try again.",
+        context === "driver"
+          ? "Couldn't get a fresh GPS fix. Turn on device location or tap Retry GPS."
+          : "Your device could not determine its position right now. Turn on Wi-Fi or Location Services and try again.",
     };
   }
   if (err.code === 3) {
@@ -58,13 +63,18 @@ function mapGeoError(err: GeolocationPositionError): GeoErrorResult {
       ok: false,
       code: "TIMEOUT",
       message:
-        "Location detection timed out. Please try again or pick a nearby area below.",
+        context === "driver"
+          ? "Couldn't get a fresh GPS fix. Turn on device location or tap Retry GPS."
+          : "Location detection timed out. Please try again or pick a nearby area below.",
     };
   }
   return {
     ok: false,
     code: "UNKNOWN",
-    message: err.message || "Could not detect your current location.",
+    message:
+      context === "driver"
+        ? "Couldn't get a fresh GPS fix. Turn on device location or tap Retry GPS."
+        : err.message || "Could not detect your current location.",
   };
 }
 
@@ -78,11 +88,12 @@ function getPositionOnce(
 
 /**
  * 2-step browser geolocation helper hardened for both mobile GPS and laptops:
- * Attempt 1: high accuracy (10s timeout, 30s cache)
- * Attempt 2 (on TIMEOUT or POSITION_UNAVAILABLE): Wi-Fi / low accuracy (10s timeout, 2m cache)
+ * Attempt 1: high accuracy (10s timeout, 30s cache or 0ms if freshOnly)
+ * Attempt 2 (on TIMEOUT or POSITION_UNAVAILABLE): Wi-Fi / low accuracy (18s timeout)
  */
 export async function getCurrentPositionWithFallback(options?: {
   freshOnly?: boolean;
+  context?: "customer" | "driver";
 }): Promise<GeoSuccessResult | GeoErrorResult> {
   if (typeof window === "undefined") {
     return {
@@ -110,6 +121,7 @@ export async function getCurrentPositionWithFallback(options?: {
   }
 
   const freshOnly = Boolean(options?.freshOnly);
+  const context = options?.context ?? "customer";
   const extractAccuracy = (pos: GeolocationPosition): number | undefined =>
     typeof pos.coords.accuracy === "number" &&
     Number.isFinite(pos.coords.accuracy)
@@ -135,8 +147,8 @@ export async function getCurrentPositionWithFallback(options?: {
       try {
         const pos = await getPositionOnce({
           enableHighAccuracy: false,
-          timeout: 10_000,
-          maximumAge: freshOnly ? 0 : 120_000,
+          timeout: 18_000,
+          maximumAge: freshOnly ? 15_000 : 120_000,
         });
         return {
           ok: true,
@@ -145,10 +157,10 @@ export async function getCurrentPositionWithFallback(options?: {
           accuracy: extractAccuracy(pos),
         };
       } catch (fallbackErr) {
-        return mapGeoError(fallbackErr as GeolocationPositionError);
+        return mapGeoError(fallbackErr as GeolocationPositionError, context);
       }
     }
-    return mapGeoError(geoErr);
+    return mapGeoError(geoErr, context);
   }
 }
 

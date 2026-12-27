@@ -59,6 +59,7 @@ export function LiveCameraCapture({
   overlayPrompt,
   subPrompt,
   submitting = false,
+  geoContext = "driver",
   onClose,
   onConfirm,
 }: {
@@ -67,6 +68,7 @@ export function LiveCameraCapture({
   overlayPrompt: string;
   subPrompt?: string;
   submitting?: boolean;
+  geoContext?: "customer" | "driver";
   onClose: () => void;
   onConfirm: (payload: CapturedPhotoPayload) => Promise<void> | void;
 }) {
@@ -160,7 +162,10 @@ export function LiveCameraCapture({
     setGpsLoading(true);
     setCameraError(null);
     try {
-      const pos = await getCurrentPositionWithFallback({ freshOnly: true });
+      const pos = await getCurrentPositionWithFallback({
+        freshOnly: true,
+        context: geoContext,
+      });
       if (!pos.ok) {
         setCameraError(pos.message);
         setGpsLoading(false);

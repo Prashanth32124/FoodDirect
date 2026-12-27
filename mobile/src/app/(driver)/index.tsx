@@ -958,39 +958,58 @@ export default function DriverHomeScreen() {
                   </Pressable>
                 )}
 
-                <Text style={styles.distBadge}>
-                  {restDistanceMeters !== null
-                    ? `${restDistanceMeters}m away${
-                        devBypassEnabled ||
-                        restDistanceMeters <=
-                          80 + Math.min(Math.max(gpsAccuracyMeters ?? 0, 0), 35)
-                          ? " — within 80m"
-                          : " — move within 80m"
-                      }`
-                    : "Checking distance to restaurant..."}
-                  {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
-                    ? ` (±${gpsAccuracyMeters}m)`
-                    : ""}
-                </Text>
+                {(() => {
+                  const acc = Math.max(Math.round(gpsAccuracyMeters ?? 0), 0);
+                  const restEffectiveLimit = 80 + Math.min(acc, 35);
+                  const withinRestaurant =
+                    devBypassEnabled ||
+                    (restDistanceMeters !== null &&
+                      restDistanceMeters <= restEffectiveLimit);
+                  const outOfRange =
+                    restDistanceMeters !== null && !withinRestaurant;
 
-                <Pressable
-                  disabled={busyJobId !== null}
-                  onPress={() => {
-                    void handleArrive(activeOrder);
-                  }}
-                  style={[
-                    styles.tealButton,
-                    busyJobId !== null && styles.btnDisabled,
-                  ]}
-                >
-                  {busyJobId === activeOrder.id ? (
-                    <ActivityIndicator size="small" color={COLORS.white} />
-                  ) : (
-                    <Text style={styles.tealButtonText}>
-                      I Have Arrived at Restaurant
-                    </Text>
-                  )}
-                </Pressable>
+                  return (
+                    <>
+                      <Text style={styles.distBadge}>
+                        {restDistanceMeters !== null
+                          ? withinRestaurant
+                            ? `${restDistanceMeters}m away — within 80m${acc > 0 ? ` (GPS ±${acc}m, limit ${restEffectiveLimit}m)` : ""}`
+                            : `${restDistanceMeters}m away — move within 80m (${acc > 0 ? `GPS ±${acc}m, ` : ""}limit ${restEffectiveLimit}m)`
+                          : "Checking distance to restaurant..."}
+                      </Text>
+
+                      <Pressable
+                        disabled={busyJobId !== null}
+                        onPress={() => {
+                          void handleArrive(activeOrder);
+                        }}
+                        style={[
+                          outOfRange ? styles.amberArriveBtn : styles.tealButton,
+                          busyJobId !== null && styles.btnDisabled,
+                        ]}
+                      >
+                        {busyJobId === activeOrder.id ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={outOfRange ? COLORS.warning : COLORS.white}
+                          />
+                        ) : (
+                          <Text
+                            style={
+                              outOfRange
+                                ? styles.amberArriveBtnText
+                                : styles.tealButtonText
+                            }
+                          >
+                            {outOfRange
+                              ? "Re-check GPS & Arrive"
+                              : "I Have Arrived at Restaurant"}
+                          </Text>
+                        )}
+                      </Pressable>
+                    </>
+                  );
+                })()}
               </>
             )}
 
@@ -1751,6 +1770,21 @@ const styles = StyleSheet.create({
   },
   tealButtonText: {
     color: COLORS.white,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  amberArriveBtn: {
+    width: "100%",
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: COLORS.warningSoft,
+    borderWidth: 1,
+    borderColor: COLORS.warning,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  amberArriveBtnText: {
+    color: "#92400E",
     fontSize: 13,
     fontWeight: "800",
   },

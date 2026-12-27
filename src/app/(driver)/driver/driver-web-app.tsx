@@ -161,6 +161,7 @@ export function DriverWebApp({
   const [activeOrder, setActiveOrder] = useState<DriverOrder | null>(null);
   const [availableJobs, setAvailableJobs] = useState<DriverOrder[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [errorIsGps, setErrorIsGps] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -216,7 +217,7 @@ export function DriverWebApp({
   const [wallet, setWallet] = useState<WalletPayload | null>(null);
 
   const [gpsShareStatus, setGpsShareStatus] = useState<
-    "idle" | "sharing" | "denied" | "error"
+    "idle" | "sharing" | "paused" | "denied" | "error"
   >("idle");
   const [gpsRetryTick, setGpsRetryTick] = useState(0);
   const lastGpsSentAtRef = useRef<number>(0);
@@ -448,6 +449,7 @@ export function DriverWebApp({
       lastGpsSentAtRef.current = now;
       lastGpsSentCoordsRef.current = [lat, lng];
       setGpsShareStatus("sharing");
+      setErrorIsGps(false);
 
       const accuracyMeters =
         typeof pos.coords.accuracy === "number" &&
@@ -516,6 +518,7 @@ export function DriverWebApp({
           }
           if (highAccuracy && !usedFallbackWatch && (err.code === 2 || err.code === 3)) {
             usedFallbackWatch = true;
+            setGpsShareStatus("paused");
             if (watchId !== null) {
               navigator.geolocation.clearWatch(watchId);
               watchId = null;
@@ -523,7 +526,7 @@ export function DriverWebApp({
             startWatch(false);
             return;
           }
-          setGpsShareStatus("error");
+          setGpsShareStatus("paused");
         },
         highAccuracy
           ? { enableHighAccuracy: true, timeout: 10_000, maximumAge: 5_000 }
@@ -723,10 +726,13 @@ export function DriverWebApp({
         current_lng?: number;
       } = { is_online: nextOnline };
 
-      const posResult = await getCurrentPositionWithFallback();
+      const posResult = await getCurrentPositionWithFallback({
+        context: "driver",
+      });
       if (posResult.ok) {
         bodyPayload.current_lat = posResult.lat;
         bodyPayload.current_lng = posResult.lng;
+        setErrorIsGps(false);
       } else if (nextOnline) {
         setActionMsg(
           "You are Online without a GPS fix. Enable location services so customers can track your arrival."
@@ -769,18 +775,83 @@ export function DriverWebApp({
     }
   }
 
+  async function handleRetryGps() {
+    setError(null);
+    setErrorIsGps(false);
+    setGpsShareStatus("paused");
+    lastGpsSentAtRef.current = 0;
+    lastGpsSentCoordsRef.current = null;
+    setGpsRetryTick((n) => n + 1);
+
+    const pos = await getCurrentPositionWithFallback({
+      freshOnly: true,
+      context: "driver",
+    });
+    if (!pos.ok) {
+      setGpsShareStatus(pos.code === "PERMISSION_DENIED" ? "denied" : "paused");
+      setError(pos.message);
+      setErrorIsGps(true);
+      return;
+    }
+
+    const acc = Math.max(0, Math.round(pos.accuracy ?? 0));
+    setGpsAccuracyMeters(acc || null);
+    setGpsShareStatus("sharing");
+    setErrorIsGps(false);
+
+    if (
+      activeOrder?.restaurant &&
+      typeof activeOrder.restaurant.lat === "number" &&
+      typeof activeOrder.restaurant.lng === "number"
+    ) {
+      setRestDistanceMeters(
+        Math.round(
+          haversineDistanceMeters(
+            pos.lat,
+            pos.lng,
+            activeOrder.restaurant.lat,
+            activeOrder.restaurant.lng
+          )
+        )
+      );
+    }
+    if (
+      activeOrder &&
+      typeof activeOrder.delivery_lat === "number" &&
+      typeof activeOrder.delivery_lng === "number"
+    ) {
+      setDropDistanceMeters(
+        Math.round(
+          haversineDistanceMeters(
+            pos.lat,
+            pos.lng,
+            activeOrder.delivery_lat,
+            activeOrder.delivery_lng
+          )
+        )
+      );
+    }
+  }
+
   async function handleArrive(orderId: string) {
     setBusyId(orderId);
     setError(null);
+    setErrorIsGps(false);
     setActionMsg(null);
     try {
       const posResult = await getCurrentPositionWithFallback({
         freshOnly: true,
+        context: "driver",
       });
       if (!posResult.ok) {
+        setGpsShareStatus(
+          posResult.code === "PERMISSION_DENIED" ? "denied" : "paused"
+        );
         setError(posResult.message);
+        setErrorIsGps(true);
         return;
       }
+      setGpsShareStatus("sharing");
 
       const rest = activeOrder?.restaurant;
       if (rest && typeof rest.lat === "number" && typeof rest.lng === "number") {
@@ -833,6 +904,7 @@ export function DriverWebApp({
     if (!activeOrder) return;
     setScannerError(null);
     setError(null);
+    setErrorIsGps(false);
 
     const rest = activeOrder.restaurant;
     if (
@@ -843,12 +915,18 @@ export function DriverWebApp({
     ) {
       const posResult = await getCurrentPositionWithFallback({
         freshOnly: true,
+        context: "driver",
       });
       if (!posResult.ok) {
+        setGpsShareStatus(
+          posResult.code === "PERMISSION_DENIED" ? "denied" : "paused"
+        );
         setScannerError(posResult.message);
         setError(posResult.message);
+        setErrorIsGps(true);
         return;
       }
+      setGpsShareStatus("sharing");
       const dist = Math.round(
         haversineDistanceMeters(posResult.lat, posResult.lng, rest.lat, rest.lng)
       );
@@ -872,9 +950,10 @@ export function DriverWebApp({
     setBusyId(orderId);
     setError(null);
     try {
-      const pos = await getCurrentPositionWithFallback({ freshOnly: true }).catch(
-        () => null
-      );
+      const pos = await getCurrentPositionWithFallback({
+        freshOnly: true,
+        context: "driver",
+      }).catch(() => null);
       const res = await fetch(`/api/driver/orders/${orderId}/arrived`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -926,11 +1005,17 @@ export function DriverWebApp({
       try {
         const posResult = await getCurrentPositionWithFallback({
           freshOnly: true,
+          context: "driver",
         });
         if (!posResult.ok) {
+          setGpsShareStatus(
+            posResult.code === "PERMISSION_DENIED" ? "denied" : "paused"
+          );
           setError(posResult.message);
+          setErrorIsGps(true);
           return;
         }
+        setGpsShareStatus("sharing");
         const res = await fetch("/api/orders/verify-qr-payout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1379,9 +1464,20 @@ export function DriverWebApp({
         )}
 
         {error && (
-          <div className="flex items-center gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-semibold text-[#D32F2F]">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>{error}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-semibold text-[#D32F2F]">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {errorIsGps && (
+              <button
+                type="button"
+                onClick={() => void handleRetryGps()}
+                className="shrink-0 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 py-1 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5"
+              >
+                Retry GPS
+              </button>
+            )}
           </div>
         )}
 
@@ -1439,6 +1535,13 @@ export function DriverWebApp({
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1BA672]/10 px-2.5 py-1 text-[11px] font-bold text-[#1BA672]">
                         <span className="size-1.5 animate-pulse rounded-full bg-[#1BA672]" />
                         Sharing live GPS with customer
+                      </span>
+                    )}
+                    {(gpsShareStatus === "paused" ||
+                      gpsShareStatus === "error") && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[11px] font-bold text-[#B45309]">
+                        <span className="size-1.5 rounded-full bg-[#D97706]" />
+                        GPS paused — retrying
                       </span>
                     )}
                     <span className="rounded-full bg-[#00A859]/10 px-2.5 py-1 text-[11px] font-bold text-[#00A859]">
@@ -1556,6 +1659,12 @@ export function DriverWebApp({
                         devBypassEnabled ||
                         (restDistanceMeters !== null &&
                           restDistanceMeters <= restEffectiveLimit);
+                      const accDisplay =
+                        gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
+                          ? gpsAccuracyMeters
+                          : null;
+                      const outOfRange =
+                        restDistanceMeters !== null && !withinRestaurant;
                       return (
                         <div className="space-y-2">
                           <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1568,23 +1677,26 @@ export function DriverWebApp({
                             >
                               {restDistanceMeters !== null
                                 ? withinRestaurant
-                                  ? `${restDistanceMeters}m away — within 80m of ${activeOrder.restaurant?.name ?? "restaurant"}`
-                                  : `${restDistanceMeters}m away — move within 80m`
+                                  ? `${restDistanceMeters}m away — within 80m of ${activeOrder.restaurant?.name ?? "restaurant"}${accDisplay !== null ? ` (GPS ±${accDisplay}m, limit ${restEffectiveLimit}m)` : ""}`
+                                  : `${restDistanceMeters}m away — move within 80m (${accDisplay !== null ? `GPS ±${accDisplay}m, ` : ""}limit ${restEffectiveLimit}m)`
                                 : "Checking distance to restaurant..."}
-                              {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
-                                ? ` (±${gpsAccuracyMeters}m)`
-                                : ""}
                             </span>
                           </div>
                           <button
                             type="button"
                             disabled={busyId === activeOrder.id}
                             onClick={() => void handleArrive(activeOrder.id)}
-                            className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                            className={`h-12 w-full rounded-xl text-[14px] font-bold transition-colors disabled:opacity-50 ${
+                              outOfRange
+                                ? "border border-[#F59E0B]/40 bg-[#FEF3C7] text-[#92400E] hover:bg-[#FDE68A]"
+                                : "bg-[#00A859] text-white hover:bg-[#008F4C]"
+                            }`}
                           >
                             {busyId === activeOrder.id
                               ? "Verifying GPS..."
-                              : "I Have Arrived at Restaurant"}
+                              : outOfRange
+                                ? "Re-check GPS & Arrive"
+                                : "I Have Arrived at Restaurant"}
                           </button>
                         </div>
                       );
