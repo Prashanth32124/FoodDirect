@@ -40,6 +40,7 @@ export function loadRazorpayCheckoutScript(): Promise<boolean> {
     script.async = true;
     script.onload = () => resolve(Boolean(window.Razorpay));
     script.onerror = () => {
+      script.remove();
       scriptLoadPromise = null;
       resolve(false);
     };
