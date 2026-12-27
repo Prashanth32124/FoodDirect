@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Redirect, Tabs, useRouter } from "expo-router";
 import {
   ArrowLeft,
@@ -7,12 +7,13 @@ import {
   UtensilsCrossed,
   Wallet,
 } from "lucide-react-native";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ActiveOrderStickyBanner } from "@/components/ActiveOrderStickyBanner";
 import { HelpSupportModal } from "@/components/HelpSupportModal";
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
+import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import {
   ActiveOrderProvider,
   useActiveOrder,
@@ -53,8 +54,22 @@ function CustomerHeader({
   routeOrderId?: string;
 }) {
   const insets = useSafeAreaInsets();
+  const { user, refreshMe } = useAuth();
   const { activeOrder, driverLocation } = useActiveOrder();
   const [helpOpen, setHelpOpen] = useState(false);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const autoPromptedUserRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (
+      user?.role === "customer" &&
+      !user.phone_verified &&
+      autoPromptedUserRef.current !== user.id
+    ) {
+      autoPromptedUserRef.current = user.id;
+      setVerifyOpen(true);
+    }
+  }, [user?.id, user?.role, user?.phone_verified]);
 
   const hideBanner =
     !activeOrder ||
@@ -92,6 +107,18 @@ function CustomerHeader({
       <HelpSupportModal
         visible={helpOpen}
         onClose={() => setHelpOpen(false)}
+      />
+      <WhatsAppVerifyModal
+        visible={verifyOpen}
+        triggerReason="profile"
+        onClose={() => setVerifyOpen(false)}
+        onVerified={async (phone) => {
+          await refreshMe().catch(() => undefined);
+          Alert.alert(
+            "Phone Verified",
+            `Phone verified (${phone}). Checkout is now unlocked!`
+          );
+        }}
       />
     </View>
   );

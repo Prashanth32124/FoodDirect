@@ -848,6 +848,38 @@ export function CustomerWebApp({
     }
   }, [loadMe]);
 
+  // Auto-open Reverse WhatsApp Verification modal once after Google Sign-In
+  useEffect(() => {
+    if (!me || me.user.role !== "customer" || me.user.phone_verified !== false) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    const hasFlag = url.searchParams.get("verify_phone") === "1";
+    const storageKey = `fd_wa_prompted_${me.user.id}`;
+    const alreadyPrompted = (() => {
+      try {
+        return window.sessionStorage.getItem(storageKey) === "1";
+      } catch {
+        return false;
+      }
+    })();
+
+    if (hasFlag || !alreadyPrompted) {
+      setPhoneVerifyReason("profile");
+      setPhoneVerifyOpen(true);
+      try {
+        window.sessionStorage.setItem(storageKey, "1");
+      } catch {
+        // Ignore storage errors
+      }
+      if (hasFlag) {
+        url.searchParams.delete("verify_phone");
+        const cleaned = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState({}, "", cleaned);
+      }
+    }
+  }, [me]);
+
   // Hydrate persisted present address and cart from localStorage after mount (SSR-safe)
   useEffect(() => {
     const saved = loadSavedCustomerLocation();
@@ -2493,6 +2525,36 @@ export function CustomerWebApp({
           cartItemCount > 0 && !checkoutOpen ? "pb-24" : "pb-8"
         }`}
       >
+        {authLoaded &&
+          me &&
+          me.user.role === "customer" &&
+          me.user.phone_verified === false && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#25D366]/40 bg-[#25D366]/10 px-4 py-3">
+              <div className="flex items-start gap-2.5 text-[13px]">
+                <MessageCircle className="mt-0.5 size-4 shrink-0 text-[#128C7E]" />
+                <div>
+                  <p className="font-extrabold text-[#111827]">
+                    Verify your WhatsApp number (Free)
+                  </p>
+                  <p className="text-[12px] font-medium text-[#686B78]">
+                    Required once before placing an order — send a 1-tap code on
+                    WhatsApp.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPhoneVerifyReason("profile");
+                  setPhoneVerifyOpen(true);
+                }}
+                className="h-9 shrink-0 rounded-xl bg-[#25D366] px-3.5 text-[12px] font-extrabold text-white transition-colors hover:bg-[#1EBE5D]"
+              >
+                Verify on WhatsApp (Free)
+              </button>
+            </div>
+          )}
+
         {/* HOME EXPLORE TAB */}
         {tab === "explore" && !selectedRest && (
           <div className="space-y-6">
@@ -3398,8 +3460,8 @@ export function CustomerWebApp({
                 {!me ? (
                   <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4 text-center">
                     <p className="text-[13px] text-[#686B78]">
-                      Sign in with your mobile number to get your server-locked
-                      quote and place this order.
+                      Sign in with Google to get your server-locked quote and
+                      place this order.
                     </p>
                     <Link
                       href="/login?next=/app"

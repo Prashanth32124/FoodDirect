@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "expo-router";
 import {
   Bike,
+  Eye,
+  EyeOff,
+  MessageCircle,
   ShieldCheck,
   ShoppingBag,
   Store,
@@ -25,9 +28,6 @@ import { apiPatch } from "@/lib/api";
 
 type DevRole = "customer" | "driver" | "merchant";
 
-const OTP_LENGTH = 6;
-const RESEND_SECONDS = 30;
-
 const BRAND = {
   bg: "#FFFFFF",
   surface: "#F4F5F7",
@@ -43,28 +43,24 @@ const BRAND = {
 const DEV_ROLES: {
   key: DevRole;
   label: string;
-  subtitle: string;
   href: "/(customer)" | "/(driver)" | "/(merchant)";
   Icon: typeof ShoppingBag;
 }[] = [
   {
     key: "customer",
     label: "Customer",
-    subtitle: "Browse menus & order",
     href: "/(customer)",
     Icon: ShoppingBag,
   },
   {
     key: "driver",
     label: "Rider",
-    subtitle: "Accept trips & scan QR",
     href: "/(driver)",
     Icon: Bike,
   },
   {
     key: "merchant",
     label: "Merchant",
-    subtitle: "Incoming orders & QR",
     href: "/(merchant)",
     Icon: Store,
   },
@@ -81,118 +77,69 @@ export default function LoginScreen() {
   const {
     signInWithDevRole,
     signInWithGoogle,
-    sendPhoneOtp,
-    verifyPhoneOtp,
+    signInWithPassword,
     refreshMe,
     error,
     clearError,
   } = useAuth();
 
-  const [step, setStep] = useState<"phone" | "otp" | "profile">("phone");
+  const [step, setStep] = useState<"auth" | "profile">("auth");
   const [partnerMode, setPartnerMode] = useState(false);
 
-  const [phoneDigits, setPhoneDigits] = useState("");
-  const [otpDigits, setOtpDigits] = useState<string[]>(
-    Array(OTP_LENGTH).fill("")
-  );
-  const otpRefs = useRef<Array<{ focus: () => void } | null>>([]);
-  const [resendSeconds, setResendSeconds] = useState(0);
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   const [fullName, setFullName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const devBypassEnabled = process.env.EXPO_PUBLIC_DEV_AUTH_BYPASS === "true";
-  const normalizedPhone = `+91${phoneDigits}`;
-  const otpCode = otpDigits.join("");
   const displayError = localError ?? error;
 
-  useEffect(() => {
-    if (step !== "otp" || resendSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setResendSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [step, resendSeconds]);
-
-  const handleSendOtp = async () => {
+  const handleGoogleSignIn = async () => {
     clearError();
     setLocalError(null);
-    if (phoneDigits.length !== 10) {
-      setLocalError("Please enter a valid 10-digit Indian mobile number.");
-      return;
-    }
-    setBusyKey("send-otp");
+    setBusyKey("google");
     try {
-      await sendPhoneOtp(normalizedPhone);
-      setOtpDigits(Array(OTP_LENGTH).fill(""));
-      setStep("otp");
-      setResendSeconds(RESEND_SECONDS);
-      setTimeout(() => otpRefs.current[0]?.focus(), 80);
-    } catch {
-      // Surfaced via AuthContext
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleResendOtp = async () => {
-    if (resendSeconds > 0 || busyKey !== null) return;
-    clearError();
-    setLocalError(null);
-    setBusyKey("resend-otp");
-    try {
-      await sendPhoneOtp(normalizedPhone);
-      setOtpDigits(Array(OTP_LENGTH).fill(""));
-      setResendSeconds(RESEND_SECONDS);
-      otpRefs.current[0]?.focus();
-    } catch {
-      // Surfaced via AuthContext
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const applyOtpChange = (index: number, raw: string) => {
-    setLocalError(null);
-    const cleaned = raw.replace(/\D/g, "");
-    if (!cleaned) {
-      setOtpDigits((prev) => {
-        const next = [...prev];
-        next[index] = "";
-        return next;
-      });
-      return;
-    }
-
-    const startIdx = cleaned.length >= OTP_LENGTH ? 0 : index;
-    setOtpDigits((prev) => {
-      const next = [...prev];
-      const chars = cleaned.slice(0, OTP_LENGTH - startIdx).split("");
-      chars.forEach((ch, offset) => {
-        next[startIdx + offset] = ch;
-      });
-      return next;
-    });
-
-    const nextIdx = Math.min(OTP_LENGTH - 1, startIdx + cleaned.length);
-    otpRefs.current[nextIdx]?.focus();
-  };
-
-  const handleVerifyOtp = async () => {
-    clearError();
-    setLocalError(null);
-    if (otpCode.length !== OTP_LENGTH) {
-      setLocalError("Enter the 6-digit OTP sent to your phone.");
-      return;
-    }
-    setBusyKey("verify-otp");
-    try {
-      const authedUser = await verifyPhoneOtp(normalizedPhone, otpCode);
+      const authedUser = await signInWithGoogle();
       if (authedUser.role === "customer" && !authedUser.full_name?.trim()) {
         setStep("profile");
         return;
       }
+      router.replace(routeForRole(authedUser.role));
+    } catch (err) {
+      if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
+        return;
+      }
+      // Other errors surfaced via AuthContext
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePasswordSignIn = async () => {
+    clearError();
+    setLocalError(null);
+    const trimmed = identifier.trim();
+    if (!trimmed) {
+      setLocalError("Enter your registered email or mobile number.");
+      return;
+    }
+    if (!password) {
+      setLocalError("Enter your password.");
+      return;
+    }
+    const isEmail = trimmed.includes("@");
+    const digits = trimmed.replace(/\D/g, "");
+    if (!isEmail && (digits.length < 10 || digits.length > 15)) {
+      setLocalError("Enter a valid email address or 10-digit mobile number.");
+      return;
+    }
+
+    setBusyKey("password");
+    try {
+      const authedUser = await signInWithPassword(trimmed, password);
       router.replace(routeForRole(authedUser.role));
     } catch {
       // Surfaced via AuthContext
@@ -218,27 +165,6 @@ export default function LoginScreen() {
       setLocalError(
         err instanceof Error ? err.message : "Could not save your name."
       );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    clearError();
-    setLocalError(null);
-    setBusyKey("google");
-    try {
-      const authedUser = await signInWithGoogle();
-      if (authedUser.role === "customer" && !authedUser.full_name?.trim()) {
-        setStep("profile");
-        return;
-      }
-      router.replace(routeForRole(authedUser.role));
-    } catch (err) {
-      if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
-        return;
-      }
-      // Other errors surfaced via AuthContext
     } finally {
       setBusyKey(null);
     }
@@ -293,35 +219,15 @@ export default function LoginScreen() {
           </View>
 
           <View style={styles.formSection}>
-            {step === "phone" && (
+            {step === "auth" && (
               <View style={styles.headingBlock}>
                 <Text style={styles.heading}>
                   {partnerMode ? "Partner & Rider Sign In" : "Log in or sign up"}
                 </Text>
                 <Text style={styles.subheading}>
                   {partnerMode
-                    ? "Sign in with your registered Kitchen or Rider mobile number."
-                    : "Enter your 10-digit mobile number to continue."}
-                </Text>
-              </View>
-            )}
-
-            {step === "otp" && (
-              <View style={styles.headingBlock}>
-                <Text style={styles.heading}>Enter verification code</Text>
-                <Text style={styles.subheading}>
-                  Sent to +91 {phoneDigits.slice(0, 5)} {phoneDigits.slice(5)}{" "}
-                  <Text
-                    style={styles.linkText}
-                    onPress={() => {
-                      setStep("phone");
-                      setOtpDigits(Array(OTP_LENGTH).fill(""));
-                      setLocalError(null);
-                      clearError();
-                    }}
-                  >
-                    Change number
-                  </Text>
+                    ? "Sign in with your registered Kitchen or Rider email or mobile number and password."
+                    : "Sign in with Google to order fresh food. Verify your WhatsApp number free in 1 tap before checkout."}
                 </Text>
               </View>
             )}
@@ -344,151 +250,105 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {step === "phone" && (
+            {step === "auth" && !partnerMode && (
               <View style={styles.fieldGroup}>
-                {!partnerMode && (
-                  <>
-                    <Pressable
-                      disabled={busyKey !== null}
-                      onPress={() => {
-                        void handleGoogleSignIn();
-                      }}
-                      style={({ pressed }) => [
-                        styles.googleButton,
-                        busyKey !== null && styles.disabledButton,
-                        pressed && styles.buttonPressed,
-                      ]}
-                    >
-                      {busyKey === "google" ? (
-                        <ActivityIndicator size="small" color={BRAND.primary} />
-                      ) : (
-                        <>
-                          <View style={styles.googleBadge}>
-                            <Text style={styles.googleBadgeText}>G</Text>
-                          </View>
-                          <Text style={styles.googleButtonText}>
-                            Continue with Google
-                          </Text>
-                        </>
-                      )}
-                    </Pressable>
-
-                    <View style={styles.orRow}>
-                      <View style={styles.orLine} />
-                      <Text style={styles.orText}>OR MOBILE OTP</Text>
-                      <View style={styles.orLine} />
-                    </View>
-                  </>
-                )}
-
-                <Text style={styles.label}>MOBILE NUMBER</Text>
-                <View style={styles.phoneWrap}>
-                  <View style={styles.prefixBox}>
-                    <Text style={styles.prefixText}>IN +91</Text>
-                  </View>
-                  <TextInput
-                    value={phoneDigits}
-                    onChangeText={(text) => {
-                      setPhoneDigits(text.replace(/\D/g, "").slice(0, 10));
-                      setLocalError(null);
-                    }}
-                    placeholder="98765 43210"
-                    placeholderTextColor={BRAND.muted}
-                    keyboardType="number-pad"
-                    maxLength={10}
-                    style={styles.phoneInput}
-                  />
-                </View>
-
                 <Pressable
-                  disabled={busyKey !== null || phoneDigits.length !== 10}
+                  disabled={busyKey !== null}
                   onPress={() => {
-                    void handleSendOtp();
+                    void handleGoogleSignIn();
                   }}
                   style={({ pressed }) => [
-                    styles.primaryButton,
-                    (busyKey !== null || phoneDigits.length !== 10) &&
-                      styles.disabledButton,
+                    styles.googleButton,
+                    busyKey !== null && styles.disabledButton,
                     pressed && styles.buttonPressed,
                   ]}
                 >
-                  {busyKey === "send-otp" ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  {busyKey === "google" ? (
+                    <ActivityIndicator size="small" color={BRAND.primary} />
                   ) : (
-                    <Text style={styles.primaryButtonText}>Continue</Text>
+                    <>
+                      <View style={styles.googleBadge}>
+                        <Text style={styles.googleBadgeText}>G</Text>
+                      </View>
+                      <Text style={styles.googleButtonText}>
+                        Continue with Google
+                      </Text>
+                    </>
                   )}
                 </Pressable>
+
+                <View style={styles.waInfoBox}>
+                  <MessageCircle size={16} color={BRAND.primary} />
+                  <Text style={styles.waInfoText}>
+                    <Text style={styles.waInfoBold}>Zero SMS wait:</Text> verify
+                    your phone in 1 tap on WhatsApp after signing in (₹0 free).
+                  </Text>
+                </View>
               </View>
             )}
 
-            {step === "otp" && (
+            {step === "auth" && partnerMode && (
               <View style={styles.fieldGroup}>
-                <View style={styles.otpRow}>
-                  {otpDigits.map((digit, index) => (
-                    <TextInput
-                      key={index}
-                      ref={(el) => {
-                        otpRefs.current[index] = el as { focus: () => void } | null;
-                      }}
-                      value={digit}
-                      onChangeText={(text) => applyOtpChange(index, text)}
-                      onKeyPress={({ nativeEvent }) => {
-                        if (nativeEvent.key === "Backspace" && !digit && index > 0) {
-                          setOtpDigits((prev) => {
-                            const next = [...prev];
-                            next[index - 1] = "";
-                            return next;
-                          });
-                          otpRefs.current[index - 1]?.focus();
-                        }
-                      }}
-                      keyboardType="number-pad"
-                      maxLength={index === 0 ? OTP_LENGTH : 1}
-                      textContentType={index === 0 ? "oneTimeCode" : "none"}
-                      autoComplete={index === 0 ? "sms-otp" : "off"}
-                      style={styles.otpBox}
-                    />
-                  ))}
+                <Text style={styles.label}>EMAIL OR MOBILE NUMBER</Text>
+                <TextInput
+                  value={identifier}
+                  onChangeText={(text) => {
+                    setIdentifier(text);
+                    setLocalError(null);
+                  }}
+                  placeholder="name@example.com or 9876543210"
+                  placeholderTextColor={BRAND.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInput}
+                />
+
+                <Text style={styles.label}>PASSWORD</Text>
+                <View style={styles.passwordWrap}>
+                  <TextInput
+                    value={password}
+                    onChangeText={(text) => {
+                      setPassword(text);
+                      setLocalError(null);
+                    }}
+                    placeholder="Enter your password"
+                    placeholderTextColor={BRAND.muted}
+                    secureTextEntry={!showPassword}
+                    style={styles.passwordInput}
+                  />
+                  <Pressable
+                    onPress={() => setShowPassword((prev) => !prev)}
+                    hitSlop={8}
+                    accessibilityLabel={
+                      showPassword ? "Hide password" : "Show password"
+                    }
+                  >
+                    {showPassword ? (
+                      <EyeOff size={18} color={BRAND.muted} />
+                    ) : (
+                      <Eye size={18} color={BRAND.muted} />
+                    )}
+                  </Pressable>
                 </View>
 
                 <Pressable
-                  disabled={busyKey !== null || otpCode.length !== OTP_LENGTH}
+                  disabled={busyKey !== null || !identifier.trim() || !password}
                   onPress={() => {
-                    void handleVerifyOtp();
+                    void handlePasswordSignIn();
                   }}
                   style={({ pressed }) => [
                     styles.primaryButton,
-                    (busyKey !== null || otpCode.length !== OTP_LENGTH) &&
+                    (busyKey !== null || !identifier.trim() || !password) &&
                       styles.disabledButton,
                     pressed && styles.buttonPressed,
                   ]}
                 >
-                  {busyKey === "verify-otp" ? (
+                  {busyKey === "password" ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
-                    <Text style={styles.primaryButtonText}>
-                      Verify &amp; Continue
-                    </Text>
+                    <Text style={styles.primaryButtonText}>Sign In</Text>
                   )}
                 </Pressable>
-
-                <Text style={styles.resendLine}>
-                  Didn&apos;t get the code?{" "}
-                  {resendSeconds > 0 ? (
-                    <Text style={styles.resendTimer}>
-                      Resend OTP in {resendSeconds}s
-                    </Text>
-                  ) : (
-                    <Text
-                      style={styles.linkText}
-                      onPress={() => {
-                        void handleResendOtp();
-                      }}
-                    >
-                      {busyKey === "resend-otp" ? "Sending..." : "Resend OTP"}
-                    </Text>
-                  )}
-                </Text>
               </View>
             )}
 
@@ -505,7 +365,7 @@ export default function LoginScreen() {
                   placeholderTextColor={BRAND.muted}
                   autoFocus
                   maxLength={80}
-                  style={styles.nameInput}
+                  style={styles.textInput}
                 />
 
                 <Pressable
@@ -536,7 +396,7 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {step === "phone" && (
+            {step === "auth" && (
               <View style={styles.partnerToggleRow}>
                 <Pressable
                   onPress={() => {
@@ -547,7 +407,7 @@ export default function LoginScreen() {
                 >
                   {partnerMode ? (
                     <Text style={styles.linkText}>
-                      Back to customer log in / sign up
+                      Back to customer Continue with Google
                     </Text>
                   ) : (
                     <Text style={styles.partnerPrompt}>
@@ -559,7 +419,7 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {devBypassEnabled && step === "phone" && (
+            {devBypassEnabled && step === "auth" && (
               <View style={styles.devPanel}>
                 <View style={styles.devHeader}>
                   <ShieldCheck size={14} color={BRAND.primary} />
@@ -715,34 +575,7 @@ const styles = StyleSheet.create({
     color: BRAND.muted,
     letterSpacing: 0.5,
   },
-  phoneWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    height: 50,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    backgroundColor: BRAND.surface,
-    paddingHorizontal: 12,
-    gap: 10,
-  },
-  prefixBox: {
-    borderRightWidth: 1,
-    borderRightColor: BRAND.border,
-    paddingRight: 10,
-  },
-  prefixText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: BRAND.ink,
-  },
-  phoneInput: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: "700",
-    color: BRAND.ink,
-  },
-  nameInput: {
+  textInput: {
     height: 50,
     borderRadius: 12,
     borderWidth: 1,
@@ -753,22 +586,71 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: BRAND.ink,
   },
-  otpRow: {
+  passwordWrap: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  otpBox: {
-    flex: 1,
-    height: 54,
+    alignItems: "center",
+    height: 50,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: BRAND.border,
     backgroundColor: BRAND.surface,
-    textAlign: "center",
-    fontSize: 20,
-    fontWeight: "800",
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  passwordInput: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: "600",
     color: BRAND.ink,
+  },
+  googleButton: {
+    height: 52,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BRAND.border,
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+  },
+  googleBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "#F4F5F7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  googleBadgeText: {
+    color: "#4285F4",
+    fontSize: 15,
+    fontWeight: "900",
+  },
+  googleButtonText: {
+    color: BRAND.ink,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  waInfoBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(0,168,89,0.22)",
+    backgroundColor: "rgba(0,168,89,0.06)",
+    padding: 12,
+  },
+  waInfoText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 18,
+    color: BRAND.ink,
+    fontWeight: "500",
+  },
+  waInfoBold: {
+    fontWeight: "800",
   },
   primaryButton: {
     height: 50,
@@ -787,15 +669,6 @@ const styles = StyleSheet.create({
   },
   buttonPressed: {
     opacity: 0.88,
-  },
-  resendLine: {
-    textAlign: "center",
-    fontSize: 13,
-    color: BRAND.muted,
-  },
-  resendTimer: {
-    fontWeight: "800",
-    color: BRAND.ink,
   },
   linkText: {
     fontWeight: "800",
@@ -860,51 +733,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: BRAND.ink,
-  },
-  googleButton: {
-    height: 50,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    backgroundColor: "#FFFFFF",
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  googleBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: "#F4F5F7",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  googleBadgeText: {
-    color: "#4285F4",
-    fontSize: 14,
-    fontWeight: "900",
-  },
-  googleButtonText: {
-    color: BRAND.ink,
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  orRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    marginVertical: 2,
-  },
-  orLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: BRAND.border,
-  },
-  orText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: BRAND.muted,
-    letterSpacing: 0.6,
   },
 });

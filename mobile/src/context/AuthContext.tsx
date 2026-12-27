@@ -89,8 +89,7 @@ interface AuthContextValue {
     role: "customer" | "driver" | "merchant"
   ) => Promise<AuthUser>;
   signInWithGoogle: () => Promise<AuthUser>;
-  sendPhoneOtp: (phoneE164: string) => Promise<void>;
-  verifyPhoneOtp: (phoneE164: string, otpToken: string) => Promise<AuthUser>;
+  signInWithPassword: (identifier: string, password: string) => Promise<AuthUser>;
   refreshMe: () => Promise<AuthUser | null>;
   signOut: () => Promise<void>;
 }
@@ -374,38 +373,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const sendPhoneOtp = useCallback(async (phoneE164: string): Promise<void> => {
-    setError(null);
-    try {
-      const supabase = getSupabaseClient();
-      const { error: otpError } = await supabase.auth.signInWithOtp({
-        phone: phoneE164,
-        options: { shouldCreateUser: true },
-      });
-      if (otpError) {
-        throw otpError;
-      }
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to send OTP.";
-      setError(message);
-      throw err;
-    }
-  }, []);
-
-  const verifyPhoneOtp = useCallback(
-    async (phoneE164: string, otpToken: string): Promise<AuthUser> => {
+  const signInWithPassword = useCallback(
+    async (identifier: string, password: string): Promise<AuthUser> => {
       setError(null);
       try {
-        const supabase = getSupabaseClient();
-        const { data, error: verifyError } = await supabase.auth.verifyOtp({
-          phone: phoneE164,
-          token: otpToken,
-          type: "sms",
-        });
+        const trimmed = identifier.trim();
+        const isEmail = trimmed.includes("@");
+        const digits = trimmed.replace(/\D/g, "");
+        const normalizedPhone = digits.length === 10 ? `+91${digits}` : `+${digits}`;
 
-        if (verifyError || !data.session?.access_token) {
-          throw verifyError ?? new Error("OTP verification returned no session.");
+        const supabase = getSupabaseClient();
+        const credentials = isEmail
+          ? { email: trimmed, password }
+          : { phone: normalizedPhone, password };
+
+        const { data, error: signInError } =
+          await supabase.auth.signInWithPassword(credentials);
+
+        if (signInError || !data.session?.access_token) {
+          throw (
+            signInError ?? new Error("Sign-in returned no active session.")
+          );
         }
 
         await ChunkedSecureStoreAdapter.removeItem(DEV_TOKEN_STORAGE_KEY);
@@ -421,7 +409,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return me.user;
       } catch (err) {
         const message =
-          err instanceof Error ? err.message : "Failed to verify OTP.";
+          err instanceof Error ? err.message : "Failed to sign in.";
         setError(message);
         throw err;
       }
@@ -471,8 +459,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearError,
         signInWithDevRole,
         signInWithGoogle,
-        sendPhoneOtp,
-        verifyPhoneOtp,
+        signInWithPassword,
         refreshMe,
         signOut,
       }}

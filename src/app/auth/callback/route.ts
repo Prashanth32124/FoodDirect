@@ -110,6 +110,16 @@ export async function GET(request: NextRequest) {
           profile.role === "driver")
       ) {
         destination = getPortalPathForRole(profile.role);
+      } else if (
+        profile &&
+        profile.role === "customer" &&
+        !profile.phone_verified &&
+        destination.startsWith("/app") &&
+        !destination.includes("verify_phone=")
+      ) {
+        destination = destination.includes("?")
+          ? `${destination}&verify_phone=1`
+          : `${destination}?verify_phone=1`;
       }
     }
 

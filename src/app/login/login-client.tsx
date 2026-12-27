@@ -1,8 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { Loader2, ShieldCheck, UserRound } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  Loader2,
+  MessageCircle,
+  ShieldCheck,
+} from "lucide-react";
 import { getPortalPathForRole } from "@/lib/phone";
 import { createClient } from "@/lib/supabase/client";
 
@@ -11,27 +17,6 @@ interface LoginClientProps {
   nextPath: string;
   initialError?: string | null;
   initialPartnerMode?: boolean;
-}
-
-const OTP_LENGTH = 6;
-const RESEND_SECONDS = 30;
-
-function IndiaFlagIcon() {
-  return (
-    <svg
-      width="20"
-      height="14"
-      viewBox="0 0 20 14"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0 rounded-[2px] border border-[#EAECEF]"
-    >
-      <rect width="20" height="4.67" y="0" fill="#FF9933" />
-      <rect width="20" height="4.67" y="4.67" fill="#FFFFFF" />
-      <rect width="20" height="4.66" y="9.34" fill="#138808" />
-      <circle cx="10" cy="7" r="1.6" stroke="#000080" strokeWidth="0.55" />
-    </svg>
-  );
 }
 
 function GoogleLogoIcon() {
@@ -63,11 +48,12 @@ function GoogleLogoIcon() {
   );
 }
 
-function formatIndianDisplayPhone(digits: string): string {
+function normalizePhoneForLogin(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
   if (digits.length === 10) {
-    return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    return `+91${digits}`;
   }
-  return `+91 ${digits}`;
+  return `+${digits}`;
 }
 
 export function LoginClient({
@@ -76,39 +62,13 @@ export function LoginClient({
   initialError = null,
   initialPartnerMode = false,
 }: LoginClientProps) {
-  const [step, setStep] = useState<"phone" | "otp" | "profile">("phone");
   const [partnerMode, setPartnerMode] = useState(initialPartnerMode);
-
-  const [phoneDigits, setPhoneDigits] = useState("");
-  const [otpDigits, setOtpDigits] = useState<string[]>(
-    Array(OTP_LENGTH).fill("")
-  );
-  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const [resendSeconds, setResendSeconds] = useState(0);
-
-  const [fullName, setFullName] = useState("");
-  const [pendingTarget, setPendingTarget] = useState("/app");
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialError);
-  const [infoMessage, setInfoMessage] = useState<string | null>(null);
-
-  const normalizedPhone = `+91${phoneDigits}`;
-  const otpCode = otpDigits.join("");
-
-  useEffect(() => {
-    if (step !== "otp" || resendSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setResendSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [step, resendSeconds]);
-
-  useEffect(() => {
-    if (step === "otp") {
-      setTimeout(() => otpRefs.current[0]?.focus(), 50);
-    }
-  }, [step]);
 
   function resolveTarget(role?: string): string {
     const roleHome = getPortalPathForRole(role);
@@ -118,242 +78,8 @@ export function LoginClient({
     return nextPath.startsWith(roleHome) ? nextPath : roleHome;
   }
 
-  async function requestOtp(): Promise<boolean> {
-    const supabase = createClient();
-    const { error: otpError } = await supabase.auth.signInWithOtp({
-      phone: normalizedPhone,
-      options: { shouldCreateUser: true },
-    });
-    if (otpError) {
-      setError(otpError.message);
-      return false;
-    }
-    return true;
-  }
-
-  async function handleSendOtp(event: React.FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setInfoMessage(null);
-
-    if (phoneDigits.length !== 10) {
-      setError("Please enter a valid 10-digit Indian mobile number.");
-      return;
-    }
-
-    setLoadingAction("send-otp");
-    try {
-      const ok = await requestOtp();
-      if (!ok) return;
-      setOtpDigits(Array(OTP_LENGTH).fill(""));
-      setStep("otp");
-      setResendSeconds(RESEND_SECONDS);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Phone OTP is not configured locally."
-      );
-    } finally {
-      setLoadingAction(null);
-    }
-  }
-
-  async function handleResendOtp() {
-    if (resendSeconds > 0 || loadingAction !== null) return;
-    setError(null);
-    setInfoMessage(null);
-    setLoadingAction("resend-otp");
-    try {
-      const ok = await requestOtp();
-      if (!ok) return;
-      setOtpDigits(Array(OTP_LENGTH).fill(""));
-      setResendSeconds(RESEND_SECONDS);
-      setInfoMessage(`A new OTP was sent to ${formatIndianDisplayPhone(phoneDigits)}.`);
-      otpRefs.current[0]?.focus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not resend OTP.");
-    } finally {
-      setLoadingAction(null);
-    }
-  }
-
-  function applyOtpDigitsFrom(index: number, raw: string) {
-    const cleaned = raw.replace(/\D/g, "");
-    if (!cleaned) {
-      setOtpDigits((prev) => {
-        const next = [...prev];
-        next[index] = "";
-        return next;
-      });
-      return;
-    }
-
-    setOtpDigits((prev) => {
-      const next = [...prev];
-      const chars = cleaned.slice(0, OTP_LENGTH - index).split("");
-      chars.forEach((ch, offset) => {
-        next[index + offset] = ch;
-      });
-      return next;
-    });
-
-    const nextIndex = Math.min(OTP_LENGTH - 1, index + cleaned.length);
-    otpRefs.current[nextIndex]?.focus();
-  }
-
-  function handleOtpKeyDown(
-    index: number,
-    event: React.KeyboardEvent<HTMLInputElement>
-  ) {
-    if (event.key === "Backspace") {
-      if (otpDigits[index]) {
-        event.preventDefault();
-        setOtpDigits((prev) => {
-          const next = [...prev];
-          next[index] = "";
-          return next;
-        });
-      } else if (index > 0) {
-        event.preventDefault();
-        setOtpDigits((prev) => {
-          const next = [...prev];
-          next[index - 1] = "";
-          return next;
-        });
-        otpRefs.current[index - 1]?.focus();
-      }
-    } else if (event.key === "ArrowLeft" && index > 0) {
-      event.preventDefault();
-      otpRefs.current[index - 1]?.focus();
-    } else if (event.key === "ArrowRight" && index < OTP_LENGTH - 1) {
-      event.preventDefault();
-      otpRefs.current[index + 1]?.focus();
-    }
-  }
-
-  function handleOtpPaste(
-    index: number,
-    event: React.ClipboardEvent<HTMLInputElement>
-  ) {
-    const pasted = event.clipboardData.getData("text").replace(/\D/g, "");
-    if (!pasted) return;
-    event.preventDefault();
-    const startIdx = pasted.length >= OTP_LENGTH ? 0 : index;
-    applyOtpDigitsFrom(startIdx, pasted);
-  }
-
-  async function handleVerifyOtp(event: React.FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setInfoMessage(null);
-
-    if (otpCode.length !== OTP_LENGTH) {
-      setError("Enter the 6-digit OTP sent to your phone.");
-      return;
-    }
-
-    setLoadingAction("verify-otp");
-    try {
-      if (devBypassEnabled) {
-        await fetch("/api/auth/logout", {
-          method: "POST",
-          credentials: "same-origin",
-        }).catch(() => undefined);
-      }
-
-      const supabase = createClient();
-      const { error: verifyError } = await supabase.auth.verifyOtp({
-        phone: normalizedPhone,
-        token: otpCode,
-        type: "sms",
-      });
-
-      if (verifyError) {
-        setError(verifyError.message);
-        return;
-      }
-
-      // Ensure browser cookies are flushed before verifying session on server
-      await supabase.auth.getSession();
-
-      const meRes = await fetch("/api/me", {
-        cache: "no-store",
-        credentials: "same-origin",
-      });
-      if (meRes.status === 403) {
-        const errPayload = (await meRes.json().catch(() => ({}))) as {
-          code?: string;
-          error?: string;
-        };
-        if (errPayload.code === "ACCOUNT_DISABLED") {
-          await supabase.auth.signOut().catch(() => undefined);
-          setError(
-            errPayload.error ??
-              "Your account has been disabled. Contact Food Direct support."
-          );
-          return;
-        }
-      }
-      if (!meRes.ok) {
-        setError("Verified, but failed to load your Food Direct profile.");
-        return;
-      }
-
-      const meData = (await meRes.json()) as {
-        user?: { role?: string; full_name?: string | null };
-      };
-      const role = meData.user?.role;
-      const target = resolveTarget(role);
-
-      if (role === "customer" && !meData.user?.full_name?.trim()) {
-        setPendingTarget(target);
-        setStep("profile");
-        return;
-      }
-
-      window.location.assign(target);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to verify OTP.");
-    } finally {
-      setLoadingAction(null);
-    }
-  }
-
-  async function handleSaveProfile(event: React.FormEvent) {
-    event.preventDefault();
-    setError(null);
-
-    const trimmed = fullName.trim();
-    if (trimmed.length < 2) {
-      setError("Please enter your name (at least 2 characters).");
-      return;
-    }
-
-    setLoadingAction("save-profile");
-    try {
-      const res = await fetch("/api/me", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ full_name: trimmed }),
-      });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(json.error ?? "Could not save your name. Please try again.");
-        return;
-      }
-      window.location.assign(pendingTarget);
-    } catch {
-      setError("Network error while saving your profile.");
-    } finally {
-      setLoadingAction(null);
-    }
-  }
-
   async function handleGoogleSignIn() {
     setError(null);
-    setInfoMessage(null);
     setLoadingAction("google");
 
     try {
@@ -386,11 +112,91 @@ export function LoginClient({
     }
   }
 
+  async function handlePasswordSignIn(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+
+    const trimmed = identifier.trim();
+    if (!trimmed) {
+      setError("Enter your registered email or mobile number.");
+      return;
+    }
+    if (!password) {
+      setError("Enter your password.");
+      return;
+    }
+
+    const isEmail = trimmed.includes("@");
+    const digits = trimmed.replace(/\D/g, "");
+    if (!isEmail && (digits.length < 10 || digits.length > 15)) {
+      setError("Enter a valid email address or 10-digit mobile number.");
+      return;
+    }
+
+    setLoadingAction("password");
+    try {
+      if (devBypassEnabled) {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          credentials: "same-origin",
+        }).catch(() => undefined);
+      }
+
+      const supabase = createClient();
+      const credentials = isEmail
+        ? { email: trimmed, password }
+        : { phone: normalizePhoneForLogin(trimmed), password };
+
+      const { error: signInError } =
+        await supabase.auth.signInWithPassword(credentials);
+
+      if (signInError) {
+        setError(signInError.message);
+        return;
+      }
+
+      await supabase.auth.getSession();
+
+      const meRes = await fetch("/api/me", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (meRes.status === 403) {
+        const errPayload = (await meRes.json().catch(() => ({}))) as {
+          code?: string;
+          error?: string;
+        };
+        if (errPayload.code === "ACCOUNT_DISABLED") {
+          await supabase.auth.signOut().catch(() => undefined);
+          setError(
+            errPayload.error ??
+              "Your account has been disabled. Contact Food Direct support."
+          );
+          return;
+        }
+      }
+      if (!meRes.ok) {
+        setError("Signed in, but failed to load your Food Direct profile.");
+        return;
+      }
+
+      const meData = (await meRes.json()) as {
+        user?: { role?: string };
+      };
+      window.location.assign(resolveTarget(meData.user?.role));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not sign in. Please try again."
+      );
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
   async function handleDevLogin(
     role: "admin" | "customer" | "merchant" | "driver"
   ) {
     setError(null);
-    setInfoMessage(null);
     setLoadingAction(`dev-${role}`);
 
     try {
@@ -426,154 +232,53 @@ export function LoginClient({
   return (
     <div className="space-y-6">
       {/* Header */}
-      {step === "phone" && (
-        <div className="space-y-1.5">
-          <h2 className="text-[26px] font-extrabold tracking-tight text-[#111827]">
-            {partnerMode ? "Partner & Rider Sign In" : "Log in or sign up"}
-          </h2>
-          <p className="text-[14px] text-[#686B78]">
-            {partnerMode
-              ? "Sign in with your registered Kitchen, Rider, or Admin mobile number."
-              : "Enter your mobile number to order fresh food at exact menu prices."}
-          </p>
-        </div>
-      )}
+      <div className="space-y-1.5">
+        <h2 className="text-[26px] font-extrabold tracking-tight text-[#111827]">
+          {partnerMode ? "Partner & Rider Sign In" : "Log in or sign up"}
+        </h2>
+        <p className="text-[14px] text-[#686B78]">
+          {partnerMode
+            ? "Sign in with your registered Kitchen, Rider, or Admin email or phone number and password."
+            : "Sign in with Google to order fresh food at exact menu prices. Verify your WhatsApp number free in 1 tap before checkout."}
+        </p>
+      </div>
 
-      {step === "otp" && (
-        <div className="space-y-1.5">
-          <h2 className="text-[26px] font-extrabold tracking-tight text-[#111827]">
-            Enter verification code
-          </h2>
-          <p className="text-[14px] text-[#686B78]">
-            We sent a 6-digit OTP to{" "}
-            <span className="font-bold text-[#111827] tabular-nums">
-              {formatIndianDisplayPhone(phoneDigits)}
-            </span>{" "}
-            <button
-              type="button"
-              onClick={() => {
-                setStep("phone");
-                setOtpDigits(Array(OTP_LENGTH).fill(""));
-                setError(null);
-                setInfoMessage(null);
-              }}
-              className="font-bold text-[#00A859] hover:underline"
-            >
-              Change number
-            </button>
-          </p>
-        </div>
-      )}
-
-      {step === "profile" && (
-        <div className="space-y-1.5">
-          <div className="mb-2 inline-flex size-11 items-center justify-center rounded-2xl bg-[#00A859]/10 text-[#00A859]">
-            <UserRound className="size-5" />
-          </div>
-          <h2 className="text-[24px] font-extrabold tracking-tight text-[#111827]">
-            Finish setting up your profile
-          </h2>
-          <p className="text-[14px] text-[#686B78]">
-            Tell us what to call you on order receipts and live delivery updates.
-          </p>
-        </div>
-      )}
-
-      {/* Alerts */}
+      {/* Error Banner */}
       {error && (
         <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/8 px-3.5 py-2.5 text-[13px] font-semibold text-[#D32F2F]">
           {error}
         </div>
       )}
 
-      {infoMessage && (
-        <div className="rounded-xl border border-[#00A859]/25 bg-[#00A859]/8 px-3.5 py-2.5 text-[13px] font-semibold text-[#008F4C]">
-          {infoMessage}
-        </div>
-      )}
-
-      {/* Step 1: Google OAuth (customers) + Phone Number */}
-      {step === "phone" && (
+      {/* Customer Mode: Google Sign-In Only (no dead SMS OTP flow) */}
+      {!partnerMode ? (
         <div className="space-y-4">
-          {!partnerMode && (
-            <>
-              <button
-                type="button"
-                disabled={loadingAction !== null}
-                onClick={() => void handleGoogleSignIn()}
-                className="inline-flex h-12 w-full items-center justify-center gap-3 rounded-xl border border-[#EAECEF] bg-white text-[15px] font-bold text-[#111827] shadow-[0_1px_2px_rgba(17,24,39,0.04)] transition-colors hover:bg-[#F4F5F7] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {loadingAction === "google" ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin text-[#00A859]" />
-                    <span>Connecting to Google...</span>
-                  </>
-                ) : (
-                  <>
-                    <GoogleLogoIcon />
-                    <span>Continue with Google</span>
-                  </>
-                )}
-              </button>
-
-              <div className="relative flex items-center py-0.5">
-                <div className="flex-grow border-t border-[#EAECEF]" />
-                <span className="mx-3 shrink-0 text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
-                  or continue with mobile OTP
-                </span>
-                <div className="flex-grow border-t border-[#EAECEF]" />
-              </div>
-            </>
-          )}
-
-          <form className="space-y-4" onSubmit={handleSendOtp}>
-          <div className="space-y-1.5">
-            <label
-              htmlFor="phone"
-              className="text-[12px] font-bold tracking-wide text-[#686B78] uppercase"
-            >
-              Mobile Number
-            </label>
-            <div className="flex h-12 items-center gap-2.5 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 transition-colors focus-within:border-[#00A859] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#00A859]/20">
-              <div className="flex shrink-0 items-center gap-1.5 border-r border-[#EAECEF] pr-2.5">
-                <IndiaFlagIcon />
-                <span className="text-[14px] font-bold text-[#111827] tabular-nums">
-                  +91
-                </span>
-              </div>
-              <input
-                id="phone"
-                name="phone"
-                type="tel"
-                inputMode="numeric"
-                autoComplete="tel-national"
-                placeholder="98765 43210"
-                maxLength={10}
-                value={phoneDigits}
-                onChange={(e) => {
-                  const cleaned = e.target.value.replace(/\D/g, "").slice(0, 10);
-                  setPhoneDigits(cleaned);
-                  if (error) setError(null);
-                }}
-                className="h-full w-full bg-transparent text-[15px] font-bold tracking-wide text-[#111827] tabular-nums placeholder:font-medium placeholder:text-[#686B78]/70 focus:outline-none"
-              />
-            </div>
-          </div>
-
           <button
-            type="submit"
-            disabled={loadingAction !== null || phoneDigits.length !== 10}
-            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[15px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:cursor-not-allowed disabled:opacity-55"
+            type="button"
+            disabled={loadingAction !== null}
+            onClick={() => void handleGoogleSignIn()}
+            className="inline-flex h-12 w-full items-center justify-center gap-3 rounded-xl border border-[#EAECEF] bg-white text-[15px] font-bold text-[#111827] shadow-[0_1px_2px_rgba(17,24,39,0.06)] transition-colors hover:bg-[#F4F5F7] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loadingAction === "send-otp" ? (
+            {loadingAction === "google" ? (
               <>
-                <Loader2 className="size-4 animate-spin" />
-                Sending OTP...
+                <Loader2 className="size-4 animate-spin text-[#00A859]" />
+                <span>Connecting to Google...</span>
               </>
             ) : (
-              "Continue"
+              <>
+                <GoogleLogoIcon />
+                <span>Continue with Google</span>
+              </>
             )}
           </button>
+
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#00A859]/20 bg-[#00A859]/6 px-3.5 py-3 text-[12px] font-medium text-[#111827]">
+            <MessageCircle className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
+            <span>
+              <strong className="font-bold">Zero SMS wait:</strong> verify your
+              phone number in 1 tap on WhatsApp after signing in (₹0 free).
+            </span>
+          </div>
 
           <p className="text-center text-[11px] leading-relaxed text-[#686B78]">
             By continuing, you agree to our{" "}
@@ -589,160 +294,117 @@ export function LoginClient({
             </Link>
             .
           </p>
-          </form>
         </div>
-      )}
-
-      {/* Step 2: 6-Box OTP */}
-      {step === "otp" && (
-        <form className="space-y-5" onSubmit={handleVerifyOtp}>
-          <div className="flex items-center justify-between gap-2">
-            {otpDigits.map((digit, index) => (
-              <input
-                key={index}
-                ref={(el) => {
-                  otpRefs.current[index] = el;
-                }}
-                type="text"
-                inputMode="numeric"
-                autoComplete={index === 0 ? "one-time-code" : "off"}
-                aria-label={`OTP digit ${index + 1}`}
-                maxLength={index === 0 ? OTP_LENGTH : 1}
-                value={digit}
-                onChange={(e) => {
-                  if (error) setError(null);
-                  applyOtpDigitsFrom(index, e.target.value);
-                }}
-                onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                onPaste={(e) => handleOtpPaste(index, e)}
-                className="h-[54px] w-12 flex-1 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] text-center text-[20px] font-extrabold text-[#111827] tabular-nums transition-colors focus:border-[#00A859] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00A859]/25"
-              />
-            ))}
-          </div>
-
-          <button
-            type="submit"
-            disabled={loadingAction !== null || otpCode.length !== OTP_LENGTH}
-            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[15px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:cursor-not-allowed disabled:opacity-55"
-          >
-            {loadingAction === "verify-otp" ? (
-              <>
-                <Loader2 className="size-4 animate-spin" />
-                Verifying...
-              </>
-            ) : (
-              "Verify & Continue"
-            )}
-          </button>
-
-          <div className="text-center text-[13px] font-medium text-[#686B78]">
-            Didn&apos;t get the code?{" "}
-            {resendSeconds > 0 ? (
-              <span className="font-bold text-[#111827] tabular-nums">
-                Resend OTP in {resendSeconds}s
-              </span>
-            ) : (
-              <button
-                type="button"
-                disabled={loadingAction !== null}
-                onClick={() => void handleResendOtp()}
-                className="font-bold text-[#00A859] hover:underline disabled:opacity-50"
-              >
-                {loadingAction === "resend-otp" ? "Sending..." : "Resend OTP"}
-              </button>
-            )}
-          </div>
-        </form>
-      )}
-
-      {/* Step 3: 1-Step New Customer Profile Setup */}
-      {step === "profile" && (
-        <form className="space-y-4" onSubmit={handleSaveProfile}>
+      ) : (
+        /* Partner / Rider / Admin Mode: Email or Phone + Password */
+        <form className="space-y-4" onSubmit={handlePasswordSignIn}>
           <div className="space-y-1.5">
             <label
-              htmlFor="full-name"
+              htmlFor="partner-identifier"
               className="text-[12px] font-bold tracking-wide text-[#686B78] uppercase"
             >
-              Full Name
+              Email or Mobile Number
             </label>
             <input
-              id="full-name"
-              name="full_name"
+              id="partner-identifier"
+              name="identifier"
               type="text"
-              autoFocus
-              autoComplete="name"
-              maxLength={80}
-              placeholder="e.g. Arjun Rao"
-              value={fullName}
+              autoComplete="username"
+              placeholder="name@example.com or 9876543210"
+              value={identifier}
               onChange={(e) => {
-                setFullName(e.target.value);
+                setIdentifier(e.target.value);
                 if (error) setError(null);
               }}
-              className="h-12 w-full rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 text-[15px] font-semibold text-[#111827] placeholder:font-normal placeholder:text-[#686B78]/75 focus:border-[#00A859] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00A859]/20"
+              className="h-12 w-full rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 text-[15px] font-semibold text-[#111827] placeholder:font-normal placeholder:text-[#686B78]/70 focus:border-[#00A859] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00A859]/20"
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={loadingAction !== null || fullName.trim().length < 2}
-            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[15px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:cursor-not-allowed disabled:opacity-55"
-          >
-            {loadingAction === "save-profile" ? (
-              <>
-                <Loader2 className="size-4 animate-spin" />
-                Saving...
-              </>
-            ) : (
-              "Start Ordering"
-            )}
-          </button>
+          <div className="space-y-1.5">
+            <label
+              htmlFor="partner-password"
+              className="text-[12px] font-bold tracking-wide text-[#686B78] uppercase"
+            >
+              Password
+            </label>
+            <div className="flex h-12 items-center rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 transition-colors focus-within:border-[#00A859] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#00A859]/20">
+              <input
+                id="partner-password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="h-full w-full bg-transparent text-[15px] font-semibold text-[#111827] placeholder:font-normal placeholder:text-[#686B78]/70 focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="ml-2 text-[#686B78] hover:text-[#111827]"
+              >
+                {showPassword ? (
+                  <EyeOff className="size-4" />
+                ) : (
+                  <Eye className="size-4" />
+                )}
+              </button>
+            </div>
+          </div>
 
           <button
-            type="button"
-            onClick={() => {
-              window.location.assign(pendingTarget);
-            }}
-            className="w-full py-1 text-center text-[13px] font-semibold text-[#686B78] hover:text-[#111827]"
+            type="submit"
+            disabled={loadingAction !== null || !identifier.trim() || !password}
+            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[15px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:cursor-not-allowed disabled:opacity-55"
           >
-            Skip for now
+            {loadingAction === "password" ? (
+              <>
+                <Loader2 className="size-4 animate-spin" />
+                Signing in...
+              </>
+            ) : (
+              "Sign In"
+            )}
           </button>
         </form>
       )}
 
-      {/* Subtle Partner / Rider Separation Link */}
-      {step === "phone" && (
-        <div className="border-t border-[#EAECEF] pt-4 text-center">
-          {!partnerMode ? (
-            <button
-              type="button"
-              onClick={() => {
-                setPartnerMode(true);
-                setError(null);
-              }}
-              className="text-[13px] font-semibold text-[#686B78] transition-colors hover:text-[#111827]"
-            >
-              Partner or Rider?{" "}
-              <span className="font-bold text-[#00A859] hover:underline">
-                Sign in here
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setPartnerMode(false);
-                setError(null);
-              }}
-              className="text-[13px] font-semibold text-[#00A859] hover:underline"
-            >
-              Back to customer log in / sign up
-            </button>
-          )}
-        </div>
-      )}
+      {/* Subtle Partner / Rider / Admin Separation Link */}
+      <div className="border-t border-[#EAECEF] pt-4 text-center">
+        {!partnerMode ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPartnerMode(true);
+              setError(null);
+            }}
+            className="text-[13px] font-semibold text-[#686B78] transition-colors hover:text-[#111827]"
+          >
+            Partner, Rider, or Admin?{" "}
+            <span className="font-bold text-[#00A859] hover:underline">
+              Sign in here
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setPartnerMode(false);
+              setError(null);
+            }}
+            className="text-[13px] font-semibold text-[#00A859] hover:underline"
+          >
+            Back to customer Continue with Google
+          </button>
+        )}
+      </div>
 
       {/* Strictly Non-Production Dev Bypass Panel */}
-      {devBypassEnabled && step === "phone" && (
+      {devBypassEnabled && (
         <div className="space-y-2.5 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-[#111827] uppercase">
             <ShieldCheck className="size-3.5 text-[#00A859]" />
