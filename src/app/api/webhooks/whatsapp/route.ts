@@ -28,6 +28,13 @@ interface MetaWebhookPayload {
   }>;
 }
 
+function maskPhoneLast4(raw: string | undefined): string {
+  if (!raw) return "none";
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "none";
+  return `***${digits.slice(-4)}`;
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const mode = searchParams.get("hub.mode");
@@ -57,6 +64,10 @@ export async function POST(request: Request) {
   const signature = request.headers.get("x-hub-signature-256");
 
   if (!verifyMetaWebhookSignature(rawBody, signature)) {
+    console.warn("[webhooks/whatsapp] invalid_signature", {
+      has_signature: Boolean(signature),
+      body_bytes: rawBody.length,
+    });
     return NextResponse.json(
       {
         error: "Invalid WhatsApp webhook signature.",
@@ -70,16 +81,35 @@ export async function POST(request: Request) {
   try {
     payload = JSON.parse(rawBody) as MetaWebhookPayload;
   } catch {
+    console.warn("[webhooks/whatsapp] invalid_json", {
+      body_bytes: rawBody.length,
+    });
     return NextResponse.json(
       { error: "Invalid JSON webhook payload.", code: "INVALID_JSON" },
       { status: 400 }
     );
   }
 
+  const entries = Array.isArray(payload.entry) ? payload.entry : [];
+  let totalMessages = 0;
+  for (const entry of entries) {
+    const changes = Array.isArray(entry.changes) ? entry.changes : [];
+    for (const change of changes) {
+      if (Array.isArray(change.value?.messages)) {
+        totalMessages += change.value.messages.length;
+      }
+    }
+  }
+
+  console.info("[webhooks/whatsapp] received", {
+    has_signature: true,
+    entry_count: entries.length,
+    message_count: totalMessages,
+  });
+
   const admin = createAdminClient();
   const nowIso = new Date().toISOString();
 
-  const entries = Array.isArray(payload.entry) ? payload.entry : [];
   for (const entry of entries) {
     const changes = Array.isArray(entry.changes) ? entry.changes : [];
     for (const change of changes) {
@@ -88,16 +118,34 @@ export async function POST(request: Request) {
         : [];
 
       for (const message of messages) {
-        if (message.type !== "text") continue;
+        const phoneLast4 = maskPhoneLast4(message.from);
+        if (message.type !== "text") {
+          console.info("[webhooks/whatsapp] ignored", {
+            type: message.type ?? null,
+            phone_last4: phoneLast4,
+            extracted_code: null,
+          });
+          continue;
+        }
         const rawBodyText = message.text?.body;
         const rawFrom = message.from;
         if (typeof rawBodyText !== "string" || typeof rawFrom !== "string") {
+          console.info("[webhooks/whatsapp] ignored", {
+            type: message.type,
+            phone_last4: phoneLast4,
+            extracted_code: null,
+          });
           continue;
         }
 
         const normalizedPhone = normalizeWhatsAppPhone(rawFrom);
         const extractedCode = extractVerificationCode(rawBodyText);
         if (!normalizedPhone || !extractedCode) {
+          console.info("[webhooks/whatsapp] ignored", {
+            type: message.type,
+            phone_last4: phoneLast4,
+            extracted_code: extractedCode,
+          });
           continue;
         }
 
@@ -111,6 +159,10 @@ export async function POST(request: Request) {
           .maybeSingle();
 
         if (!challengeRow) {
+          console.info("[webhooks/whatsapp] not_found", {
+            phone_last4: phoneLast4,
+            extracted_code: extractedCode,
+          });
           continue;
         }
 
@@ -141,6 +193,11 @@ export async function POST(request: Request) {
             })
             .eq("id", challenge.id)
             .eq("status", "pending");
+          console.info("[webhooks/whatsapp] conflict", {
+            phone_last4: phoneLast4,
+            extracted_code: extractedCode,
+            user_id: challenge.user_id,
+          });
           continue;
         }
 
@@ -160,6 +217,11 @@ export async function POST(request: Request) {
           .maybeSingle();
 
         if (!claimed) {
+          console.info("[webhooks/whatsapp] ignored", {
+            reason: "already_claimed",
+            phone_last4: phoneLast4,
+            extracted_code: extractedCode,
+          });
           continue;
         }
 
@@ -186,6 +248,11 @@ export async function POST(request: Request) {
                 error_message: WHATSAPP_PHONE_CONFLICT_MESSAGE,
               })
               .eq("id", challenge.id);
+            console.info("[webhooks/whatsapp] conflict", {
+              phone_last4: phoneLast4,
+              extracted_code: extractedCode,
+              user_id: challenge.user_id,
+            });
           } else {
             // Release claim so a Meta webhook retry can complete the update
             await admin
@@ -196,7 +263,18 @@ export async function POST(request: Request) {
                 verified_phone: null,
               })
               .eq("id", challenge.id);
+            console.error("[webhooks/whatsapp] db_error", {
+              phone_last4: phoneLast4,
+              extracted_code: extractedCode,
+              message: userUpdateError.message,
+            });
           }
+        } else {
+          console.info("[webhooks/whatsapp] verified", {
+            phone_last4: phoneLast4,
+            extracted_code: extractedCode,
+            user_id: challenge.user_id,
+          });
         }
       }
     }
