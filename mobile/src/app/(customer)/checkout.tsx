@@ -77,9 +77,12 @@ const createOrderResponseSchema = z.object({
     z.object({
       required: z.literal(true),
       mode: z.enum(["mock", "sandbox", "live"]),
+      provider: z.enum(["razorpay", "instamojo", "cashfree"]).optional(),
       payment_session_id: z.string(),
       payment_url: z.string().nullable(),
       upi_payable_paise: z.number().int().positive(),
+      razorpay_order_id: z.string().nullable().optional(),
+      key_id: z.string().nullable().optional(),
     }),
   ]),
 });

@@ -54,6 +54,12 @@ interface AdminRefundTicket {
   claim_photo_meta: PhotoMeta | null;
   priority: number;
   notes: string | null;
+  gateway_refund_id?: string | null;
+  gateway_refund_meta?: {
+    provider?: string;
+    status?: string;
+    failure_reason?: string;
+  } | null;
   created_at: string;
   order: LinkedOrderEvidence | null;
   customer: { full_name: string | null; phone: string } | null;
@@ -533,6 +539,16 @@ export function SupportClient() {
                       {ticket.destination}
                       {ticket.rrn_number ? ` • RRN: ${ticket.rrn_number}` : ""}
                     </p>
+                    {ticket.gateway_refund_id && (
+                      <p className="font-mono text-[10px] text-[#686B78]">
+                        GW Ref: {ticket.gateway_refund_id}
+                      </p>
+                    )}
+                    {ticket.gateway_refund_meta?.status === "failed" && (
+                      <p className="mt-1 inline-block rounded-full bg-[#D32F2F]/10 px-2 py-0.5 text-[10px] font-extrabold text-[#D32F2F]">
+                        Refund Failed — Retry or Wallet Credit
+                      </p>
+                    )}
                   </div>
                 </div>
 

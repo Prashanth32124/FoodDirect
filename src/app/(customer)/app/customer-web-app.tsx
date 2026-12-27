@@ -65,6 +65,7 @@ import {
   sanitizeTelHref,
 } from "@/lib/orders/privacy";
 import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
+import { openAndVerifyRazorpayCheckout } from "@/lib/razorpay-checkout";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   buildSupportWhatsAppUrl,
@@ -274,7 +275,7 @@ interface WalletPayload {
   cached_balance_paise: number;
   held_balance_paise: number;
   payment_mode?: "mock" | "sandbox" | "live";
-  payment_provider?: "instamojo" | "cashfree";
+  payment_provider?: "razorpay" | "instamojo" | "cashfree";
   ledger: Array<{
     id: string;
     entry_type: string;
@@ -893,7 +894,7 @@ export function CustomerWebApp({
           } else {
             setWalletMsg(
               json.error ??
-                "Verification is pending confirmation from Instamojo. Refresh in a moment."
+                "Verification is pending confirmation from the payment gateway. Refresh in a moment."
             );
           }
           await Promise.all([loadMe(), loadWallet()]);
@@ -1646,8 +1647,67 @@ export function CustomerWebApp({
         json.payment.mode === "sandbox" ||
         json.payment.mode === "live"
       ) {
-        const provider = (json.payment.provider as string | undefined) ?? "instamojo";
+        const provider = (json.payment.provider as string | undefined) ?? "razorpay";
         const paymentUrl = (json.payment.payment_url as string | null) ?? null;
+        if (provider === "razorpay") {
+          const rzpOrderId =
+            (json.payment.razorpay_order_id as string | undefined) ??
+            (json.payment.payment_session_id as string | undefined) ??
+            "";
+          const rzpKeyId =
+            (json.payment.key_id as string | undefined) ??
+            process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ??
+            "";
+          const upiAmount =
+            (json.payment.amount as number | undefined) ??
+            (json.payment.upi_payable_paise as number);
+
+          if (!rzpOrderId || !rzpKeyId) {
+            setQuoteError("Razorpay checkout keys are not configured.");
+            return;
+          }
+
+          setCheckoutOpen(false);
+          const outcome = await openAndVerifyRazorpayCheckout({
+            keyId: rzpKeyId,
+            razorpayOrderId: rzpOrderId,
+            amountPaise: upiAmount,
+            description: `Order ${orderCode}`,
+            orderId,
+            prefill: {
+              name: me?.user.full_name ?? null,
+              contact: me?.user.phone ?? null,
+            },
+          });
+
+          if (outcome.status === "verified") {
+            setCartItems([]);
+            setCartRest(null);
+            clearSavedCart();
+            checkoutIdempRef.current = null;
+            setSelectedRest(null);
+            setTab("orders");
+            await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+            setTrackingOrderId(orderId);
+            await loadOrderDetail(orderId);
+            return;
+          }
+
+          // Dismissed or failed: cancel CREATED order cleanly so held wallet credits release
+          await fetch(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+            method: "POST",
+          }).catch(() => undefined);
+          await Promise.all([loadMe(), loadWallet(), loadOrders()]);
+          checkoutIdempRef.current = null;
+          setCheckoutOpen(true);
+          setQuoteError(
+            outcome.status === "failed"
+              ? outcome.error
+              : "Payment cancelled — your cart is still saved."
+          );
+          return;
+        }
+
         let launched = false;
         if (provider !== "cashfree" && paymentUrl) {
           window.location.href = paymentUrl;
@@ -1776,8 +1836,13 @@ export function CustomerWebApp({
       });
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
+        topup_order_id?: string;
+        amount_paise?: number;
+        amount?: number;
+        key_id?: string | null;
+        razorpay_order_id?: string | null;
         mode?: "mock" | "sandbox" | "live";
-        provider?: "instamojo" | "cashfree";
+        provider?: "razorpay" | "instamojo" | "cashfree";
         payment_session_id?: string | null;
         payment_url?: string | null;
       };
@@ -1786,8 +1851,43 @@ export function CustomerWebApp({
         return;
       }
 
-      const provider = json.provider ?? walletData?.payment_provider ?? "instamojo";
+      const provider = json.provider ?? walletData?.payment_provider ?? "razorpay";
       const paymentUrl = json.payment_url ?? null;
+
+      if (provider === "razorpay") {
+        const rzpOrderId =
+          json.razorpay_order_id ?? json.payment_session_id ?? "";
+        const rzpKeyId =
+          json.key_id ?? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? "";
+        if (!rzpOrderId || !rzpKeyId) {
+          setWalletError("Razorpay checkout keys are not configured.");
+          return;
+        }
+        const outcome = await openAndVerifyRazorpayCheckout({
+          keyId: rzpKeyId,
+          razorpayOrderId: rzpOrderId,
+          amountPaise: json.amount ?? json.amount_paise ?? amountPaise,
+          description: "Food Direct Wallet Top-Up",
+          topupOrderId: json.topup_order_id,
+          prefill: {
+            name: me?.user.full_name ?? null,
+            contact: me?.user.phone ?? null,
+          },
+        });
+        if (outcome.status === "verified") {
+          setCustomTopupRupees("");
+          setWalletMsg(
+            `Added ${formatINR(json.amount ?? json.amount_paise ?? amountPaise)} via Razorpay!`
+          );
+          await Promise.all([loadMe(), loadWallet()]);
+        } else if (outcome.status === "failed") {
+          setWalletError(outcome.error);
+        } else {
+          setWalletMsg("Top-up cancelled. No amount was added.");
+        }
+        return;
+      }
+
       if (provider !== "cashfree" && paymentUrl) {
         window.location.href = paymentUrl;
         return;
@@ -2532,8 +2632,8 @@ export function CustomerWebApp({
                     <span>Need Help? Contact Support</span>
                   </div>
                   <p className="text-[12px] text-[#686B78]">
-                    Questions about ordering, payments, or refunds? Our 24×7
-                    support desk is ready to help.
+                    Questions about ordering, payments, or refunds? Live support
+                    (7 AM – 11 PM IST) is ready to help.
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
@@ -2748,9 +2848,11 @@ export function CustomerWebApp({
                         </p>
                       </div>
                       <span className="inline-flex rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-1 text-[10px] font-bold tracking-wide text-[#111827] uppercase">
-                        {walletData?.payment_provider === "cashfree"
-                          ? "Cashfree"
-                          : "Instamojo"}
+                        {walletData?.payment_provider === "razorpay"
+                          ? "Razorpay"
+                          : walletData?.payment_provider === "cashfree"
+                            ? "Cashfree"
+                            : "Instamojo"}
                       </span>
                     </div>
 

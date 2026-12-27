@@ -316,7 +316,7 @@ export function HelpSupportModal({
                 {effectiveOrderCode ? `• ${effectiveOrderCode}` : ""}
               </h2>
               <p className="text-[11px] text-[#686B78]">
-                24×7 policy-backed resolution &amp; instant refund tracking
+                Live support (7 AM – 11 PM IST) • Policy-backed refund tracking
               </p>
             </div>
           </div>

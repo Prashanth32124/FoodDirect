@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
 
 export type PaymentMode = "mock" | "sandbox" | "live";
-export type PaymentProvider = "instamojo" | "cashfree";
+export type PaymentProvider = "razorpay" | "instamojo" | "cashfree";
 
 export interface CheckoutSessionParams {
   orderId: string;
@@ -15,6 +15,8 @@ export interface CheckoutSessionParams {
   customerName?: string | null;
   returnUrl?: string;
   notifyUrl?: string;
+  purpose?: "order_checkout" | "wallet_topup";
+  walletTopupId?: string;
 }
 
 export interface CheckoutSessionResult {
@@ -23,6 +25,10 @@ export interface CheckoutSessionResult {
   payment_session_id: string;
   payment_url: string | null;
   cf_order_id?: string | null;
+  razorpay_order_id?: string | null;
+  razorpay_key_id?: string | null;
+  amount_paise?: number;
+  currency?: "INR";
 }
 
 export interface WalletTopupSessionParams {
@@ -56,8 +62,14 @@ export function getPaymentMode(): PaymentMode {
 
 export function getPaymentProvider(): PaymentProvider {
   const raw = process.env.PAYMENT_PROVIDER?.trim().toLowerCase();
-  if (raw === "instamojo" || raw === "cashfree") {
+  if (raw === "razorpay" || raw === "instamojo" || raw === "cashfree") {
     return raw;
+  }
+  if (
+    process.env.RAZORPAY_KEY_ID?.trim() &&
+    process.env.RAZORPAY_KEY_SECRET?.trim()
+  ) {
+    return "razorpay";
   }
   if (
     process.env.INSTAMOJO_API_KEY?.trim() &&
@@ -209,8 +221,282 @@ async function createInstamojoPaymentRequest(
   };
 }
 
+const RAZORPAY_API_BASE_URL = "https://api.razorpay.com/v1";
+
+function getRazorpayCredentials(): { keyId: string; keySecret: string } {
+  const keyId = process.env.RAZORPAY_KEY_ID?.trim();
+  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+  if (!keyId || !keySecret) {
+    throw new Error(
+      "Missing RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET environment variable."
+    );
+  }
+  return { keyId, keySecret };
+}
+
+function getRazorpayBasicAuthHeader(keyId: string, keySecret: string): string {
+  return `Basic ${Buffer.from(`${keyId}:${keySecret}`, "utf8").toString("base64")}`;
+}
+
+export interface CreateRazorpayOrderResult {
+  razorpay_order_id: string;
+  amount: number;
+  currency: "INR";
+  key_id: string;
+}
+
 /**
- * Creates a checkout session via the active provider (Instamojo or Cashfree),
+ * Creates a Razorpay order via direct HTTPS (`POST /v1/orders`).
+ * Always sends exact integer paise in `amount` (zero floats).
+ */
+export async function createRazorpayOrder(params: {
+  amountPaise: number;
+  receipt: string;
+  notes: Record<string, string>;
+}): Promise<CreateRazorpayOrderResult> {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+  const { keyId, keySecret } = getRazorpayCredentials();
+
+  const response = await fetch(`${RAZORPAY_API_BASE_URL}/orders`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: getRazorpayBasicAuthHeader(keyId, keySecret),
+    },
+    body: JSON.stringify({
+      amount: params.amountPaise,
+      currency: "INR",
+      receipt: params.receipt.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40),
+      notes: params.notes,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Razorpay order creation failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    id?: string;
+    amount?: number;
+    currency?: string;
+  };
+
+  if (!data.id) {
+    throw new Error("Razorpay order response missing id.");
+  }
+
+  return {
+    razorpay_order_id: data.id,
+    amount:
+      typeof data.amount === "number" && Number.isInteger(data.amount)
+        ? data.amount
+        : params.amountPaise,
+    currency: "INR",
+    key_id: keyId,
+  };
+}
+
+export function signRazorpayCheckoutPayload(
+  razorpayOrderId: string,
+  razorpayPaymentId: string
+): string {
+  const { keySecret } = getRazorpayCredentials();
+  return crypto
+    .createHmac("sha256", keySecret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`, "utf8")
+    .digest("hex")
+    .toLowerCase();
+}
+
+export function verifyRazorpayCheckoutSignature(params: {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}): boolean {
+  if (!process.env.RAZORPAY_KEY_SECRET?.trim()) {
+    return false;
+  }
+  const orderId = params.razorpay_order_id.trim();
+  const paymentId = params.razorpay_payment_id.trim();
+  const providedSig = params.razorpay_signature.trim().toLowerCase();
+  if (!orderId || !paymentId || !/^[a-f0-9]+$/.test(providedSig)) {
+    return false;
+  }
+
+  let expectedSig: string;
+  try {
+    expectedSig = signRazorpayCheckoutPayload(orderId, paymentId);
+  } catch {
+    return false;
+  }
+
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+export function signRazorpayWebhookPayload(rawBody: string): string {
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    throw new Error("Missing RAZORPAY_WEBHOOK_SECRET environment variable.");
+  }
+  return crypto
+    .createHmac("sha256", secret)
+    .update(rawBody, "utf8")
+    .digest("hex")
+    .toLowerCase();
+}
+
+export function verifyRazorpayWebhookSignature(
+  rawBody: string,
+  signature: string | null
+): boolean {
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || !signature) {
+    return false;
+  }
+  const providedSig = signature.trim().toLowerCase();
+  if (!/^[a-f0-9]+$/.test(providedSig)) {
+    return false;
+  }
+  let expectedSig: string;
+  try {
+    expectedSig = signRazorpayWebhookPayload(rawBody);
+  } catch {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+export interface RazorpayPaymentEntity {
+  id: string;
+  order_id: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+  captured?: boolean;
+  notes?: Record<string, string>;
+}
+
+export async function fetchRazorpayPayment(
+  razorpayPaymentId: string
+): Promise<RazorpayPaymentEntity> {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  const response = await fetch(
+    `${RAZORPAY_API_BASE_URL}/payments/${encodeURIComponent(razorpayPaymentId)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: getRazorpayBasicAuthHeader(keyId, keySecret),
+      },
+      signal: AbortSignal.timeout(10_000),
+    }
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `Razorpay payment lookup failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  return (await response.json()) as RazorpayPaymentEntity;
+}
+
+export async function fetchRazorpayOrderStatus(
+  razorpayOrderId: string
+): Promise<CashfreeOrderStatusResult> {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  const authHeader = getRazorpayBasicAuthHeader(keyId, keySecret);
+
+  const [orderRes, paymentsRes] = await Promise.all([
+    fetch(
+      `${RAZORPAY_API_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(10_000),
+      }
+    ),
+    fetch(
+      `${RAZORPAY_API_BASE_URL}/orders/${encodeURIComponent(razorpayOrderId)}/payments`,
+      {
+        method: "GET",
+        headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(10_000),
+      }
+    ),
+  ]);
+
+  if (!orderRes.ok) {
+    const errorText = await orderRes.text().catch(() => "");
+    throw new Error(
+      `Razorpay order lookup failed (${orderRes.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const orderData = (await orderRes.json()) as {
+    id?: string;
+    amount?: number;
+    amount_paid?: number;
+    currency?: string;
+    status?: string;
+  };
+
+  let items: RazorpayPaymentEntity[] = [];
+  if (paymentsRes.ok) {
+    const payJson = (await paymentsRes.json()) as {
+      items?: RazorpayPaymentEntity[];
+    };
+    if (Array.isArray(payJson.items)) {
+      items = payJson.items;
+    }
+  }
+
+  const paidPayment = items.find(
+    (p) => p.status === "captured" || p.status === "authorized"
+  );
+  const allFailed =
+    items.length > 0 && items.every((p) => p.status === "failed");
+
+  let orderStatus = "ACTIVE";
+  if (orderData.status === "paid" || paidPayment) {
+    orderStatus = "PAID";
+  } else if (allFailed && orderData.status === "attempted") {
+    orderStatus = "ACTIVE";
+  }
+
+  return {
+    order_id: orderData.id ?? razorpayOrderId,
+    order_status: orderStatus,
+    order_amount_paise:
+      typeof paidPayment?.amount === "number"
+        ? paidPayment.amount
+        : typeof orderData.amount === "number"
+          ? orderData.amount
+          : null,
+    order_currency: String(
+      paidPayment?.currency ?? orderData.currency ?? "INR"
+    )
+      .trim()
+      .toUpperCase(),
+    cf_order_id: paidPayment?.id ?? null,
+  };
+}
+
+/**
+ * Creates a checkout session via the active provider (Razorpay, Instamojo, or Cashfree),
  * or returns a deterministic mock session in mock mode.
  * Converts integer paise to an exact 2-decimal rupee string via paiseToRupees (zero floats).
  */
@@ -228,6 +514,48 @@ export async function createEscrowCheckoutSession(
       payment_session_id: `mock_sess_${params.orderId}`,
       payment_url: null,
       cf_order_id: null,
+    };
+  }
+
+  if (provider === "razorpay") {
+    const purpose = params.purpose ?? "order_checkout";
+    const notes: Record<string, string> =
+      purpose === "wallet_topup"
+        ? {
+            wallet_topup_id: params.walletTopupId ?? params.orderId,
+            customer_id: params.customerId,
+            purpose: "wallet_topup",
+          }
+        : {
+            order_id: params.orderId,
+            order_code: params.orderCode,
+            customer_id: params.customerId,
+            purpose: "order_checkout",
+          };
+
+    const rzp = await createRazorpayOrder({
+      amountPaise: params.amountPaise,
+      receipt: params.orderCode || params.orderId,
+      notes,
+    });
+
+    const baseOrigin = params.returnUrl
+      ? new URL(params.returnUrl).origin
+      : getAppBaseUrl();
+    const paymentUrl = `${baseOrigin}/pay/razorpay/${encodeURIComponent(
+      rzp.razorpay_order_id
+    )}`;
+
+    return {
+      mode,
+      provider: "razorpay",
+      payment_session_id: rzp.razorpay_order_id,
+      payment_url: paymentUrl,
+      cf_order_id: rzp.razorpay_order_id,
+      razorpay_order_id: rzp.razorpay_order_id,
+      razorpay_key_id: rzp.key_id,
+      amount_paise: rzp.amount,
+      currency: "INR",
     };
   }
 
@@ -321,6 +649,8 @@ export async function createWalletTopupSession(
     customerName: params.customerName,
     returnUrl: params.returnUrl,
     notifyUrl: params.notifyUrl,
+    purpose: "wallet_topup",
+    walletTopupId: params.topupOrderId,
   });
 }
 
@@ -572,7 +902,15 @@ export async function fetchPaymentOrderStatus(
   orderId: string,
   gatewayRefId?: string | null
 ): Promise<CashfreeOrderStatusResult> {
-  if (getPaymentProvider() === "instamojo") {
+  const provider = getPaymentProvider();
+  if (provider === "razorpay") {
+    const refId = gatewayRefId?.trim();
+    if (!refId) {
+      throw new Error(`Missing Razorpay order_id for order ${orderId}.`);
+    }
+    return fetchRazorpayOrderStatus(refId);
+  }
+  if (provider === "instamojo") {
     const refId = gatewayRefId?.trim();
     if (!refId) {
       throw new Error(
@@ -661,6 +999,8 @@ export function verifyInstamojoWebhookMac(rawFormBody: string): boolean {
 export interface GatewayRefundParams {
   orderId: string;
   pgPaymentSessionId: string | null;
+  pgPaymentId?: string | null;
+  refundTicketId?: string | null;
   amountPaise: number;
   idempotencyKey: string;
   reason: string;
@@ -672,6 +1012,7 @@ export type GatewayRefundResult =
       provider: PaymentProvider;
       gateway_refund_id: string;
       rrn_number: string | null;
+      gateway_status?: string | null;
     }
   | {
       ok: false;
@@ -681,9 +1022,9 @@ export type GatewayRefundResult =
 
 /**
  * Initiates a real programmatic refund against the active payment gateway
- * (Instamojo v1.1 or Cashfree PG) using integer paise converted safely via
- * `paiseToRupees`. Never fabricates fake RRNs — returns `manual_required: true`
- * when in mock mode, missing gateway ref, or if the gateway API rejects.
+ * (Razorpay, Instamojo v1.1, or Cashfree PG) using integer paise.
+ * Never fabricates fake RRNs — returns `rrn_number: null` when Razorpay awaits
+ * async `refund.processed` acquirer RRN, or `manual_required: true` when unavailable.
  */
 export async function initiateGatewayRefund(
   params: GatewayRefundParams
@@ -700,6 +1041,101 @@ export async function initiateGatewayRefund(
       reason:
         "Programmatic refund unavailable in PAYMENT_MODE=mock; manual RRN entry required.",
     };
+  }
+
+  if (provider === "razorpay") {
+    try {
+      let paymentId = params.pgPaymentId?.trim() || "";
+      if (!paymentId && params.pgPaymentSessionId?.trim()) {
+        const orderStatus = await fetchRazorpayOrderStatus(
+          params.pgPaymentSessionId.trim()
+        );
+        if (orderStatus.cf_order_id) {
+          paymentId = orderStatus.cf_order_id;
+        }
+      }
+      if (!paymentId || !paymentId.startsWith("pay_")) {
+        return {
+          ok: false,
+          manual_required: true,
+          reason:
+            "Missing Razorpay payment_id (pay_xxx); manual RRN entry required.",
+        };
+      }
+
+      const { keyId, keySecret } = getRazorpayCredentials();
+      const response = await fetch(
+        `${RAZORPAY_API_BASE_URL}/payments/${encodeURIComponent(paymentId)}/refund`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: getRazorpayBasicAuthHeader(keyId, keySecret),
+          },
+          body: JSON.stringify({
+            amount: params.amountPaise,
+            speed: "normal",
+            receipt: params.idempotencyKey
+              .replace(/[^A-Za-z0-9_-]/g, "")
+              .slice(0, 40),
+            notes: {
+              ...(params.refundTicketId
+                ? { refund_ticket_id: params.refundTicketId }
+                : {}),
+              order_id: params.orderId,
+              reason: params.reason.slice(0, 200),
+            },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        return {
+          ok: false,
+          manual_required: true,
+          reason: `Razorpay refund API failed (${response.status}): ${errText.slice(0, 200)}`,
+        };
+      }
+
+      const data = (await response.json()) as {
+        id?: string;
+        status?: string;
+        acquirer_data?: { rrn?: string | null; arn?: string | null } | null;
+      };
+      const refundId = data.id?.trim();
+      if (!refundId) {
+        return {
+          ok: false,
+          manual_required: true,
+          reason:
+            "Razorpay refund API returned no refund id; manual RRN entry required.",
+        };
+      }
+
+      const realRrn =
+        data.acquirer_data?.rrn?.trim() ||
+        data.acquirer_data?.arn?.trim() ||
+        null;
+
+      return {
+        ok: true,
+        provider: "razorpay",
+        gateway_refund_id: refundId,
+        rrn_number: realRrn,
+        gateway_status: data.status ?? "pending",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        manual_required: true,
+        reason:
+          err instanceof Error
+            ? `Razorpay refund error: ${err.message}`
+            : "Razorpay refund error.",
+      };
+    }
   }
 
   const amountRupeesStr = paiseToRupees(params.amountPaise);

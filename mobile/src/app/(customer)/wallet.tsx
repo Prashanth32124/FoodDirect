@@ -24,7 +24,7 @@ const walletResponseSchema = z.object({
   held_balance_paise: z.number().int().nonnegative(),
   mock_mode: z.boolean().optional(),
   payment_mode: z.enum(["mock", "sandbox", "live"]).optional(),
-  payment_provider: z.enum(["instamojo", "cashfree"]).optional(),
+  payment_provider: z.enum(["razorpay", "instamojo", "cashfree"]).optional(),
   ledger: z.array(
     z.object({
       id: z.string(),
@@ -138,7 +138,11 @@ export default function CustomerWalletScreen() {
   }, [loadWallet]);
 
   const providerLabel =
-    data?.payment_provider === "cashfree" ? "Cashfree" : "Instamojo";
+    data?.payment_provider === "razorpay"
+      ? "Razorpay"
+      : data?.payment_provider === "cashfree"
+        ? "Cashfree"
+        : "Instamojo";
 
   const handleGatewayTopUp = async (amountPaise: number) => {
     setToppingUp(true);

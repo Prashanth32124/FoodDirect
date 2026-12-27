@@ -146,8 +146,8 @@ export default function CustomerOrdersScreen() {
                 </Text>
               </View>
               <Text style={styles.supportCardSub}>
-                Have a question before ordering, about payments, or refunds? Our
-                support desk is available 24×7.
+                Have a question before ordering, about payments, or refunds?
+                Live support (7 AM – 11 PM IST) is ready to help.
               </Text>
               <Pressable
                 onPress={() => {

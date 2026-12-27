@@ -194,6 +194,7 @@ export interface OrderRow {
   cancel_stage: string | null;
   client_idempotency_key?: string | null;
   pg_payment_session_id?: string | null;
+  pg_payment_id?: string | null;
   delivered_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -293,6 +294,8 @@ export interface RefundTicketRow {
   notes: string | null;
   affected_items_json: DoorstepDisputeItem[] | null;
   refund_idempotency_key: string | null;
+  gateway_refund_id?: string | null;
+  gateway_refund_meta?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
   resolved_at: string | null;

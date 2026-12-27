@@ -63,6 +63,7 @@ function maskOrderForResponse<T extends Record<string, unknown>>(order: T) {
 
 function buildIdempotentOrderResponse(existingOrder: Record<string, unknown>) {
   const mode = getPaymentMode();
+  const provider = getPaymentProvider();
   const upiPaidPaise =
     typeof existingOrder.upi_paid_paise === "number"
       ? existingOrder.upi_paid_paise
@@ -76,6 +77,12 @@ function buildIdempotentOrderResponse(existingOrder: Record<string, unknown>) {
     existingOrder.pg_payment_session_id.trim().length > 0
       ? existingOrder.pg_payment_session_id
       : null;
+  const isRazorpay = provider === "razorpay";
+  const keyId = isRazorpay
+    ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID?.trim() ||
+      process.env.RAZORPAY_KEY_ID?.trim() ||
+      null
+    : null;
 
   return NextResponse.json(
     {
@@ -85,12 +92,23 @@ function buildIdempotentOrderResponse(existingOrder: Record<string, unknown>) {
         ? {
             required: true,
             mode,
-            provider: getPaymentProvider(),
+            provider,
             payment_session_id:
               persistedSessionId ??
               (mode === "mock" ? `mock_session_${id}` : null),
-            payment_url: null,
+            payment_url:
+              isRazorpay && persistedSessionId
+                ? `${getAppBaseUrl()}/pay/razorpay/${encodeURIComponent(persistedSessionId)}`
+                : null,
             upi_payable_paise: upiPaidPaise,
+            ...(isRazorpay
+              ? {
+                  razorpay_order_id: persistedSessionId,
+                  amount: upiPaidPaise,
+                  currency: "INR",
+                  key_id: keyId,
+                }
+              : {}),
           }
         : {
             required: false,
@@ -467,13 +485,15 @@ export async function POST(request: Request) {
     const reqOrigin = new URL(request.url).origin;
     const baseUrl = getAppBaseUrl(reqOrigin);
     const returnUrl =
-      provider === "instamojo"
+      provider === "instamojo" || provider === "razorpay"
         ? `${baseUrl}/app?payment_order_id=${orderId}`
         : `${baseUrl}/app?payment_order_id={order_id}`;
     const notifyUrl =
-      provider === "instamojo"
-        ? `${baseUrl}/api/webhooks/instamojo`
-        : `${baseUrl}/api/webhooks/cashfree`;
+      provider === "razorpay"
+        ? `${baseUrl}/api/webhooks/razorpay`
+        : provider === "instamojo"
+          ? `${baseUrl}/api/webhooks/instamojo`
+          : `${baseUrl}/api/webhooks/cashfree`;
     let session;
     try {
       session = await createEscrowCheckoutSession({
@@ -544,6 +564,14 @@ export async function POST(request: Request) {
           payment_session_id: session.payment_session_id,
           payment_url: session.payment_url,
           upi_payable_paise: upiPaidPaise,
+          ...(session.razorpay_order_id
+            ? {
+                razorpay_order_id: session.razorpay_order_id,
+                amount: session.amount_paise ?? upiPaidPaise,
+                currency: session.currency ?? "INR",
+                key_id: session.razorpay_key_id ?? null,
+              }
+            : {}),
         },
       },
       { status: 201 }

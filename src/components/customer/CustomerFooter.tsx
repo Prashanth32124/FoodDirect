@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Headphones, MessageCircle, Phone } from "lucide-react";
@@ -11,8 +12,50 @@ import {
   PRIMARY_SUPPORT_TEL,
 } from "@/lib/support-constants";
 
+function formatTime12Hour(hhmm: string | null | undefined): string | null {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm.trim())) return null;
+  const [hStr, mStr] = hhmm.trim().split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23) {
+    return null;
+  }
+  const suffix = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return m === 0 ? `${h12} ${suffix}` : `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+}
+
 export function CustomerFooter() {
   const router = useRouter();
+  const [supportWindowLabel, setSupportWindowLabel] =
+    useState("7 AM – 11 PM IST");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/settings/ordering-hours", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            support_open_time?: string;
+            support_close_time?: string;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          const openLabel = formatTime12Hour(data.support_open_time);
+          const closeLabel = formatTime12Hour(data.support_close_time);
+          if (openLabel && closeLabel) {
+            setSupportWindowLabel(`${openLabel} – ${closeLabel} IST`);
+          }
+        }
+      )
+      .catch(() => {
+        // Keep 7 AM – 11 PM IST fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function handleOpenHelp() {
     const ev = new CustomEvent("fd:open-help", { cancelable: true });
@@ -25,11 +68,11 @@ export function CustomerFooter() {
   return (
     <footer className="mt-8 border-t border-[#EAECEF] bg-white py-6">
       <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 px-4 text-center text-[12px] text-[#686B78] md:max-w-5xl">
-        {/* Always-Visible 24×7 Support Action Row */}
+        {/* Always-Visible Live Support Action Row */}
         <div className="flex w-full flex-col items-center justify-between gap-3 rounded-2xl border border-[#00A859]/20 bg-[#00A859]/5 px-4 py-3.5 sm:flex-row sm:text-left">
           <div>
             <p className="text-[13px] font-extrabold text-[#111827]">
-              Need Help? 24×7 Support
+              Need Help? Live Support ({supportWindowLabel})
             </p>
             <p className="text-[11px] text-[#686B78]">
               Care: {PRIMARY_SUPPORT_PHONE} • Escalation: {ESCALATION_DESK_PHONE}

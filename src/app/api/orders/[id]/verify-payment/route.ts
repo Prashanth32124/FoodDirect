@@ -163,8 +163,13 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    const activeProvider = getPaymentProvider();
     const providerLabel =
-      getPaymentProvider() === "instamojo" ? "Instamojo" : "Cashfree";
+      activeProvider === "razorpay"
+        ? "Razorpay"
+        : activeProvider === "instamojo"
+          ? "Instamojo"
+          : "Cashfree";
     const cfStatus = await fetchPaymentOrderStatus(
       order.id,
       order.pg_payment_session_id
@@ -200,6 +205,9 @@ export async function POST(request: Request, context: RouteContext) {
         .update({
           status: "PAID_ESCROW",
           merchant_deadline_at: merchantDeadline,
+          ...(cfStatus.cf_order_id && cfStatus.cf_order_id.startsWith("pay_")
+            ? { pg_payment_id: cfStatus.cf_order_id }
+            : {}),
         })
         .eq("id", order.id)
         .eq("status", "CREATED")

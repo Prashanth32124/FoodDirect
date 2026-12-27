@@ -81,14 +81,31 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (existingTopup && existingTopup.payment_session_id) {
+        const provider = getPaymentProvider();
+        const isRazorpay = provider === "razorpay";
+        const keyId = isRazorpay
+          ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID?.trim() ||
+            process.env.RAZORPAY_KEY_ID?.trim() ||
+            null
+          : null;
         return NextResponse.json(
           {
             topup_order_id: existingTopup.id,
             amount_paise: existingTopup.amount_paise,
             mode,
-            provider: getPaymentProvider(),
+            provider,
             payment_session_id: existingTopup.payment_session_id,
-            payment_url: null,
+            payment_url: isRazorpay
+              ? `${getAppBaseUrl(new URL(request.url).origin)}/pay/razorpay/${encodeURIComponent(existingTopup.payment_session_id)}`
+              : null,
+            ...(isRazorpay
+              ? {
+                  razorpay_order_id: existingTopup.payment_session_id,
+                  amount: existingTopup.amount_paise,
+                  currency: "INR",
+                  key_id: keyId,
+                }
+              : {}),
             idempotent: true,
           },
           { status: 200 }
@@ -144,13 +161,15 @@ export async function POST(request: Request) {
     const reqOrigin = new URL(request.url).origin;
     const baseUrl = getAppBaseUrl(reqOrigin);
     const returnUrl =
-      provider === "instamojo"
+      provider === "instamojo" || provider === "razorpay"
         ? `${baseUrl}/app?wallet_topup_id=${topupOrderId}`
         : `${baseUrl}/app?wallet_topup_id={order_id}`;
     const notifyUrl =
-      provider === "instamojo"
-        ? `${baseUrl}/api/webhooks/instamojo`
-        : `${baseUrl}/api/webhooks/cashfree`;
+      provider === "razorpay"
+        ? `${baseUrl}/api/webhooks/razorpay`
+        : provider === "instamojo"
+          ? `${baseUrl}/api/webhooks/instamojo`
+          : `${baseUrl}/api/webhooks/cashfree`;
 
     let session;
     try {
@@ -197,6 +216,14 @@ export async function POST(request: Request) {
         provider: session.provider ?? provider,
         payment_session_id: session.payment_session_id,
         payment_url: session.payment_url,
+        ...(session.razorpay_order_id
+          ? {
+              razorpay_order_id: session.razorpay_order_id,
+              amount: session.amount_paise ?? parsed.data.amount_paise,
+              currency: session.currency ?? "INR",
+              key_id: session.razorpay_key_id ?? null,
+            }
+          : {}),
       },
       { status: 201 }
     );

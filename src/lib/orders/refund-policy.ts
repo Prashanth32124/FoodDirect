@@ -377,7 +377,13 @@ export async function executeRefundPayout(
     } else {
       // Attempt real programmatic gateway refund only if order had real PG payment
       let gatewayResult:
-        | { ok: true; rrn_number: string | null; gateway_refund_id: string }
+        | {
+            ok: true;
+            provider: string;
+            rrn_number: string | null;
+            gateway_refund_id: string;
+            gateway_status?: string | null;
+          }
         | { ok: false; manual_required: true; reason: string } = {
         ok: false,
         manual_required: true,
@@ -387,7 +393,7 @@ export async function executeRefundPayout(
       if (amountPaise > 0) {
         const { data: orderData } = await admin
           .from("orders")
-          .select("id, upi_paid_paise, pg_payment_session_id")
+          .select("id, upi_paid_paise, pg_payment_session_id, pg_payment_id")
           .eq("id", ticket.order_id)
           .maybeSingle();
 
@@ -395,12 +401,15 @@ export async function executeRefundPayout(
           id?: string;
           upi_paid_paise?: number | null;
           pg_payment_session_id?: string | null;
+          pg_payment_id?: string | null;
         } | null;
 
         if (orderRow && (orderRow.upi_paid_paise ?? 0) > 0) {
           gatewayResult = await initiateGatewayRefund({
             orderId: ticket.order_id,
             pgPaymentSessionId: orderRow.pg_payment_session_id ?? null,
+            pgPaymentId: orderRow.pg_payment_id ?? null,
+            refundTicketId: ticket.id,
             amountPaise: Math.min(amountPaise, orderRow.upi_paid_paise ?? amountPaise),
             idempotencyKey: `refund_src_${ticket.id.replace(/-/g, "")}`,
             reason: `Food Direct refund (${ticket.issue_type})`,
@@ -408,13 +417,30 @@ export async function executeRefundPayout(
         }
       }
 
-      if (gatewayResult.ok && gatewayResult.rrn_number) {
-        patch.rrn_number = gatewayResult.rrn_number;
-        patch.status = options?.markCreditedImmediately
-          ? "CREDITED"
-          : "INITIATED";
-        if (options?.markCreditedImmediately) {
-          patch.resolved_at = nowIso;
+      if (gatewayResult.ok) {
+        patch.gateway_refund_id = gatewayResult.gateway_refund_id;
+        patch.gateway_refund_meta = {
+          provider: gatewayResult.provider,
+          gateway_refund_id: gatewayResult.gateway_refund_id,
+          status: gatewayResult.gateway_status ?? "pending",
+          initiated_at: nowIso,
+        };
+        if (gatewayResult.rrn_number) {
+          patch.rrn_number = gatewayResult.rrn_number;
+          patch.status = options?.markCreditedImmediately
+            ? "CREDITED"
+            : "INITIATED";
+          if (options?.markCreditedImmediately) {
+            patch.resolved_at = nowIso;
+          }
+        } else {
+          // Razorpay refund initiated without immediate acquirer RRN:
+          // NEVER fabricate fake RRN — sync real RRN on `refund.processed` webhook.
+          patch.rrn_number = null;
+          patch.status = "INITIATED";
+          patch.notes =
+            options?.notes ??
+            `Refund ${gatewayResult.gateway_refund_id} initiated via ${gatewayResult.provider} — awaiting bank RRN on settlement.`;
         }
       } else {
         if (options?.requireRrnForManual) {
