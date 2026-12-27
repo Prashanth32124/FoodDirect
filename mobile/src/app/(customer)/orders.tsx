@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "expo-router";
-import { Headphones, ReceiptText } from "lucide-react-native";
+import { Headphones, MessageCircle, Phone, ReceiptText } from "lucide-react-native";
 import { HelpSupportModal } from "@/components/HelpSupportModal";
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -16,6 +17,11 @@ import { z } from "zod";
 
 import { apiGet } from "@/lib/api";
 import { formatINR } from "@/lib/money";
+import {
+  buildSupportWhatsAppUrl,
+  PRIMARY_SUPPORT_PHONE,
+  PRIMARY_SUPPORT_TEL,
+} from "@/lib/support";
 import { COLORS } from "@/lib/theme";
 
 const ordersResponseSchema = z.object({
@@ -69,6 +75,7 @@ export default function CustomerOrdersScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [helpOrder, setHelpOrder] = useState<CustomerOrder | null>(null);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
 
   const loadOrders = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -119,15 +126,60 @@ export default function CustomerOrdersScreen() {
             <Text style={styles.subtitle}>Loading your orders...</Text>
           </View>
         ) : orders.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <View style={styles.iconCircle}>
-              <ReceiptText size={24} color={COLORS.primary} />
+          <View style={styles.emptyWrap}>
+            <View style={styles.emptyCard}>
+              <View style={styles.iconCircle}>
+                <ReceiptText size={24} color={COLORS.primary} />
+              </View>
+              <Text style={styles.title}>No Orders Yet</Text>
+              <Text style={styles.subtitle}>
+                Your live escrow-backed orders and exact dine-in receipts will
+                appear here.
+              </Text>
             </View>
-            <Text style={styles.title}>No Orders Yet</Text>
-            <Text style={styles.subtitle}>
-              Your live escrow-backed orders and exact dine-in receipts will
-              appear here.
-            </Text>
+
+            <View style={styles.supportCard}>
+              <View style={styles.supportCardHeader}>
+                <Headphones size={18} color={COLORS.accent} />
+                <Text style={styles.supportCardTitle}>
+                  Need Help? Contact Support
+                </Text>
+              </View>
+              <Text style={styles.supportCardSub}>
+                Have a question before ordering, about payments, or refunds? Our
+                support desk is available 24×7.
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setHelpOrder(null);
+                  setHelpModalOpen(true);
+                }}
+                style={styles.supportPrimaryBtn}
+              >
+                <Headphones size={15} color={COLORS.white} />
+                <Text style={styles.supportPrimaryBtnText}>
+                  Open Help &amp; Support
+                </Text>
+              </Pressable>
+              <View style={styles.supportQuickRow}>
+                <Pressable
+                  onPress={() => void Linking.openURL(buildSupportWhatsAppUrl())}
+                  style={[styles.supportQuickBtn, styles.supportQuickWa]}
+                >
+                  <MessageCircle size={14} color={COLORS.white} />
+                  <Text style={styles.supportQuickWaText}>WhatsApp</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void Linking.openURL(PRIMARY_SUPPORT_TEL)}
+                  style={[styles.supportQuickBtn, styles.supportQuickCall]}
+                >
+                  <Phone size={14} color={COLORS.primary} />
+                  <Text style={styles.supportQuickCallText}>
+                    {PRIMARY_SUPPORT_PHONE}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           </View>
         ) : (
           orders.map((order) => {
@@ -195,6 +247,7 @@ export default function CustomerOrdersScreen() {
                       onPress={(e) => {
                         e.stopPropagation();
                         setHelpOrder(order);
+                        setHelpModalOpen(true);
                       }}
                       style={styles.helpBtnMini}
                     >
@@ -220,10 +273,20 @@ export default function CustomerOrdersScreen() {
       </Pressable>
 
       <HelpSupportModal
-        visible={helpOrder !== null}
+        visible={helpModalOpen}
         orderId={helpOrder?.id ?? null}
         orderCode={helpOrder?.order_code ?? null}
-        onClose={() => setHelpOrder(null)}
+        recentOrders={orders.slice(0, 10).map((o) => ({
+          id: o.id,
+          order_code: o.order_code,
+          status: o.status,
+          restaurant_name: o.restaurant?.name ?? null,
+          created_at: o.created_at,
+        }))}
+        onClose={() => {
+          setHelpModalOpen(false);
+          setHelpOrder(null);
+        }}
         onOrderRefresh={() => void loadOrders(true)}
       />
     </SafeAreaView>
@@ -266,6 +329,77 @@ const styles = StyleSheet.create({
     padding: 24,
     alignItems: "center",
     gap: 8,
+  },
+  emptyWrap: {
+    gap: 12,
+  },
+  supportCard: {
+    backgroundColor: COLORS.accentSoft,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    padding: 16,
+    gap: 10,
+  },
+  supportCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  supportCardTitle: {
+    color: COLORS.primary,
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  supportCardSub: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  supportPrimaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+  },
+  supportPrimaryBtnText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  supportQuickRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  supportQuickBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    height: 36,
+    borderRadius: 10,
+  },
+  supportQuickWa: {
+    backgroundColor: COLORS.accent,
+  },
+  supportQuickWaText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  supportQuickCall: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  supportQuickCallText: {
+    color: COLORS.primary,
+    fontSize: 11,
+    fontWeight: "700",
   },
   iconCircle: {
     width: 48,

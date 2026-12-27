@@ -1,9 +1,74 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Headphones, MessageCircle, Phone } from "lucide-react";
+import {
+  buildSupportWhatsAppUrl,
+  ESCALATION_DESK_PHONE,
+  ESCALATION_DESK_TEL,
+  PRIMARY_SUPPORT_PHONE,
+  PRIMARY_SUPPORT_TEL,
+} from "@/lib/support-constants";
 
 export function CustomerFooter() {
+  const router = useRouter();
+
+  function handleOpenHelp() {
+    const ev = new CustomEvent("fd:open-help", { cancelable: true });
+    window.dispatchEvent(ev);
+    if (!ev.defaultPrevented) {
+      router.push("/contact");
+    }
+  }
+
   return (
     <footer className="mt-8 border-t border-[#EAECEF] bg-white py-6">
-      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-3 px-4 text-center text-[12px] text-[#686B78] md:max-w-5xl">
+      <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 px-4 text-center text-[12px] text-[#686B78] md:max-w-5xl">
+        {/* Always-Visible 24×7 Support Action Row */}
+        <div className="flex w-full flex-col items-center justify-between gap-3 rounded-2xl border border-[#00A859]/20 bg-[#00A859]/5 px-4 py-3.5 sm:flex-row sm:text-left">
+          <div>
+            <p className="text-[13px] font-extrabold text-[#111827]">
+              Need Help? 24×7 Support
+            </p>
+            <p className="text-[11px] text-[#686B78]">
+              Care: {PRIMARY_SUPPORT_PHONE} • Escalation: {ESCALATION_DESK_PHONE}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenHelp}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#111827] px-3.5 text-[12px] font-bold text-white hover:bg-[#111827]/90"
+            >
+              <Headphones className="size-3.5" />
+              <span>Help &amp; Support</span>
+            </button>
+            <a
+              href={buildSupportWhatsAppUrl()}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A859] px-3.5 text-[12px] font-bold text-white hover:bg-[#008F4C]"
+            >
+              <MessageCircle className="size-3.5" />
+              <span>WhatsApp</span>
+            </a>
+            <a
+              href={PRIMARY_SUPPORT_TEL}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+            >
+              <Phone className="size-3.5 text-[#00A859]" />
+              <span>Call Care</span>
+            </a>
+            <a
+              href={ESCALATION_DESK_TEL}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+            >
+              <span>Escalation Desk</span>
+            </a>
+          </div>
+        </div>
+
         <nav
           aria-label="Legal and support"
           className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 font-semibold text-[#111827]"

@@ -1,35 +1,108 @@
+import { useState } from "react";
 import { useRouter } from "expo-router";
-import { LogOut } from "lucide-react-native";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { FileText, Headphones, LogOut, User, X } from "lucide-react-native";
+import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useAuth } from "@/context/AuthContext";
 import { COLORS } from "@/lib/theme";
 
-export function RoleHeaderRight() {
+export function RoleHeaderRight({ onOpenHelp }: { onOpenHelp?: () => void }) {
   const router = useRouter();
   const { user, signOut } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const identityLabel = user?.full_name ?? user?.phone ?? "Guest";
 
   const handleSignOut = async () => {
+    setMenuOpen(false);
     await signOut();
     router.replace("/(auth)/login");
   };
 
   return (
     <View style={styles.container}>
-      <Text style={styles.identity} numberOfLines={1}>
-        {identityLabel}
-      </Text>
       <Pressable
-        onPress={() => {
-          void handleSignOut();
-        }}
-        style={styles.signOutBtn}
+        onPress={() => setMenuOpen(true)}
+        style={styles.identityBtn}
+        accessibilityLabel="Account menu"
       >
-        <LogOut size={14} color={COLORS.white} />
-        <Text style={styles.signOutText}>Out</Text>
+        <User size={13} color={COLORS.white} />
+        <Text style={styles.identity} numberOfLines={1}>
+          {identityLabel}
+        </Text>
       </Pressable>
+
+      <Modal
+        visible={menuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuOpen(false)}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setMenuOpen(false)}
+        >
+          <Pressable
+            style={styles.sheet}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.sheetHeader}>
+              <View style={styles.sheetIdentity}>
+                <Text style={styles.sheetName} numberOfLines={1}>
+                  {user?.full_name || "Food Direct Account"}
+                </Text>
+                <Text style={styles.sheetPhone}>
+                  {user?.phone ?? "Guest session"}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setMenuOpen(false)}
+                style={styles.closeBtn}
+              >
+                <X size={18} color={COLORS.primary} />
+              </Pressable>
+            </View>
+
+            {onOpenHelp ? (
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  onOpenHelp();
+                }}
+                style={styles.menuItem}
+              >
+                <Headphones size={18} color={COLORS.accent} />
+                <Text style={styles.menuItemText}>Help &amp; Support</Text>
+              </Pressable>
+            ) : null}
+
+            {user?.role === "customer" ? (
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  router.push("/(customer)/refund-policy");
+                }}
+                style={styles.menuItem}
+              >
+                <FileText size={18} color={COLORS.primary} />
+                <Text style={styles.menuItemText}>
+                  Refund &amp; Cancellation Policy
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={() => {
+                void handleSignOut();
+              }}
+              style={[styles.menuItem, styles.signOutItem]}
+            >
+              <LogOut size={18} color={COLORS.danger} />
+              <Text style={styles.signOutText}>Sign Out</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -38,28 +111,70 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    marginRight: 12,
-    maxWidth: 180,
+    maxWidth: 160,
   },
-  identity: {
-    color: "rgba(255,255,255,0.88)",
-    fontSize: 11,
-    fontWeight: "600",
-    flexShrink: 1,
-  },
-  signOutBtn: {
+  identityBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 8,
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 999,
     backgroundColor: "rgba(255,255,255,0.16)",
+    maxWidth: 145,
   },
-  signOutText: {
-    color: COLORS.white,
+  identity: {
+    color: "rgba(255,255,255,0.95)",
     fontSize: 11,
     fontWeight: "700",
+    flexShrink: 1,
   },
+  backdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.45)",
+    justifyContent: "flex-end",
+  },
+  sheet: {
+    backgroundColor: COLORS.white,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    gap: 8,
+    paddingBottom: 28,
+  },
+  sheetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    marginBottom: 4,
+  },
+  sheetIdentity: { flex: 1, gap: 2 },
+  sheetName: { color: COLORS.primary, fontSize: 15, fontWeight: "800" },
+  sheetPhone: { color: COLORS.textMuted, fontSize: 12 },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: COLORS.surfaceSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  menuItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  menuItemText: { color: COLORS.primary, fontSize: 14, fontWeight: "700" },
+  signOutItem: {
+    backgroundColor: COLORS.dangerSoft,
+    marginTop: 4,
+  },
+  signOutText: { color: COLORS.danger, fontSize: 14, fontWeight: "800" },
 });

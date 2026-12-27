@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Headphones,
   KeyRound,
   Loader2,
   LogOut,
   MapPin,
+  MessageCircle,
   Minus,
   Navigation,
   Phone,
@@ -64,6 +66,11 @@ import {
 } from "@/lib/orders/privacy";
 import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  buildSupportWhatsAppUrl,
+  PRIMARY_SUPPORT_PHONE,
+  PRIMARY_SUPPORT_TEL,
+} from "@/lib/support-constants";
 import {
   playChimeBeep,
   requestBrowserNotificationPermission,
@@ -499,6 +506,16 @@ export function CustomerWebApp({
     driverPhone?: string | null;
     refundTickets?: RefundTicketSummary[];
   } | null>(null);
+
+  useEffect(() => {
+    const onOpenHelp = (ev: Event) => {
+      ev.preventDefault();
+      setHelpOrderCtx(null);
+      setHelpOpen(true);
+    };
+    window.addEventListener("fd:open-help", onOpenHelp);
+    return () => window.removeEventListener("fd:open-help", onOpenHelp);
+  }, []);
   const [packedPhotoOpen, setPackedPhotoOpen] = useState(false);
   const [issueModalOpen, setIssueModalOpen] = useState(false);
   const [issueAction, setIssueAction] = useState<"PARTIAL_REFUND" | "FULL_REJECT">("PARTIAL_REFUND");
@@ -2151,6 +2168,19 @@ export function CustomerWebApp({
               <button
                 type="button"
                 onClick={() => {
+                  setHelpOrderCtx(null);
+                  setHelpOpen(true);
+                }}
+                aria-label="Help & Support"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#00A859]/10 px-2.5 text-[12px] font-bold text-[#008F4C] transition-colors hover:bg-[#00A859]/20 sm:px-3"
+              >
+                <Headphones className="size-4 shrink-0" />
+                <span className="hidden sm:inline">Help</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   setSelectedRest(null);
                   setTab("orders");
                 }}
@@ -2232,6 +2262,18 @@ export function CustomerWebApp({
                           <span className="text-[12px] font-bold text-[#00A859] tabular-nums">
                             {formatINR(me.wallet.cached_balance_paise)}
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setHelpOrderCtx(null);
+                            setHelpOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <Headphones className="size-4 text-[#00A859]" />
+                          <span>Help &amp; Support</span>
                         </button>
                         <div className="my-1 border-t border-[#EAECEF]" />
                         <button
@@ -2465,22 +2507,64 @@ export function CustomerWebApp({
                 <span>Loading orders...</span>
               </div>
             ) : orders.length === 0 ? (
-              <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
-                <p className="text-[14px] font-bold text-[#111827]">
-                  No orders yet
-                </p>
-                <p className="text-[13px] text-[#686B78]">
-                  Browse kitchens near{" "}
-                  {detectedLocation?.area ?? "Benz Circle"} to place your first
-                  order.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setTab("explore")}
-                  className="rounded-xl bg-[#00A859] px-5 py-2 text-[13px] font-bold text-white hover:bg-[#008F4C]"
-                >
-                  Browse Restaurants
-                </button>
+              <div className="space-y-3">
+                <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
+                  <p className="text-[14px] font-bold text-[#111827]">
+                    No orders yet
+                  </p>
+                  <p className="text-[13px] text-[#686B78]">
+                    Browse kitchens near{" "}
+                    {detectedLocation?.area ?? "Benz Circle"} to place your first
+                    order.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setTab("explore")}
+                    className="rounded-xl bg-[#00A859] px-5 py-2 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                  >
+                    Browse Restaurants
+                  </button>
+                </div>
+
+                <div className="space-y-3 rounded-2xl border border-[#00A859]/25 bg-[#00A859]/5 p-4 text-center">
+                  <div className="flex items-center justify-center gap-2 text-[14px] font-extrabold text-[#111827]">
+                    <Headphones className="size-4 text-[#00A859]" />
+                    <span>Need Help? Contact Support</span>
+                  </div>
+                  <p className="text-[12px] text-[#686B78]">
+                    Questions about ordering, payments, or refunds? Our 24×7
+                    support desk is ready to help.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHelpOrderCtx(null);
+                        setHelpOpen(true);
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#111827] px-4 text-[12px] font-bold text-white hover:bg-[#111827]/90"
+                    >
+                      <Headphones className="size-3.5" />
+                      <span>Open Help &amp; Support</span>
+                    </button>
+                    <a
+                      href={buildSupportWhatsAppUrl()}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A859] px-4 text-[12px] font-bold text-white hover:bg-[#008F4C]"
+                    >
+                      <MessageCircle className="size-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                    <a
+                      href={PRIMARY_SUPPORT_TEL}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-4 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                    >
+                      <Phone className="size-3.5 text-[#00A859]" />
+                      <span>{PRIMARY_SUPPORT_PHONE}</span>
+                    </a>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="space-y-3">
@@ -4307,22 +4391,31 @@ export function CustomerWebApp({
       {/* Help & Support Triage Modal */}
       <HelpSupportModal
         open={helpOpen}
-        orderId={helpOrderCtx?.id ?? trackingDetail?.order.id ?? null}
-        orderCode={helpOrderCtx?.code ?? trackingDetail?.order.order_code ?? null}
-        driverPhone={
-          helpOrderCtx?.driverPhone ?? trackingDetail?.order.driver_phone ?? null
-        }
-        refundTickets={
-          helpOrderCtx?.refundTickets ?? trackingDetail?.refund_tickets ?? []
-        }
-        onClose={() => setHelpOpen(false)}
+        orderId={helpOrderCtx?.id ?? null}
+        orderCode={helpOrderCtx?.code ?? null}
+        driverPhone={helpOrderCtx?.driverPhone ?? null}
+        refundTickets={helpOrderCtx?.refundTickets ?? []}
+        isSignedIn={Boolean(me)}
+        recentOrders={orders.slice(0, 10).map((o) => ({
+          id: o.id,
+          order_code: o.order_code,
+          status: o.status,
+          restaurant_name: o.restaurant?.name ?? null,
+          created_at: o.created_at,
+        }))}
+        onClose={() => {
+          setHelpOpen(false);
+          setHelpOrderCtx(null);
+        }}
         onOrderRefresh={() => {
           const targetId = helpOrderCtx?.id ?? trackingDetail?.order.id;
           if (targetId) void loadOrderDetail(targetId);
           void loadOrders();
         }}
         onOpenCancel={
-          trackingDetail?.cancel_policy.can_cancel
+          helpOrderCtx?.id &&
+          trackingDetail?.order.id === helpOrderCtx.id &&
+          trackingDetail.cancel_policy.can_cancel
             ? () => {
                 setCancelConfirmOpen(true);
               }

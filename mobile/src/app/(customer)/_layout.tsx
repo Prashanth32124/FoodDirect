@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { Redirect, Tabs, useRouter } from "expo-router";
 import {
   ArrowLeft,
+  Headphones,
   ReceiptText,
   UtensilsCrossed,
   Wallet,
@@ -9,6 +11,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-nati
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ActiveOrderStickyBanner } from "@/components/ActiveOrderStickyBanner";
+import { HelpSupportModal } from "@/components/HelpSupportModal";
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
 import {
   ActiveOrderProvider,
@@ -51,6 +54,7 @@ function CustomerHeader({
 }) {
   const insets = useSafeAreaInsets();
   const { activeOrder, driverLocation } = useActiveOrder();
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const hideBanner =
     !activeOrder ||
@@ -65,7 +69,19 @@ function CustomerHeader({
             {title}
           </Text>
         </View>
-        {showRoleRight ? <RoleHeaderRight /> : null}
+        <View style={styles.headerRightGroup}>
+          <Pressable
+            onPress={() => setHelpOpen(true)}
+            style={styles.helpPill}
+            accessibilityLabel="Help & Support"
+          >
+            <Headphones size={13} color={COLORS.white} />
+            <Text style={styles.helpPillText}>Help</Text>
+          </Pressable>
+          {showRoleRight ? (
+            <RoleHeaderRight onOpenHelp={() => setHelpOpen(true)} />
+          ) : null}
+        </View>
       </View>
       {!hideBanner && activeOrder ? (
         <ActiveOrderStickyBanner
@@ -73,6 +89,10 @@ function CustomerHeader({
           driverLocation={driverLocation}
         />
       ) : null}
+      <HelpSupportModal
+        visible={helpOpen}
+        onClose={() => setHelpOpen(false)}
+      />
     </View>
   );
 }
@@ -247,6 +267,25 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 16,
     fontWeight: "700",
+  },
+  headerRightGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  helpPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.accent,
+  },
+  helpPillText: {
+    color: COLORS.white,
+    fontSize: 11,
+    fontWeight: "800",
   },
   backBtn: {
     padding: 4,

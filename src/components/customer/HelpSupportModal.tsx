@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -9,10 +9,12 @@ import {
   Clock,
   CreditCard,
   Headphones,
+  Loader2,
   MessageCircle,
   PackageX,
   Phone,
   ShieldAlert,
+  Ticket,
   UtensilsCrossed,
   X,
   XCircle,
@@ -38,12 +40,40 @@ type TriageCategory =
   | "PAYMENT_REFUND"
   | "CANCEL_ORDER";
 
+export interface SupportOrderOption {
+  id: string;
+  order_code: string;
+  status: string;
+  restaurant_name?: string | null;
+  created_at?: string;
+}
+
+interface SupportTicketSummary {
+  id: string;
+  order_id: string | null;
+  category: string;
+  priority: number;
+  status: string;
+  summary: string;
+  created_at: string;
+}
+
+const ORDER_SPECIFIC_CATEGORIES = new Set<TriageCategory>([
+  "LIVE_DELAY",
+  "DELIVERED_NOT_RECEIVED",
+  "MISSING_WRONG_ITEM",
+  "FOOD_QUALITY",
+  "CANCEL_ORDER",
+]);
+
 export function HelpSupportModal({
   open,
   orderId,
   orderCode,
   driverPhone,
   refundTickets = [],
+  recentOrders = [],
+  isSignedIn = true,
   onClose,
   onOrderRefresh,
   onOpenCancel,
@@ -53,10 +83,19 @@ export function HelpSupportModal({
   orderCode?: string | null;
   driverPhone?: string | null;
   refundTickets?: RefundTicketSummary[];
+  recentOrders?: SupportOrderOption[];
+  isSignedIn?: boolean;
   onClose: () => void;
   onOrderRefresh?: () => void;
   onOpenCancel?: () => void;
 }) {
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(
+    orderId ?? null
+  );
+  const [activeOrderCode, setActiveOrderCode] = useState<string | null>(
+    orderCode ?? null
+  );
+
   const [selected, setSelected] = useState<TriageCategory | null>(null);
   const [issueSubtype, setIssueSubtype] = useState<
     "MISSING_ITEM" | "WRONG_ITEM" | "SPILLAGE" | "FOOD_QUALITY"
@@ -72,15 +111,91 @@ export function HelpSupportModal({
     []
   );
 
+  const [mySupportTickets, setMySupportTickets] = useState<
+    SupportTicketSummary[]
+  >([]);
+  const [myRefundTickets, setMyRefundTickets] = useState<RefundTicketSummary[]>(
+    []
+  );
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [ticketsUnauthorized, setTicketsUnauthorized] = useState(false);
+
+  const effectiveOrderId = orderId ?? activeOrderId;
+  const effectiveOrderCode = orderId ? orderCode ?? null : activeOrderCode;
+
+  const loadMyTickets = useCallback(
+    async (filterOrderId?: string | null) => {
+      if (!isSignedIn) {
+        setMySupportTickets([]);
+        setMyRefundTickets([]);
+        setTicketsUnauthorized(true);
+        return;
+      }
+      setTicketsLoading(true);
+      setTicketsUnauthorized(false);
+      try {
+        const qs = filterOrderId
+          ? `?order_id=${encodeURIComponent(filterOrderId)}`
+          : "";
+        const res = await fetch(`/api/support/tickets${qs}`, {
+          cache: "no-store",
+        });
+        if (res.status === 401 || res.status === 403) {
+          setTicketsUnauthorized(true);
+          setMySupportTickets([]);
+          setMyRefundTickets([]);
+          return;
+        }
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          support_tickets?: SupportTicketSummary[];
+          refund_tickets?: RefundTicketSummary[];
+        };
+        setMySupportTickets(json.support_tickets ?? []);
+        setMyRefundTickets(json.refund_tickets ?? []);
+      } catch {
+        // Non-blocking; direct call/WhatsApp still work
+      } finally {
+        setTicketsLoading(false);
+      }
+    },
+    [isSignedIn]
+  );
+
+  useEffect(() => {
+    setActiveOrderId(orderId ?? null);
+    setActiveOrderCode(orderCode ?? null);
+    setSelected(null);
+    setError(null);
+    setResultMsg(null);
+    setNotes("");
+    setClaimPhoto(null);
+    setFetchedTickets([]);
+    if (open) {
+      void loadMyTickets(orderId ?? null);
+    }
+  }, [open, orderId, orderCode, loadMyTickets]);
+
   if (!open) return null;
 
   const displayTickets =
-    fetchedTickets.length > 0 ? fetchedTickets : refundTickets;
+    fetchedTickets.length > 0
+      ? fetchedTickets
+      : refundTickets.length > 0
+        ? refundTickets
+        : myRefundTickets;
 
   async function submitTriage(
     category: TriageCategory,
     overridePhoto?: string | null
   ) {
+    if (ORDER_SPECIFIC_CATEGORIES.has(category) && !effectiveOrderId) {
+      setError(
+        "Please select a recent order above for order-specific help, or tap WhatsApp / Call Customer Care."
+      );
+      return;
+    }
+
     setBusy(true);
     setError(null);
     setResultMsg(null);
@@ -89,7 +204,7 @@ export function HelpSupportModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(orderId ? { order_id: orderId } : {}),
+          ...(effectiveOrderId ? { order_id: effectiveOrderId } : {}),
           category,
           ...(category === "MISSING_WRONG_ITEM" || category === "FOOD_QUALITY"
             ? { issue_subtype: issueSubtype }
@@ -132,6 +247,7 @@ export function HelpSupportModal({
         );
       }
 
+      void loadMyTickets(effectiveOrderId);
       onOrderRefresh?.();
     } catch (err) {
       setError(
@@ -196,7 +312,8 @@ export function HelpSupportModal({
             </span>
             <div>
               <h2 className="text-[15px] font-extrabold text-[#111827]">
-                Help &amp; Support {orderCode ? `• ${orderCode}` : ""}
+                Help &amp; Support{" "}
+                {effectiveOrderCode ? `• ${effectiveOrderCode}` : ""}
               </h2>
               <p className="text-[11px] text-[#686B78]">
                 24×7 policy-backed resolution &amp; instant refund tracking
@@ -217,20 +334,22 @@ export function HelpSupportModal({
           {/* Dual-Line Support Display */}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <a
-              href={buildSupportWhatsAppUrl(orderCode ?? orderId ?? undefined)}
+              href={buildSupportWhatsAppUrl(
+                effectiveOrderCode ?? effectiveOrderId ?? undefined
+              )}
               target="_blank"
               rel="noreferrer"
               className="flex items-center justify-center gap-1.5 rounded-xl bg-[#00A859] px-3 py-2.5 text-[12px] font-extrabold text-white hover:bg-[#008F4C]"
             >
               <MessageCircle className="size-4" />
-              <span>WhatsApp Care</span>
+              <span>WhatsApp Support</span>
             </a>
             <a
               href={PRIMARY_SUPPORT_TEL}
               className="flex items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3 py-2.5 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF]"
             >
               <Phone className="size-3.5 text-[#00A859]" />
-              <span>{PRIMARY_SUPPORT_PHONE}</span>
+              <span>Call {PRIMARY_SUPPORT_PHONE}</span>
             </a>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#F9FAFB] px-3 py-2 text-[11px]">
@@ -244,6 +363,52 @@ export function HelpSupportModal({
               {ESCALATION_DESK_PHONE}
             </a>
           </div>
+
+          {/* General Support Mode: Recent Order Picker */}
+          {!orderId && (
+            <div className="space-y-1.5 rounded-2xl border border-[#EAECEF] bg-[#F9FAFB] p-3">
+              {recentOrders.length > 0 ? (
+                <>
+                  <label
+                    htmlFor="help-order-select"
+                    className="block text-[11px] font-bold text-[#111827]"
+                  >
+                    Select a recent order for order-specific issues (optional)
+                  </label>
+                  <select
+                    id="help-order-select"
+                    value={activeOrderId ?? ""}
+                    onChange={(e) => {
+                      const nextId = e.target.value || null;
+                      const match = recentOrders.find((o) => o.id === nextId);
+                      setActiveOrderId(nextId);
+                      setActiveOrderCode(match?.order_code ?? null);
+                      setError(null);
+                      setResultMsg(null);
+                      setFetchedTickets([]);
+                      void loadMyTickets(nextId);
+                    }}
+                    className="h-9 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-semibold text-[#111827] focus:border-[#00A859] focus:outline-none"
+                  >
+                    <option value="">General Query (No specific order)</option>
+                    {recentOrders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.order_code}
+                        {o.restaurant_name ? ` — ${o.restaurant_name}` : ""} (
+                        {o.status})
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <p className="text-[11px] leading-relaxed text-[#686B78]">
+                  General Support Mode: Reach us anytime via Call, WhatsApp, or
+                  Priority Escalation above — even before placing your first
+                  order.
+                </p>
+              )}
+            </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-medium text-[#D32F2F]">
@@ -261,45 +426,134 @@ export function HelpSupportModal({
 
           {/* 6 Structured Triage Options */}
           {!selected ? (
-            <div className="space-y-2">
-              {options.map(({ key, label, desc, icon: Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setResultMsg(null);
-                    if (key === "CANCEL_ORDER" && onOpenCancel) {
-                      onClose();
-                      onOpenCancel();
-                      return;
-                    }
-                    setSelected(key);
-                    if (key === "MISSING_WRONG_ITEM") {
-                      setIssueSubtype("MISSING_ITEM");
-                    } else if (key === "FOOD_QUALITY") {
-                      setIssueSubtype("FOOD_QUALITY");
-                    }
-                    if (key === "PAYMENT_REFUND") {
-                      void submitTriage("PAYMENT_REFUND");
-                    }
-                  }}
-                  className="flex w-full items-start gap-3 rounded-2xl border border-[#EAECEF] bg-white p-3 text-left transition-colors hover:border-[#00A859]/40 hover:bg-[#F9FAFB]"
-                >
-                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#F4F5F7] text-[#111827]">
-                    <Icon className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-extrabold text-[#111827]">
-                      {label}
-                    </span>
-                    <span className="block text-[11px] text-[#686B78]">
-                      {desc}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
+            <>
+              <div className="space-y-2">
+                {options.map(({ key, label, desc, icon: Icon }) => {
+                  const needsOrder =
+                    ORDER_SPECIFIC_CATEGORIES.has(key) && !effectiveOrderId;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setResultMsg(null);
+                        if (needsOrder) {
+                          setError(
+                            recentOrders.length > 0
+                              ? "Select a recent order above for this issue, or contact us directly via WhatsApp / Call."
+                              : "This option applies to a specific order. For general queries, tap WhatsApp Support or Call +91 8520834294."
+                          );
+                          return;
+                        }
+                        if (key === "CANCEL_ORDER" && onOpenCancel && orderId) {
+                          onClose();
+                          onOpenCancel();
+                          return;
+                        }
+                        setSelected(key);
+                        if (key === "MISSING_WRONG_ITEM") {
+                          setIssueSubtype("MISSING_ITEM");
+                        } else if (key === "FOOD_QUALITY") {
+                          setIssueSubtype("FOOD_QUALITY");
+                        }
+                        if (key === "PAYMENT_REFUND") {
+                          void submitTriage("PAYMENT_REFUND");
+                        }
+                      }}
+                      className={`flex w-full items-start gap-3 rounded-2xl border bg-white p-3 text-left transition-colors ${
+                        needsOrder
+                          ? "border-[#EAECEF] opacity-75 hover:border-[#EAECEF]"
+                          : "border-[#EAECEF] hover:border-[#00A859]/40 hover:bg-[#F9FAFB]"
+                      }`}
+                    >
+                      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#F4F5F7] text-[#111827]">
+                        <Icon className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-extrabold text-[#111827]">
+                          {label}
+                        </span>
+                        <span className="block text-[11px] text-[#686B78]">
+                          {needsOrder
+                            ? "Select an order above or call/WhatsApp support"
+                            : desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* My Support & Refund Tickets */}
+              <div className="space-y-2.5 border-t border-[#EAECEF] pt-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 text-[12px] font-extrabold text-[#111827]">
+                    <Ticket className="size-3.5 text-[#00A859]" />
+                    <span>My Support &amp; Refund Tickets</span>
+                  </h3>
+                  {ticketsLoading && (
+                    <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                  )}
+                </div>
+
+                {ticketsUnauthorized ? (
+                  <p className="rounded-xl border border-[#EAECEF] bg-[#F9FAFB] px-3 py-2.5 text-[12px] text-[#686B78]">
+                    <Link
+                      href="/login?next=/app"
+                      onClick={onClose}
+                      className="font-bold text-[#008F4C] underline"
+                    >
+                      Sign in
+                    </Link>{" "}
+                    to view your support &amp; refund ticket history.
+                  </p>
+                ) : ticketsLoading &&
+                  myRefundTickets.length === 0 &&
+                  mySupportTickets.length === 0 ? (
+                  <p className="text-[11px] text-[#686B78]">
+                    Loading your tickets...
+                  </p>
+                ) : myRefundTickets.length === 0 &&
+                  mySupportTickets.length === 0 ? (
+                  <p className="rounded-xl border border-[#EAECEF] bg-[#F9FAFB] px-3 py-2.5 text-[12px] text-[#686B78]">
+                    No support or refund tickets raised yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {myRefundTickets.slice(0, 5).map((t) => (
+                      <RefundTrackerCard
+                        key={t.id}
+                        ticket={t}
+                        onUpdated={() => {
+                          void loadMyTickets(effectiveOrderId);
+                          onOrderRefresh?.();
+                        }}
+                      />
+                    ))}
+                    {mySupportTickets.slice(0, 5).map((t) => (
+                      <div
+                        key={t.id}
+                        className="space-y-1 rounded-xl border border-[#EAECEF] bg-[#F9FAFB] p-3 text-[12px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#111827]">
+                            P{t.priority} • {t.category.replaceAll("_", " ")}
+                          </span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#111827]">
+                            {t.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#686B78]">{t.summary}</p>
+                        <p className="text-[10px] text-[#686B78] tabular-nums">
+                          {new Date(t.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F9FAFB] p-4">
               <div className="flex items-center justify-between">
@@ -399,7 +653,7 @@ export function HelpSupportModal({
                 <div className="space-y-2.5">
                   {displayTickets.length === 0 ? (
                     <p className="text-[12px] text-[#686B78]">
-                      No refund tickets found for this order yet.
+                      No refund tickets found yet.
                     </p>
                   ) : (
                     displayTickets.map((t) => (
@@ -418,12 +672,21 @@ export function HelpSupportModal({
             </div>
           )}
 
-          <div className="text-center">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-[#EAECEF] pt-3 text-center">
             <Link
               href="/refund-policy"
+              onClick={onClose}
               className="text-[11px] font-bold text-[#008F4C] underline"
             >
-              Read full Refund &amp; Cancellation Policy
+              Refund &amp; Cancellation Policy
+            </Link>
+            <span className="text-[#EAECEF]">•</span>
+            <Link
+              href="/contact"
+              onClick={onClose}
+              className="text-[11px] font-bold text-[#111827] underline"
+            >
+              Contact Us
             </Link>
           </div>
         </div>

@@ -7,7 +7,7 @@ export const ESCALATION_DESK_TEL = "tel:+919182961467";
 
 export const SUPPORT_EMAIL = "support@fooddirect.in";
 export const GRIEVANCE_OFFICER_EMAIL =
-  process.env.EXPO_PUBLIC_GRIEVANCE_EMAIL?.trim() || "[YOUR_ACTIVE_EMAIL]";
+  process.env.EXPO_PUBLIC_GRIEVANCE_EMAIL?.trim() || "2200032124cseh@gmail.com";
 
 export function isConfiguredEmail(val: string): boolean {
   const trimmed = val.trim();

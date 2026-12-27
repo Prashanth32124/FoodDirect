@@ -21,7 +21,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://obhbyzuncvruxljrqrkq.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9iaGJ5enVuY3ZydXhsanJxcmtxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgyMDkwOTMsImV4cCI6MjExMzc4NTA5M30.e1AfPIlEtv8oz23hWWFEArbnQW-yWezXvFu911CzP1I",
         "EXPO_PUBLIC_DEV_AUTH_BYPASS": "false",
-        "EXPO_PUBLIC_GRIEVANCE_EMAIL": "[YOUR_ACTIVE_EMAIL]"
+        "EXPO_PUBLIC_GRIEVANCE_EMAIL": "2200032124cseh@gmail.com"
       }
     },
     "production": {
@@ -34,7 +34,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://obhbyzuncvruxljrqrkq.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9iaGJ5enVuY3ZydXhsanJxcmtxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgyMDkwOTMsImV4cCI6MjExMzc4NTA5M30.e1AfPIlEtv8oz23hWWFEArbnQW-yWezXvFu911CzP1I",
         "EXPO_PUBLIC_DEV_AUTH_BYPASS": "false",
-        "EXPO_PUBLIC_GRIEVANCE_EMAIL": "[YOUR_ACTIVE_EMAIL]"
+        "EXPO_PUBLIC_GRIEVANCE_EMAIL": "2200032124cseh@gmail.com"
       }
     }
   },
