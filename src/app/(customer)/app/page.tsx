@@ -23,6 +23,7 @@ export default async function CustomerPage() {
           phone: user.phone,
           full_name: user.full_name,
           role: user.role,
+          phone_verified: user.phone_verified,
         },
         wallet: await getWalletSummaryForUser(user.id),
       }

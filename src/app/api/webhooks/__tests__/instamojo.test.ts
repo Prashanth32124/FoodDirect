@@ -174,6 +174,11 @@ vi.mock("@/lib/supabase/admin", () => ({
           );
         }
 
+        if (table === "users") {
+          const rows: Row[] = [{ ...CUSTOMER, phone_verified: true }];
+          return rows.filter((r) => filters.every((f) => f(r)));
+        }
+
         const map =
           table === "wallet_topup_orders"
             ? state.topups

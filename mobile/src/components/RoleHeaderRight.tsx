@@ -1,8 +1,18 @@
 import { useState } from "react";
 import { useRouter } from "expo-router";
-import { FileText, Headphones, Lock, LogOut, User, X } from "lucide-react-native";
+import {
+  CheckCircle2,
+  FileText,
+  Headphones,
+  Lock,
+  LogOut,
+  MessageCircle,
+  User,
+  X,
+} from "lucide-react-native";
 import { Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
+import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
 import { COLORS } from "@/lib/theme";
 
@@ -14,8 +24,9 @@ export function RoleHeaderRight({
   logoutBlockedReason?: string | null;
 }) {
   const router = useRouter();
-  const { user, signOut } = useAuth();
+  const { user, signOut, refreshMe } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
 
   const identityLabel = user?.full_name ?? user?.phone ?? "Guest";
 
@@ -71,9 +82,18 @@ export function RoleHeaderRight({
                 <Text style={styles.sheetName} numberOfLines={1}>
                   {user?.full_name || "Food Direct Account"}
                 </Text>
-                <Text style={styles.sheetPhone}>
-                  {user?.phone ?? "Guest session"}
-                </Text>
+                {user?.role === "customer" && !user.phone_verified ? (
+                  <Text style={styles.unverifiedText}>Phone not verified</Text>
+                ) : (
+                  <View style={styles.verifiedRow}>
+                    {user?.role === "customer" && user.phone_verified ? (
+                      <CheckCircle2 size={12} color={COLORS.accent} />
+                    ) : null}
+                    <Text style={styles.sheetPhone}>
+                      {user?.phone ?? "Guest session"}
+                    </Text>
+                  </View>
+                )}
               </View>
               <Pressable
                 onPress={() => setMenuOpen(false)}
@@ -82,6 +102,21 @@ export function RoleHeaderRight({
                 <X size={18} color={COLORS.primary} />
               </Pressable>
             </View>
+
+            {user?.role === "customer" && !user.phone_verified ? (
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  setPhoneVerifyOpen(true);
+                }}
+                style={[styles.menuItem, styles.verifyItem]}
+              >
+                <MessageCircle size={18} color="#128C7E" />
+                <Text style={styles.verifyItemText}>
+                  Verify Phone on WhatsApp (Free)
+                </Text>
+              </Pressable>
+            ) : null}
 
             {onOpenHelp ? (
               <Pressable
@@ -140,6 +175,16 @@ export function RoleHeaderRight({
           </Pressable>
         </Pressable>
       </Modal>
+
+      <WhatsAppVerifyModal
+        visible={phoneVerifyOpen}
+        triggerReason="profile"
+        onClose={() => setPhoneVerifyOpen(false)}
+        onVerified={async (phone) => {
+          await refreshMe().catch(() => undefined);
+          Alert.alert("Phone Verified", `Phone verified (${phone})`);
+        }}
+      />
     </View>
   );
 }
@@ -191,6 +236,10 @@ const styles = StyleSheet.create({
   sheetIdentity: { flex: 1, gap: 2 },
   sheetName: { color: COLORS.primary, fontSize: 15, fontWeight: "800" },
   sheetPhone: { color: COLORS.textMuted, fontSize: 12 },
+  verifiedRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  unverifiedText: { color: "#B45309", fontSize: 12, fontWeight: "700" },
+  verifyItem: { backgroundColor: "rgba(37,211,102,0.12)" },
+  verifyItemText: { color: "#128C7E", fontSize: 14, fontWeight: "800" },
   closeBtn: {
     width: 32,
     height: 32,

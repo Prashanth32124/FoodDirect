@@ -80,6 +80,7 @@ export default function LoginScreen() {
   const router = useRouter();
   const {
     signInWithDevRole,
+    signInWithGoogle,
     sendPhoneOtp,
     verifyPhoneOtp,
     refreshMe,
@@ -222,6 +223,27 @@ export default function LoginScreen() {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    clearError();
+    setLocalError(null);
+    setBusyKey("google");
+    try {
+      const authedUser = await signInWithGoogle();
+      if (authedUser.role === "customer" && !authedUser.full_name?.trim()) {
+        setStep("profile");
+        return;
+      }
+      router.replace(routeForRole(authedUser.role));
+    } catch (err) {
+      if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
+        return;
+      }
+      // Other errors surfaced via AuthContext
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleDevRolePress = async (
     role: DevRole,
     href: "/(customer)" | "/(driver)" | "/(merchant)"
@@ -324,6 +346,41 @@ export default function LoginScreen() {
 
             {step === "phone" && (
               <View style={styles.fieldGroup}>
+                {!partnerMode && (
+                  <>
+                    <Pressable
+                      disabled={busyKey !== null}
+                      onPress={() => {
+                        void handleGoogleSignIn();
+                      }}
+                      style={({ pressed }) => [
+                        styles.googleButton,
+                        busyKey !== null && styles.disabledButton,
+                        pressed && styles.buttonPressed,
+                      ]}
+                    >
+                      {busyKey === "google" ? (
+                        <ActivityIndicator size="small" color={BRAND.primary} />
+                      ) : (
+                        <>
+                          <View style={styles.googleBadge}>
+                            <Text style={styles.googleBadgeText}>G</Text>
+                          </View>
+                          <Text style={styles.googleButtonText}>
+                            Continue with Google
+                          </Text>
+                        </>
+                      )}
+                    </Pressable>
+
+                    <View style={styles.orRow}>
+                      <View style={styles.orLine} />
+                      <Text style={styles.orText}>OR MOBILE OTP</Text>
+                      <View style={styles.orLine} />
+                    </View>
+                  </>
+                )}
+
                 <Text style={styles.label}>MOBILE NUMBER</Text>
                 <View style={styles.phoneWrap}>
                   <View style={styles.prefixBox}>
@@ -803,5 +860,51 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: BRAND.ink,
+  },
+  googleButton: {
+    height: 50,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BRAND.border,
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+  },
+  googleBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "#F4F5F7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  googleBadgeText: {
+    color: "#4285F4",
+    fontSize: 14,
+    fontWeight: "900",
+  },
+  googleButtonText: {
+    color: BRAND.ink,
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  orRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginVertical: 2,
+  },
+  orLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: BRAND.border,
+  },
+  orText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: BRAND.muted,
+    letterSpacing: 0.6,
   },
 });

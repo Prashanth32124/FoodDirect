@@ -18,6 +18,7 @@ import {
 } from "@/lib/pricing";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isVerifiedPhoneNumber } from "@/lib/whatsapp-verify";
 import {
   captureWalletHoldAtomic,
   creditWalletAtomic,
@@ -153,6 +154,34 @@ export async function POST(request: Request) {
     }
 
     const admin = createAdminClient();
+
+    // Require verified WhatsApp/OTP phone number before customer checkout
+    if (process.env.REQUIRE_VERIFIED_PHONE_FOR_CHECKOUT !== "false") {
+      const { data: dbUser } = await admin
+        .from("users")
+        .select("phone, phone_verified")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      const isPhoneVerified = dbUser
+        ? Boolean(dbUser.phone_verified) &&
+          isVerifiedPhoneNumber(
+            typeof dbUser.phone === "string" ? dbUser.phone : null
+          )
+        : Boolean(user.phone_verified) && isVerifiedPhoneNumber(user.phone);
+
+      if (!isPhoneVerified) {
+        return NextResponse.json(
+          {
+            error:
+              "Verify your phone number on WhatsApp before placing an order.",
+            code: "PHONE_VERIFICATION_REQUIRED",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const clientIdempotencyKey = parsed.data.client_idempotency_key ?? null;
 
     // Live ordering-hours guardrail: pause new checkouts 30 mins before support closes

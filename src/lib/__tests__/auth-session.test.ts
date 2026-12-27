@@ -46,6 +46,8 @@ type DbUserRow = {
   full_name: string | null;
   role: "admin" | "merchant" | "driver" | "customer";
   is_active: boolean;
+  phone_verified?: boolean;
+  phone_verified_at?: string | null;
 };
 
 function createFakeAdminDb(initialUsers: DbUserRow[]) {
@@ -173,6 +175,8 @@ describe("getServerSessionUser & requireServerPageRole", () => {
         full_name: expected.full_name,
         role: expected.role,
         is_active: true,
+        phone_verified: false,
+        phone_verified_at: null,
         source: "supabase",
       });
       expect(wallets.has(expected.id)).toBe(true);
@@ -194,16 +198,48 @@ describe("getServerSessionUser & requireServerPageRole", () => {
     });
 
     const resolved = await getServerSessionUser();
-    expect(resolved).toEqual({
+    expect(resolved).toMatchObject({
       id: newAuthId,
       phone: "+919876543210",
       full_name: null,
       role: "customer",
       is_active: true,
+      phone_verified: true,
+      source: "supabase",
+    });
+    expect(resolved?.phone_verified_at).toBeTruthy();
+    expect(users).toHaveLength(1);
+    expect(wallets.has(newAuthId)).toBe(true);
+  });
+
+  it("auto-provisions a brand-new Google OAuth user (email only) as unverified customer", async () => {
+    const { users, wallets } = createFakeAdminDb([]);
+    const googleAuthId = "88888888-8888-4888-8888-888888888888";
+
+    mockGetUser.mockResolvedValueOnce({
+      data: {
+        user: {
+          id: googleAuthId,
+          email: "arjun.rao@gmail.com",
+          user_metadata: { full_name: "Arjun Rao" },
+        },
+      },
+      error: null,
+    });
+
+    const resolved = await getServerSessionUser();
+    expect(resolved).toEqual({
+      id: googleAuthId,
+      phone: "arjun.rao@gmail.com",
+      full_name: "Arjun Rao",
+      role: "customer",
+      is_active: true,
+      phone_verified: false,
+      phone_verified_at: null,
       source: "supabase",
     });
     expect(users).toHaveLength(1);
-    expect(wallets.has(newAuthId)).toBe(true);
+    expect(wallets.has(googleAuthId)).toBe(true);
   });
 
   it("returns null when unauthenticated and blocks disabled accounts in requireServerPageRole", async () => {

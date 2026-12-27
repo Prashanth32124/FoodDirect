@@ -33,7 +33,9 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
             const admin = createAdminClient();
             const { data } = await admin
               .from("users")
-              .select("id, phone, full_name, role, is_active")
+              .select(
+                "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+              )
               .eq("id", payload.sub)
               .maybeSingle();
 
@@ -45,6 +47,8 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
                 full_name: row.full_name,
                 role: row.role,
                 is_active: row.is_active,
+                phone_verified: Boolean(row.phone_verified ?? false),
+                phone_verified_at: row.phone_verified_at ?? null,
                 source: "dev",
               };
             }
@@ -59,6 +63,8 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
           full_name: payload.full_name,
           role: payload.role,
           is_active: payload.is_active,
+          phone_verified: payload.phone_verified ?? true,
+          phone_verified_at: null,
           source: "dev",
         };
       }
@@ -84,10 +90,19 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
     }
 
     if (isSupabaseAdminConfigured()) {
+      const metadata = user.user_metadata as Record<string, unknown> | undefined;
+      const metaFullName =
+        typeof metadata?.full_name === "string" && metadata.full_name.trim()
+          ? metadata.full_name.trim()
+          : typeof metadata?.name === "string" && metadata.name.trim()
+            ? metadata.name.trim()
+            : null;
+
       return await ensureSupabaseUserProfile({
         id: user.id,
         phone: user.phone,
         email: user.email,
+        full_name: metaFullName,
       });
     }
 
@@ -98,7 +113,9 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
       if (candidates.length > 0) {
         const { data: phoneMatches } = await supabase
           .from("users")
-          .select("id, phone, full_name, role, is_active")
+          .select(
+            "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+          )
           .in("phone", candidates);
 
         profile = pickAuthoritativeProfile((phoneMatches ?? []) as ProfileRow[]);
@@ -108,7 +125,9 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
     if (!profile) {
       const { data: exact } = await supabase
         .from("users")
-        .select("id, phone, full_name, role, is_active")
+        .select(
+          "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+        )
         .eq("id", user.id)
         .maybeSingle();
 
@@ -125,6 +144,8 @@ export async function getServerSessionUser(): Promise<AuthenticatedUser | null> 
       full_name: profile.full_name,
       role: profile.role,
       is_active: profile.is_active,
+      phone_verified: Boolean(profile.phone_verified ?? false),
+      phone_verified_at: profile.phone_verified_at ?? null,
       source: "supabase",
     };
   } catch {

@@ -17,6 +17,8 @@ export const DEV_SEED_MERCHANTS: ReadonlyArray<Omit<UserRow, "created_at">> = [
     full_name: "Sri Lakshmi Kitchen Owner",
     role: "merchant",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
   {
     id: "55555555-5555-4555-8555-555555555555",
@@ -24,6 +26,8 @@ export const DEV_SEED_MERCHANTS: ReadonlyArray<Omit<UserRow, "created_at">> = [
     full_name: "Godavari Mess Owner",
     role: "merchant",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
   {
     id: "66666666-6666-4666-8666-666666666666",
@@ -31,6 +35,8 @@ export const DEV_SEED_MERCHANTS: ReadonlyArray<Omit<UserRow, "created_at">> = [
     full_name: "Spice Biryani Owner",
     role: "merchant",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
 ];
 
@@ -41,6 +47,8 @@ export const DEV_SEED_USERS: Record<UserRole, Omit<UserRow, "created_at">> = {
     full_name: "Food Direct Admin",
     role: "admin",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
   customer: {
     id: "22222222-2222-4222-8222-222222222222",
@@ -48,6 +56,8 @@ export const DEV_SEED_USERS: Record<UserRole, Omit<UserRow, "created_at">> = {
     full_name: "Pilot Customer",
     role: "customer",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
   driver: {
     id: "33333333-3333-4333-8333-333333333333",
@@ -55,6 +65,8 @@ export const DEV_SEED_USERS: Record<UserRole, Omit<UserRow, "created_at">> = {
     full_name: "Pilot Rider",
     role: "driver",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
   merchant: {
     id: "44444444-4444-4444-8444-444444444444",
@@ -62,6 +74,8 @@ export const DEV_SEED_USERS: Record<UserRole, Omit<UserRow, "created_at">> = {
     full_name: "Pilot Kitchen Owner",
     role: "merchant",
     is_active: true,
+    phone_verified: true,
+    phone_verified_at: null,
   },
 };
 
@@ -71,6 +85,7 @@ export interface DevSessionPayload {
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
+  phone_verified?: boolean;
   exp: number;
 }
 
@@ -149,6 +164,7 @@ export async function signDevSessionToken(user: {
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
+  phone_verified?: boolean;
 }): Promise<string> {
   if (!isDevAuthBypassAllowed()) {
     throw new Error("Dev auth bypass is disabled in this environment.");
@@ -160,6 +176,7 @@ export async function signDevSessionToken(user: {
     full_name: user.full_name,
     role: user.role,
     is_active: user.is_active,
+    phone_verified: user.phone_verified ?? true,
     exp: Math.floor(Date.now() / 1000) + DEV_SESSION_TTL_SECONDS,
   };
 
@@ -226,6 +243,10 @@ export async function verifyDevSessionToken(
       full_name: typeof parsed.full_name === "string" ? parsed.full_name : null,
       role: parsed.role as UserRole,
       is_active: parsed.is_active,
+      phone_verified:
+        typeof parsed.phone_verified === "boolean"
+          ? parsed.phone_verified
+          : true,
       exp: parsed.exp,
     };
   } catch {

@@ -47,6 +47,7 @@ import {
   type CartEntry,
   type MenuDishItem,
 } from "@/components/customer/RestaurantMenuView";
+import { WhatsAppVerifyModal } from "@/components/customer/WhatsAppVerifyModal";
 import {
   composeFullAddress,
   detectPresentAddress,
@@ -113,6 +114,7 @@ interface MeState {
     phone: string;
     full_name: string | null;
     role: string;
+    phone_verified?: boolean;
   };
   wallet: {
     cached_balance_paise: number;
@@ -443,6 +445,13 @@ export function CustomerWebApp({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsWarning, setGpsWarning] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
+  const [phoneVerifyReason, setPhoneVerifyReason] = useState<
+    "checkout" | "profile"
+  >("checkout");
+  const [phoneVerifiedBanner, setPhoneVerifiedBanner] = useState<string | null>(
+    null
+  );
 
   const [restaurants, setRestaurants] = useState<RestaurantCardData[]>([]);
   const [restLoading, setRestLoading] = useState(true);
@@ -1561,6 +1570,11 @@ export function CustomerWebApp({
 
   async function handlePlaceOrder() {
     if (!cartRest || cartItems.length === 0 || !quote || placingRef.current) return;
+    if (me && me.user.phone_verified === false) {
+      setPhoneVerifyReason("checkout");
+      setPhoneVerifyOpen(true);
+      return;
+    }
     if (activeDeliveryLat === null || activeDeliveryLng === null) {
       setQuoteError("Please set your delivery location before placing an order.");
       return;
@@ -1605,6 +1619,11 @@ export function CustomerWebApp({
       });
       const json = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && json.code === "PHONE_VERIFICATION_REQUIRED") {
+          setPhoneVerifyReason("checkout");
+          setPhoneVerifyOpen(true);
+          return;
+        }
         if (
           json.code === "ITEM_UNAVAILABLE" ||
           json.code === "RESTAURANT_CLOSED"
@@ -2318,10 +2337,31 @@ export function CustomerWebApp({
                           <p className="truncate text-[13px] font-bold text-[#111827]">
                             {me.user.full_name || "Food Direct Customer"}
                           </p>
-                          <p className="text-[11px] font-medium text-[#686B78] tabular-nums">
-                            {me.user.phone}
-                          </p>
+                          {me.user.phone_verified === false ? (
+                            <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                              Phone not verified
+                            </p>
+                          ) : (
+                            <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-[#00A859] tabular-nums">
+                              <CheckCircle2 className="size-3 shrink-0" />
+                              <span className="truncate">{me.user.phone}</span>
+                            </p>
+                          )}
                         </div>
+                        {me.user.phone_verified === false && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              setPhoneVerifyReason("profile");
+                              setPhoneVerifyOpen(true);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl bg-[#25D366]/10 px-3 py-2 text-left text-[12px] font-bold text-[#128C7E] hover:bg-[#25D366]/20"
+                          >
+                            <MessageCircle className="size-4 shrink-0" />
+                            <span>Verify Phone on WhatsApp (Free)</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -3460,6 +3500,32 @@ export function CustomerWebApp({
                       </div>
                     )}
 
+                    {me.user.phone_verified === false && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#25D366]/35 bg-[#25D366]/8 p-3">
+                        <div className="flex items-start gap-2 text-[12px]">
+                          <MessageCircle className="mt-0.5 size-4 shrink-0 text-[#128C7E]" />
+                          <div>
+                            <p className="font-bold text-[#111827]">
+                              Verify your phone on WhatsApp
+                            </p>
+                            <p className="text-[11px] font-medium text-[#686B78]">
+                              Free 1-tap verification required before checkout.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhoneVerifyReason("checkout");
+                            setPhoneVerifyOpen(true);
+                          }}
+                          className="h-8 rounded-lg bg-[#25D366] px-3 text-[11px] font-extrabold text-white hover:bg-[#1EBE5D]"
+                        >
+                          Verify Free
+                        </button>
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       disabled={
@@ -4489,6 +4555,40 @@ export function CustomerWebApp({
           </div>
         </div>
       )}
+
+      {/* Phone Verified Confirmation Toast */}
+      {phoneVerifiedBanner && (
+        <div className="fixed inset-x-0 bottom-5 z-[70] flex justify-center px-4">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#111827] px-4 py-2.5 text-[13px] font-bold text-white shadow-lg">
+            <CheckCircle2 className="size-4 text-[#00E077]" />
+            <span>{phoneVerifiedBanner}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Zero-Cost Reverse WhatsApp Phone Verification Modal */}
+      <WhatsAppVerifyModal
+        open={phoneVerifyOpen}
+        triggerReason={phoneVerifyReason}
+        onClose={() => setPhoneVerifyOpen(false)}
+        onVerified={async (phone) => {
+          setMe((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    phone,
+                    phone_verified: true,
+                  },
+                }
+              : prev
+          );
+          setPhoneVerifiedBanner(`Phone verified (${phone})`);
+          setTimeout(() => setPhoneVerifiedBanner(null), 4000);
+          await loadMe();
+        }}
+      />
 
       {/* Help & Support Triage Modal */}
       <HelpSupportModal

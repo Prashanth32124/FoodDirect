@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import * as WebBrowser from "expo-web-browser";
 import { z } from "zod";
 
 import {
@@ -18,7 +19,10 @@ import {
 import { registerForPushNotificationsAsync } from "@/lib/notifications";
 import { ChunkedSecureStoreAdapter, getSupabaseClient } from "@/lib/supabase";
 
+WebBrowser.maybeCompleteAuthSession();
+
 const DEV_TOKEN_STORAGE_KEY = "fd_mobile_dev_token";
+const GOOGLE_OAUTH_REDIRECT_URL = "fooddirect://auth/callback";
 
 export type MobileRole = "customer" | "driver" | "merchant" | "admin";
 
@@ -28,6 +32,7 @@ export interface AuthUser {
   full_name: string | null;
   role: MobileRole;
   is_active: boolean;
+  phone_verified: boolean;
   source?: "supabase" | "dev";
 }
 
@@ -42,6 +47,7 @@ const userSchema = z.object({
   full_name: z.string().nullable(),
   role: z.enum(["customer", "driver", "merchant", "admin"]),
   is_active: z.boolean(),
+  phone_verified: z.boolean().default(false),
   source: z.enum(["supabase", "dev"]).optional(),
 });
 
@@ -82,6 +88,7 @@ interface AuthContextValue {
   signInWithDevRole: (
     role: "customer" | "driver" | "merchant"
   ) => Promise<AuthUser>;
+  signInWithGoogle: () => Promise<AuthUser>;
   sendPhoneOtp: (phoneE164: string) => Promise<void>;
   verifyPhoneOtp: (phoneE164: string, otpToken: string) => Promise<AuthUser>;
   refreshMe: () => Promise<AuthUser | null>;
@@ -270,6 +277,103 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const signInWithGoogle = useCallback(async (): Promise<AuthUser> => {
+    setError(null);
+    try {
+      const supabase = getSupabaseClient();
+      const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: GOOGLE_OAUTH_REDIRECT_URL,
+          skipBrowserRedirect: true,
+        },
+      });
+
+      if (oauthError || !data?.url) {
+        throw oauthError ?? new Error("Could not start Google sign-in.");
+      }
+
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        GOOGLE_OAUTH_REDIRECT_URL
+      );
+
+      if (result.type !== "success" || !result.url) {
+        const cancelErr = new Error("Google sign-in was cancelled.");
+        cancelErr.name = "GOOGLE_CANCELLED";
+        throw cancelErr;
+      }
+
+      const returnedUrl = new URL(result.url);
+      const queryParams = returnedUrl.searchParams;
+      const hashFragment = returnedUrl.hash.startsWith("#")
+        ? returnedUrl.hash.slice(1)
+        : returnedUrl.hash;
+      const hashParams = new URLSearchParams(hashFragment);
+
+      const urlError =
+        queryParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        queryParams.get("error") ||
+        hashParams.get("error");
+      if (urlError) {
+        throw new Error(urlError);
+      }
+
+      let accessToken: string | null = null;
+      const authCode = queryParams.get("code");
+      const hashAccessToken = hashParams.get("access_token");
+      const hashRefreshToken = hashParams.get("refresh_token");
+
+      if (authCode) {
+        const { data: sessionData, error: exchangeError } =
+          await supabase.auth.exchangeCodeForSession(authCode);
+        if (exchangeError || !sessionData.session?.access_token) {
+          throw (
+            exchangeError ??
+            new Error("Google sign-in could not establish a session.")
+          );
+        }
+        accessToken = sessionData.session.access_token;
+      } else if (hashAccessToken && hashRefreshToken) {
+        const { data: sessionData, error: setSessionError } =
+          await supabase.auth.setSession({
+            access_token: hashAccessToken,
+            refresh_token: hashRefreshToken,
+          });
+        if (setSessionError || !sessionData.session?.access_token) {
+          throw (
+            setSessionError ??
+            new Error("Google sign-in could not establish a session.")
+          );
+        }
+        accessToken = sessionData.session.access_token;
+      } else {
+        throw new Error("Google sign-in returned no authorization token.");
+      }
+
+      await ChunkedSecureStoreAdapter.removeItem(DEV_TOKEN_STORAGE_KEY);
+      setApiAccessToken(accessToken);
+
+      const me = await apiGet("/api/me", {
+        accessToken,
+        schema: meResponseSchema,
+      });
+
+      setUser(me.user);
+      setWallet(me.wallet);
+      return me.user;
+    } catch (err) {
+      if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
+        throw err;
+      }
+      const message =
+        err instanceof Error ? err.message : "Failed to sign in with Google.";
+      setError(message);
+      throw err;
+    }
+  }, []);
+
   const sendPhoneOtp = useCallback(async (phoneE164: string): Promise<void> => {
     setError(null);
     try {
@@ -366,6 +470,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error,
         clearError,
         signInWithDevRole,
+        signInWithGoogle,
         sendPhoneOtp,
         verifyPhoneOtp,
         refreshMe,

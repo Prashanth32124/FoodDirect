@@ -95,12 +95,32 @@ export type SupportTicketStatus =
   | "RESOLVED"
   | "FORCE_CLOSED";
 
+export type PhoneVerificationStatus =
+  | "pending"
+  | "verified"
+  | "expired"
+  | "conflict";
+
 export interface UserRow {
   id: string;
   phone: string;
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
+  phone_verified?: boolean;
+  phone_verified_at?: string | null;
+  created_at: string;
+}
+
+export interface PhoneVerificationChallengeRow {
+  id: string;
+  user_id: string;
+  code: string;
+  status: PhoneVerificationStatus;
+  error_message: string | null;
+  verified_phone: string | null;
+  expires_at: string;
+  consumed_at: string | null;
   created_at: string;
 }
 

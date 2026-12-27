@@ -21,6 +21,8 @@ export interface AuthenticatedUser {
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
+  phone_verified: boolean;
+  phone_verified_at: string | null;
   source: "supabase" | "dev";
 }
 
@@ -83,7 +85,10 @@ function extractCookieValue(request: Request, name: string): string | null {
 }
 
 function toAuthenticatedUser(
-  row: Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active">,
+  row: Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active"> & {
+    phone_verified?: boolean;
+    phone_verified_at?: string | null;
+  },
   source: "supabase" | "dev"
 ): AuthenticatedUser {
   return {
@@ -92,6 +97,8 @@ function toAuthenticatedUser(
     full_name: row.full_name,
     role: row.role,
     is_active: row.is_active,
+    phone_verified: Boolean(row.phone_verified ?? false),
+    phone_verified_at: row.phone_verified_at ?? null,
     source,
   };
 }
@@ -106,7 +113,23 @@ const ROLE_PRIORITY: Record<UserRole, number> = {
 export type ProfileRow = Pick<
   UserRow,
   "id" | "phone" | "full_name" | "role" | "is_active"
->;
+> & {
+  phone_verified?: boolean;
+  phone_verified_at?: string | null;
+};
+
+function extractSupabaseFullName(
+  metadata: Record<string, unknown> | undefined
+): string | null {
+  if (!metadata) return null;
+  if (typeof metadata.full_name === "string" && metadata.full_name.trim()) {
+    return metadata.full_name.trim();
+  }
+  if (typeof metadata.name === "string" && metadata.name.trim()) {
+    return metadata.name.trim();
+  }
+  return null;
+}
 
 export function pickAuthoritativeProfile(rows: ProfileRow[]): ProfileRow | null {
   if (rows.length === 0) {
@@ -136,6 +159,7 @@ export async function ensureSupabaseUserProfile(authUser: {
   id: string;
   phone?: string;
   email?: string;
+  full_name?: string | null;
 }): Promise<AuthenticatedUser | null> {
   const admin = createAdminClient();
   let profile: ProfileRow | null = null;
@@ -146,7 +170,9 @@ export async function ensureSupabaseUserProfile(authUser: {
     if (candidates.length > 0) {
       const { data: phoneMatches, error: phoneError } = await admin
         .from("users")
-        .select("id, phone, full_name, role, is_active")
+        .select(
+          "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+        )
         .in("phone", candidates);
 
       if (phoneError) {
@@ -161,7 +187,9 @@ export async function ensureSupabaseUserProfile(authUser: {
   if (!profile) {
     const { data: existing, error: selectError } = await admin
       .from("users")
-      .select("id, phone, full_name, role, is_active")
+      .select(
+        "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+      )
       .eq("id", authUser.id)
       .maybeSingle();
 
@@ -172,11 +200,13 @@ export async function ensureSupabaseUserProfile(authUser: {
     profile = (existing as ProfileRow | null) ?? null;
   }
 
-  // 3. Provision brand-new Phone OTP user as default `customer`
+  // 3. Provision brand-new Phone OTP or Google OAuth user as default `customer`
   if (!profile) {
-    const canonicalPhone = authUser.phone?.trim()
-      ? normalizeCanonicalPhone(authUser.phone)
+    const hasRealPhone = Boolean(authUser.phone?.trim());
+    const canonicalPhone = hasRealPhone
+      ? normalizeCanonicalPhone(authUser.phone!)
       : authUser.email?.trim() || `supabase:${authUser.id}`;
+    const nowIso = new Date().toISOString();
 
     const { data: inserted, error: insertError } = await admin
       .from("users")
@@ -184,13 +214,17 @@ export async function ensureSupabaseUserProfile(authUser: {
         {
           id: authUser.id,
           phone: canonicalPhone,
-          full_name: null,
+          full_name: authUser.full_name?.trim() || null,
           role: "customer",
           is_active: true,
+          phone_verified: hasRealPhone,
+          phone_verified_at: hasRealPhone ? nowIso : null,
         },
         { onConflict: "id" }
       )
-      .select("id, phone, full_name, role, is_active")
+      .select(
+        "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+      )
       .single();
 
     if (insertError) {
@@ -267,16 +301,15 @@ export async function getAuthenticatedUser(
             const admin = createAdminClient();
             const { data } = await admin
               .from("users")
-              .select("id, phone, full_name, role, is_active")
+              .select(
+                "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+              )
               .eq("id", payload.sub)
               .maybeSingle();
 
             if (data) {
               return assertActiveUser(
-                toAuthenticatedUser(
-                  data as Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active">,
-                  "dev"
-                )
+                toAuthenticatedUser(data as ProfileRow, "dev")
               );
             }
           } catch (err) {
@@ -293,6 +326,8 @@ export async function getAuthenticatedUser(
           full_name: payload.full_name,
           role: payload.role,
           is_active: payload.is_active,
+          phone_verified: payload.phone_verified ?? true,
+          phone_verified_at: null,
           source: "dev",
         });
       }
@@ -319,6 +354,9 @@ export async function getAuthenticatedUser(
       id: user.id,
       phone: user.phone,
       email: user.email,
+      full_name: extractSupabaseFullName(
+        user.user_metadata as Record<string, unknown> | undefined
+      ),
     });
     return resolved ? assertActiveUser(resolved) : null;
   }
@@ -340,6 +378,9 @@ export async function getAuthenticatedUser(
         id: user.id,
         phone: user.phone,
         email: user.email,
+        full_name: extractSupabaseFullName(
+          user.user_metadata as Record<string, unknown> | undefined
+        ),
       });
       return resolved ? assertActiveUser(resolved) : null;
     } catch (err) {

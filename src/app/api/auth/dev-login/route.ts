@@ -88,15 +88,19 @@ export async function POST(request: Request) {
     seedUser = matchedMerchant;
   }
 
-  let user: Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active"> =
-    seedUser;
+  let user: Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active"> & {
+    phone_verified?: boolean;
+    phone_verified_at?: string | null;
+  } = seedUser;
 
   if (isSupabaseAdminConfigured()) {
     try {
       const admin = createAdminClient();
       const { data } = await admin
         .from("users")
-        .select("id, phone, full_name, role, is_active")
+        .select(
+          "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
+        )
         .eq("id", seedUser.id)
         .maybeSingle();
 
@@ -104,7 +108,10 @@ export async function POST(request: Request) {
         user = data as Pick<
           UserRow,
           "id" | "phone" | "full_name" | "role" | "is_active"
-        >;
+        > & {
+          phone_verified?: boolean;
+          phone_verified_at?: string | null;
+        };
       }
     } catch {
       // Proceed with deterministic seed user object when local DB is offline

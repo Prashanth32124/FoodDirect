@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  MessageCircle,
   Minus,
   Plus,
   RefreshCw,
@@ -30,9 +31,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
 import { PILOT_LOCATION_PRESETS, useCart } from "@/context/CartContext";
-import { apiGet, apiPost } from "@/lib/api";
+import { ApiError, apiGet, apiPost } from "@/lib/api";
 import { formatINR } from "@/lib/money";
 import { COLORS } from "@/lib/theme";
 
@@ -105,7 +107,7 @@ interface PendingMockPayment {
 
 export default function CheckoutScreen() {
   const router = useRouter();
-  const { wallet, refreshMe } = useAuth();
+  const { user, wallet, refreshMe } = useAuth();
   const {
     restaurant,
     items,
@@ -129,6 +131,7 @@ export default function CheckoutScreen() {
     ordering_open: boolean;
     reason: string | null;
   } | null>(null);
+  const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
 
   useEffect(() => {
     void apiGet<{ ordering_open: boolean; reason: string | null }>(
@@ -249,6 +252,11 @@ export default function CheckoutScreen() {
       return;
     }
 
+    if (user && !user.phone_verified) {
+      setPhoneVerifyOpen(true);
+      return;
+    }
+
     if (deliveryLocation.address.trim().length < 5) {
       Alert.alert(
         "Delivery address required",
@@ -298,6 +306,14 @@ export default function CheckoutScreen() {
       }
       startPollingOrder(res.order.id);
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 403 &&
+        err.code === "PHONE_VERIFICATION_REQUIRED"
+      ) {
+        setPhoneVerifyOpen(true);
+        return;
+      }
       Alert.alert(
         "Could not place order",
         err instanceof Error ? err.message : "Please try again."
@@ -590,6 +606,27 @@ export default function CheckoutScreen() {
 
       {/* Sticky Bottom Payment CTA (disabled during submit to block double-taps) */}
       <View style={styles.stickyFooter}>
+        {user && !user.phone_verified ? (
+          <View style={styles.verifyBanner}>
+            <View style={[styles.row, styles.flex]}>
+              <MessageCircle size={16} color="#128C7E" />
+              <View style={styles.flex}>
+                <Text style={styles.verifyBannerTitle}>
+                  Verify phone on WhatsApp
+                </Text>
+                <Text style={styles.verifyBannerSub}>
+                  Free 1-tap check required before checkout.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={() => setPhoneVerifyOpen(true)}
+              style={styles.verifyBannerBtn}
+            >
+              <Text style={styles.verifyBannerBtnText}>Verify Free</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {orderingHours && !orderingHours.ordering_open ? (
           <View style={styles.closedBanner}>
             <Text style={styles.closedBannerText}>
@@ -710,6 +747,19 @@ export default function CheckoutScreen() {
           </View>
         </View>
       </Modal>
+
+      <WhatsAppVerifyModal
+        visible={phoneVerifyOpen}
+        triggerReason="checkout"
+        onClose={() => setPhoneVerifyOpen(false)}
+        onVerified={async (phone) => {
+          await refreshMe().catch(() => undefined);
+          Alert.alert(
+            "Phone Verified",
+            `Phone verified (${phone}). Checkout is now unlocked!`
+          );
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -1105,5 +1155,39 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
     textAlign: "center",
+  },
+  verifyBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(37,211,102,0.4)",
+    backgroundColor: "rgba(37,211,102,0.1)",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  verifyBannerTitle: {
+    color: COLORS.primary,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  verifyBannerSub: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  verifyBannerBtn: {
+    backgroundColor: "#25D366",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  verifyBannerBtnText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "800",
   },
 });

@@ -37,7 +37,9 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const initialError =
     params.error === "account_disabled"
       ? "Your account has been disabled. Contact Food Direct support."
-      : null;
+      : params.error === "oauth_failed"
+        ? "Google sign-in could not be completed. Please try again."
+        : null;
 
   const devBypassEnabled = isDevAuthBypassAllowed();
 
