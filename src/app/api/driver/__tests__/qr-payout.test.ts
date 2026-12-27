@@ -391,7 +391,11 @@ describe("driver accept race, 5-point QR payout security & OTP completion", () =
     const resA = await acceptJob(
       new Request(`http://localhost:3000/api/driver/jobs/${ORDER_CONFIRMED}/accept`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${tokenA}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tokenA}`,
+        },
+        body: JSON.stringify({ lat: 16.4978, lng: 80.6565 }),
       }),
       { params: Promise.resolve({ id: ORDER_CONFIRMED }) }
     );
@@ -402,7 +406,11 @@ describe("driver accept race, 5-point QR payout security & OTP completion", () =
     const resB = await acceptJob(
       new Request(`http://localhost:3000/api/driver/jobs/${ORDER_CONFIRMED}/accept`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${tokenB}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tokenB}`,
+        },
+        body: JSON.stringify({ lat: 16.4978, lng: 80.6565 }),
       }),
       { params: Promise.resolve({ id: ORDER_CONFIRMED }) }
     );
@@ -731,7 +739,11 @@ describe("driver accept race, 5-point QR payout security & OTP completion", () =
     const res = await acceptJob(
       new Request(`http://localhost:3000/api/driver/jobs/${ORDER_CONFIRMED}/accept`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${tokenA}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tokenA}`,
+        },
+        body: JSON.stringify({ lat: 16.4978, lng: 80.6565 }),
       }),
       { params: Promise.resolve({ id: ORDER_CONFIRMED }) }
     );

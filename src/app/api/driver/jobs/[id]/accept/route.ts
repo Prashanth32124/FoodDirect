@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import { evaluateDriverAcceptRadius } from "@/lib/orders/driver-dispatch";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/types/database";
 
 const uuidSchema = z.string().uuid();
+
+const acceptBodySchema = z.object({
+  lat: z.number().finite().min(-90).max(90),
+  lng: z.number().finite().min(-180).max(180),
+  accuracy_meters: z.number().finite().nonnegative().optional(),
+});
 
 const ACTIVE_STATUSES: OrderStatus[] = [
   "DRIVER_ASSIGNED",
@@ -30,6 +37,20 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    const rawBody = await request.json().catch(() => null);
+    const parsedBody = acceptBodySchema.safeParse(rawBody);
+    if (!parsedBody.success) {
+      return NextResponse.json(
+        {
+          error:
+            "Live GPS coordinates (lat, lng) are required to accept an order.",
+          code: "GPS_REQUIRED",
+        },
+        { status: 400 }
+      );
+    }
+
+    const { lat, lng, accuracy_meters } = parsedBody.data;
     const admin = createAdminClient();
 
     const { data: profile } = await admin
@@ -62,6 +83,69 @@ export async function POST(request: Request, context: RouteContext) {
           code: "DRIVER_BUSY",
         },
         { status: 409 }
+      );
+    }
+
+    // Check order state & restaurant geofence BEFORE claiming
+    const { data: targetOrder } = await admin
+      .from("orders")
+      .select("id, restaurant_id, status, driver_id")
+      .eq("id", validId.data)
+      .maybeSingle();
+
+    if (!targetOrder) {
+      return NextResponse.json(
+        { error: "Order not found.", code: "ORDER_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    if (
+      targetOrder.status !== "CONFIRMED" ||
+      targetOrder.driver_id !== null
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "This job was already claimed by another driver or is no longer available.",
+          code: "JOB_ALREADY_TAKEN",
+        },
+        { status: 409 }
+      );
+    }
+
+    const { data: restaurant } = await admin
+      .from("restaurants")
+      .select("id, name, lat, lng")
+      .eq("id", String(targetOrder.restaurant_id))
+      .maybeSingle();
+
+    if (!restaurant) {
+      return NextResponse.json(
+        { error: "Restaurant not found for this order.", code: "RESTAURANT_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    const geofence = evaluateDriverAcceptRadius({
+      driverLat: lat,
+      driverLng: lng,
+      restaurantLat: Number(restaurant.lat),
+      restaurantLng: Number(restaurant.lng),
+      restaurantName: String(restaurant.name ?? "the restaurant"),
+      accuracyMeters: accuracy_meters,
+    });
+
+    if (!geofence.allowed) {
+      return NextResponse.json(
+        {
+          error: geofence.errorMessage,
+          code: "OUTSIDE_ACCEPT_RADIUS",
+          pickup_distance_km: geofence.straightLinePickupKm,
+          accept_radius_km: geofence.acceptRadiusKm,
+          effective_limit_km: geofence.effectiveLimitKm,
+        },
+        { status: 403 }
       );
     }
 

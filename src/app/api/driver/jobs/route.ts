@@ -1,5 +1,13 @@
 import { NextResponse } from "next/server";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  computeDriverJobMetrics,
+  getDriverAcceptRadiusKm,
+  getDriverPreviewRadiusKm,
+  getRoadDistanceFactor,
+  resolveLockedDriverPayoutPaise,
+  roundKm1,
+} from "@/lib/orders/driver-dispatch";
 import { canExposeCustomerContactToDriver } from "@/lib/orders/privacy";
 import { formatOrderPayoutIdempotencyKey } from "@/lib/payments/payouts";
 import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
@@ -54,10 +62,25 @@ interface SafeRestaurantRow {
   lng: number;
 }
 
+function parseFiniteCoord(
+  raw: string | number | null | undefined,
+  min: number,
+  max: number
+): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return num;
+}
+
 export async function GET(request: Request) {
   try {
     const user = await requireRole(request, ["driver"]);
     const admin = createAdminClient();
+    const url = new URL(request.url);
+    const acceptRadiusKm = getDriverAcceptRadiusKm();
+    const previewRadiusKm = getDriverPreviewRadiusKm();
+    const roadDistanceFactor = getRoadDistanceFactor();
 
     const { data: profileData } = await admin
       .from("driver_profiles")
@@ -69,6 +92,25 @@ export async function GET(request: Request) {
       is_online: Boolean(profileData?.is_online),
       vehicle_number: (profileData?.vehicle_number as string | null) ?? null,
     };
+
+    const queryLat = parseFiniteCoord(url.searchParams.get("lat"), -90, 90);
+    const queryLng = parseFiniteCoord(url.searchParams.get("lng"), -180, 180);
+    const hasQueryCoords = queryLat !== null && queryLng !== null;
+
+    const savedLat = parseFiniteCoord(
+      profileData?.current_lat as number | null | undefined,
+      -90,
+      90
+    );
+    const savedLng = parseFiniteCoord(
+      profileData?.current_lng as number | null | undefined,
+      -180,
+      180
+    );
+    const hasSavedCoords = savedLat !== null && savedLng !== null;
+
+    const driverLat = hasQueryCoords ? queryLat : hasSavedCoords ? savedLat : null;
+    const driverLng = hasQueryCoords ? queryLng : hasSavedCoords ? savedLng : null;
 
     // Active order assigned to this driver (no delivery_otp exposed)
     const { data: activeRows } = await admin
@@ -94,7 +136,7 @@ export async function GET(request: Request) {
         )
         .eq("status", "CONFIRMED")
         .order("created_at", { ascending: true })
-        .limit(20);
+        .limit(50);
 
       if (openError) {
         return NextResponse.json(
@@ -194,6 +236,36 @@ export async function GET(request: Request) {
       }
     }
 
+    const computeMetricsForOrder = (order: SafeDriverOrderRow) => {
+      const rest = restaurantMap.get(order.restaurant_id) ?? null;
+      const hasValidCoords =
+        rest !== null &&
+        typeof rest.lat === "number" &&
+        Number.isFinite(rest.lat) &&
+        typeof rest.lng === "number" &&
+        Number.isFinite(rest.lng) &&
+        typeof order.delivery_lat === "number" &&
+        Number.isFinite(order.delivery_lat) &&
+        typeof order.delivery_lng === "number" &&
+        Number.isFinite(order.delivery_lng);
+
+      if (!hasValidCoords) {
+        return null;
+      }
+
+      return computeDriverJobMetrics({
+        driverLat,
+        driverLng,
+        restaurantLat: rest.lat,
+        restaurantLng: rest.lng,
+        customerLat: order.delivery_lat,
+        customerLng: order.delivery_lng,
+        acceptRadiusKm,
+        previewRadiusKm,
+        roadDistanceFactor,
+      });
+    };
+
     const enrich = (order: SafeDriverOrderRow, includeItems = false) => {
       const exposeCustomer =
         includeItems &&
@@ -201,6 +273,9 @@ export async function GET(request: Request) {
           order.status,
           order.driver_id === user.id
         );
+      const metrics = computeMetricsForOrder(order);
+      const driverPayoutPaise = resolveLockedDriverPayoutPaise(order);
+
       return {
         id: order.id,
         order_code: order.order_code,
@@ -214,6 +289,17 @@ export async function GET(request: Request) {
             ? order.delivery_base_paise
             : order.delivery_fee_paise,
         delivery_fee_paise: order.delivery_fee_paise,
+        driver_payout_paise: driverPayoutPaise,
+        driver_payout: driverPayoutPaise,
+        pickup_distance_km: metrics?.pickup_distance_km ?? null,
+        drop_distance_km:
+          metrics?.drop_distance_km ?? roundKm1((order.distance_meters || 0) / 1000),
+        total_distance_km: metrics?.total_distance_km ?? null,
+        straight_line_pickup_km: metrics?.straight_line_pickup_km ?? null,
+        can_accept: metrics?.can_accept ?? false,
+        accept_radius_km: metrics?.accept_radius_km ?? acceptRadiusKm,
+        preview_radius_km: metrics?.preview_radius_km ?? previewRadiusKm,
+        distance_to_zone_km: metrics?.distance_to_zone_km ?? null,
         food_base_paise:
           typeof order.food_base_paise === "number" && order.food_base_paise > 0
             ? order.food_base_paise
@@ -258,10 +344,45 @@ export async function GET(request: Request) {
       ? await signOrderEvidencePhotos(admin, enrich(activeRaw, true))
       : null;
 
+    const availableJobs = availableRaw
+      .filter((order) => {
+        if (driverLat === null || driverLng === null) return true;
+        const metrics = computeMetricsForOrder(order);
+        if (!metrics) return true;
+        return metrics.within_preview_radius;
+      })
+      .map((o) => enrich(o, false))
+      .sort((a, b) => {
+        if (a.can_accept !== b.can_accept) {
+          return a.can_accept ? -1 : 1;
+        }
+        const distA =
+          typeof a.straight_line_pickup_km === "number"
+            ? a.straight_line_pickup_km
+            : Number.POSITIVE_INFINITY;
+        const distB =
+          typeof b.straight_line_pickup_km === "number"
+            ? b.straight_line_pickup_km
+            : Number.POSITIVE_INFINITY;
+        if (distA !== distB) {
+          return distA - distB;
+        }
+        return Date.parse(a.created_at) - Date.parse(b.created_at);
+      });
+
     return NextResponse.json({
       profile,
       active_order: enrichedActive,
-      available_jobs: availableRaw.map((o) => enrich(o, false)),
+      available_jobs: availableJobs,
+      dispatch_config: {
+        accept_radius_km: acceptRadiusKm,
+        preview_radius_km: previewRadiusKm,
+        road_distance_factor: roadDistanceFactor,
+      },
+      driver_location: {
+        lat: driverLat,
+        lng: driverLng,
+      },
     });
   } catch (error) {
     return authErrorResponse(error);

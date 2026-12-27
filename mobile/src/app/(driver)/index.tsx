@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { useRouter } from "expo-router";
 import {
@@ -49,6 +49,18 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { ESCALATION_DESK_PHONE, ESCALATION_DESK_TEL } from "@/lib/support";
 import { COLORS } from "@/lib/theme";
 
+const DEFAULT_ACCEPT_RADIUS_KM = 2.5;
+const DEFAULT_PREVIEW_RADIUS_KM = 5.0;
+const DEFAULT_ROAD_DISTANCE_FACTOR = 1.3;
+
+function roundKm1(km: number): number {
+  return Math.round(km * 10) / 10;
+}
+
+function roundKm2(km: number): number {
+  return Math.round(km * 100) / 100;
+}
+
 function haversineMeters(
   lat1: number,
   lng1: number,
@@ -80,7 +92,18 @@ const driverJobSchema = z.object({
   delivery_lat: z.number().optional(),
   delivery_lng: z.number().optional(),
   distance_meters: z.number(),
+  delivery_base_paise: z.number().int().nonnegative().optional(),
   delivery_fee_paise: z.number().int().nonnegative(),
+  driver_payout_paise: z.number().int().nonnegative().optional(),
+  driver_payout: z.number().int().nonnegative().optional(),
+  pickup_distance_km: z.number().nullable().optional(),
+  drop_distance_km: z.number().nullable().optional(),
+  total_distance_km: z.number().nullable().optional(),
+  straight_line_pickup_km: z.number().nullable().optional(),
+  can_accept: z.boolean().optional(),
+  accept_radius_km: z.number().optional(),
+  preview_radius_km: z.number().optional(),
+  distance_to_zone_km: z.number().nullable().optional(),
   food_subtotal_paise: z.number().int().positive(),
   driver_arrived_at: z.string().nullable().optional(),
   pickup_bill_photo_url: z.string().nullable().optional(),
@@ -131,6 +154,19 @@ const driverJobsResponseSchema = z.object({
   }),
   active_order: driverJobSchema.nullable(),
   available_jobs: z.array(driverJobSchema),
+  dispatch_config: z
+    .object({
+      accept_radius_km: z.number(),
+      preview_radius_km: z.number(),
+      road_distance_factor: z.number(),
+    })
+    .optional(),
+  driver_location: z
+    .object({
+      lat: z.number().nullable(),
+      lng: z.number().nullable(),
+    })
+    .optional(),
 });
 
 type DriverJob = z.infer<typeof driverJobSchema>;
@@ -189,6 +225,23 @@ export default function DriverHomeScreen() {
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(
     null
   );
+  const [driverCoords, setDriverCoords] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number | null;
+    capturedAt: number;
+  } | null>(null);
+  const driverCoordsRef = useRef<{
+    lat: number;
+    lng: number;
+    accuracy: number | null;
+    capturedAt: number;
+  } | null>(null);
+  const [dispatchConfig, setDispatchConfig] = useState({
+    accept_radius_km: DEFAULT_ACCEPT_RADIUS_KM,
+    preview_radius_km: DEFAULT_PREVIEW_RADIUS_KM,
+    road_distance_factor: DEFAULT_ROAD_DISTANCE_FACTOR,
+  });
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const devBypassEnabled = process.env.EXPO_PUBLIC_DEV_AUTH_BYPASS === "true";
 
@@ -197,10 +250,31 @@ export default function DriverHomeScreen() {
       setRefreshing(true);
     }
     try {
-      const res = await apiGet("/api/driver/jobs", {
+      const coords = driverCoordsRef.current;
+      const query = coords
+        ? `?lat=${encodeURIComponent(String(coords.lat))}&lng=${encodeURIComponent(String(coords.lng))}`
+        : "";
+      const res = await apiGet(`/api/driver/jobs${query}`, {
         schema: driverJobsResponseSchema,
       });
       setIsOnline(res.profile.is_online);
+      if (res.dispatch_config) {
+        setDispatchConfig(res.dispatch_config);
+      }
+      if (
+        !driverCoordsRef.current &&
+        typeof res.driver_location?.lat === "number" &&
+        typeof res.driver_location?.lng === "number"
+      ) {
+        const seeded = {
+          lat: res.driver_location.lat,
+          lng: res.driver_location.lng,
+          accuracy: null,
+          capturedAt: Date.now(),
+        };
+        driverCoordsRef.current = seeded;
+        setDriverCoords(seeded);
+      }
       setActiveOrder(res.active_order);
       setActiveOrderSummary(
         res.active_order
@@ -296,6 +370,151 @@ export default function DriverHomeScreen() {
       void stopDriverLocationTracking();
     };
   }, [activeOrderId, activeOrderStatus]);
+
+  // Watch live GPS while online with no active order so cards auto-unlock inside 2.5km
+  useEffect(() => {
+    if (!isOnline || activeOrder || !locationPermission?.granted) {
+      return;
+    }
+
+    let cancelled = false;
+    let subscription: Location.LocationSubscription | null = null;
+    let lastRefreshCoords: [number, number] | null = null;
+
+    const start = async () => {
+      try {
+        subscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.Balanced,
+            timeInterval: 8000,
+            distanceInterval: 20,
+          },
+          (pos) => {
+            if (cancelled) return;
+            const acc =
+              typeof pos.coords.accuracy === "number" &&
+              Number.isFinite(pos.coords.accuracy)
+                ? Math.round(pos.coords.accuracy)
+                : null;
+            const nextCoords = {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracy: acc,
+              capturedAt: Date.now(),
+            };
+            driverCoordsRef.current = nextCoords;
+            setDriverCoords(nextCoords);
+            if (acc !== null) {
+              setGpsAccuracyMeters(acc);
+            }
+            const moved = lastRefreshCoords
+              ? haversineMeters(
+                  lastRefreshCoords[0],
+                  lastRefreshCoords[1],
+                  nextCoords.lat,
+                  nextCoords.lng
+                )
+              : Infinity;
+            if (moved > 30) {
+              lastRefreshCoords = [nextCoords.lat, nextCoords.lng];
+              void loadJobs(false);
+            }
+          }
+        );
+      } catch {
+        // Fallback polling continues cleanly
+      }
+    };
+
+    void start();
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+    };
+  }, [isOnline, activeOrder, locationPermission?.granted, loadJobs]);
+
+  const { actionableJobs, previewJobs } = useMemo(() => {
+    const acceptRadiusKm = dispatchConfig.accept_radius_km;
+    const previewRadiusKm = dispatchConfig.preview_radius_km;
+    const roadFactor = dispatchConfig.road_distance_factor;
+
+    const enriched = availableJobs
+      .map((job) => {
+        if (
+          driverCoords &&
+          job.restaurant &&
+          typeof job.delivery_lat === "number" &&
+          typeof job.delivery_lng === "number"
+        ) {
+          const straightPickupKm =
+            haversineMeters(
+              driverCoords.lat,
+              driverCoords.lng,
+              job.restaurant.lat,
+              job.restaurant.lng
+            ) / 1000;
+          const straightDropKm =
+            haversineMeters(
+              job.restaurant.lat,
+              job.restaurant.lng,
+              job.delivery_lat,
+              job.delivery_lng
+            ) / 1000;
+          const pickupKm = roundKm1(straightPickupKm * roadFactor);
+          const dropKm = roundKm1(straightDropKm * roadFactor);
+          const totalKm = roundKm1(pickupKm + dropKm);
+          const canAccept = straightPickupKm <= acceptRadiusKm;
+          const withinPreview = straightPickupKm <= previewRadiusKm;
+          const distToZone = canAccept
+            ? 0
+            : roundKm1(Math.max(0.1, straightPickupKm - acceptRadiusKm));
+          return {
+            ...job,
+            pickup_distance_km: pickupKm,
+            drop_distance_km: dropKm,
+            total_distance_km: totalKm,
+            straight_line_pickup_km: roundKm2(straightPickupKm),
+            can_accept: canAccept,
+            accept_radius_km: acceptRadiusKm,
+            preview_radius_km: previewRadiusKm,
+            distance_to_zone_km: distToZone,
+            _withinPreview: withinPreview,
+          };
+        }
+
+        return {
+          ...job,
+          pickup_distance_km: job.pickup_distance_km ?? null,
+          drop_distance_km:
+            job.drop_distance_km ?? roundKm1((job.distance_meters || 0) / 1000),
+          total_distance_km: job.total_distance_km ?? null,
+          straight_line_pickup_km: job.straight_line_pickup_km ?? null,
+          can_accept: Boolean(job.can_accept),
+          accept_radius_km: job.accept_radius_km ?? acceptRadiusKm,
+          preview_radius_km: job.preview_radius_km ?? previewRadiusKm,
+          distance_to_zone_km: job.distance_to_zone_km ?? null,
+          _withinPreview: true,
+        };
+      })
+      .filter((job) => job._withinPreview)
+      .sort((a, b) => {
+        if (a.can_accept !== b.can_accept) return a.can_accept ? -1 : 1;
+        const distA =
+          typeof a.straight_line_pickup_km === "number"
+            ? a.straight_line_pickup_km
+            : Number.POSITIVE_INFINITY;
+        const distB =
+          typeof b.straight_line_pickup_km === "number"
+            ? b.straight_line_pickup_km
+            : Number.POSITIVE_INFINITY;
+        return distA - distB;
+      });
+
+    return {
+      actionableJobs: enriched.filter((j) => j.can_accept),
+      previewJobs: enriched.filter((j) => !j.can_accept),
+    };
+  }, [availableJobs, driverCoords, dispatchConfig]);
 
   // 1-second timer for 3-minute doorstep OTP deadlock countdown
   useEffect(() => {
@@ -537,7 +756,54 @@ export default function DriverHomeScreen() {
     setBusyJobId(job.id);
     setError(null);
     try {
-      await apiPost(`/api/driver/jobs/${job.id}/accept`);
+      let lat: number | null = null;
+      let lng: number | null = null;
+      let accuracy: number | null = null;
+
+      const perm = locationPermission?.granted
+        ? locationPermission
+        : await requestLocationPermission();
+
+      if (perm.granted) {
+        try {
+          const pos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
+          lat = pos.coords.latitude;
+          lng = pos.coords.longitude;
+          accuracy =
+            typeof pos.coords.accuracy === "number" &&
+            Number.isFinite(pos.coords.accuracy)
+              ? Math.round(pos.coords.accuracy)
+              : null;
+          const fresh = { lat, lng, accuracy, capturedAt: Date.now() };
+          driverCoordsRef.current = fresh;
+          setDriverCoords(fresh);
+        } catch {
+          if (
+            driverCoordsRef.current &&
+            Date.now() - driverCoordsRef.current.capturedAt <= 30_000
+          ) {
+            lat = driverCoordsRef.current.lat;
+            lng = driverCoordsRef.current.lng;
+            accuracy = driverCoordsRef.current.accuracy;
+          }
+        }
+      }
+
+      if (lat === null || lng === null) {
+        Alert.alert(
+          "GPS Required",
+          "Enable location permission to verify you are within the 2.5 km pickup zone."
+        );
+        return;
+      }
+
+      await apiPost(`/api/driver/jobs/${job.id}/accept`, {
+        lat,
+        lng,
+        ...(accuracy !== null ? { accuracy_meters: accuracy } : {}),
+      });
       await loadJobs(false);
     } catch (err) {
       Alert.alert(
@@ -1370,12 +1636,13 @@ export default function DriverHomeScreen() {
           </View>
         )}
 
-        {/* Confirmed Jobs Feed */}
+        {/* Confirmed Jobs Feed (Zomato/Swiggy Cards + Radius-Locked Preview) */}
         {!activeOrder && (
           <>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
-                Confirmed Pickup Jobs ({availableJobs.length})
+                Available Pickups (Inside {dispatchConfig.accept_radius_km} km •{" "}
+                {actionableJobs.length})
               </Text>
             </View>
 
@@ -1392,68 +1659,234 @@ export default function DriverHomeScreen() {
                   inside the Vijayawada pilot zone.
                 </Text>
               </View>
-            ) : availableJobs.length === 0 ? (
+            ) : actionableJobs.length === 0 && previewJobs.length === 0 ? (
               <View style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No confirmed jobs right now</Text>
+                <Text style={styles.emptyTitle}>
+                  No pickups within {dispatchConfig.preview_radius_km} km
+                </Text>
                 <Text style={styles.mutedText}>
                   Only orders already confirmed by the kitchen appear here —
                   zero wasted trips!
                 </Text>
               </View>
             ) : (
-              availableJobs.map((job) => {
-                const isAccepting = busyJobId === job.id;
-                return (
-                  <View key={job.id} style={styles.card}>
-                    <View style={styles.betweenRow}>
-                      <View style={styles.row}>
-                        <Store size={16} color={COLORS.primary} />
-                        <Text style={styles.jobCode}>{job.order_code}</Text>
-                      </View>
-                      <View style={styles.payoutBadge}>
-                        <Text style={styles.payoutText}>
-                          Earn {formatINR(job.delivery_fee_paise)}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text style={styles.restName}>
-                      {job.restaurant?.name ?? "Partner Kitchen"}
+              <>
+                {actionableJobs.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyTitle}>
+                      No pickups inside {dispatchConfig.accept_radius_km} km
                     </Text>
                     <Text style={styles.mutedText}>
-                      {job.restaurant?.area ?? "Vijayawada"} • {job.item_count}{" "}
-                      {job.item_count === 1 ? "item" : "items"}
+                      Check nearby locked orders below and move closer to accept.
                     </Text>
+                  </View>
+                ) : (
+                  actionableJobs.map((job) => {
+                    const isAccepting = busyJobId === job.id;
+                    const payoutPaise =
+                      job.driver_payout_paise ??
+                      job.delivery_base_paise ??
+                      job.delivery_fee_paise;
+                    return (
+                      <View key={job.id} style={styles.card}>
+                        <View style={styles.betweenRow}>
+                          <View style={styles.flex}>
+                            <View style={styles.row}>
+                              <Store size={15} color={COLORS.primary} />
+                              <Text style={styles.jobCode}>{job.order_code}</Text>
+                            </View>
+                            <Text style={styles.restName}>
+                              {job.restaurant?.name ?? "Partner Kitchen"}
+                            </Text>
+                            <Text style={styles.mutedText}>
+                              {job.restaurant?.area ?? "Vijayawada"} •{" "}
+                              {job.item_count}{" "}
+                              {job.item_count === 1 ? "item" : "items"}
+                            </Text>
+                          </View>
+                          <View style={styles.payoutBadge}>
+                            <Text style={styles.payoutLabel}>Your Payout</Text>
+                            <Text style={styles.payoutText}>
+                              {formatINR(payoutPaise)}
+                            </Text>
+                          </View>
+                        </View>
 
-                    <View style={styles.dropRow}>
-                      <Navigation size={14} color={COLORS.accent} />
-                      <Text style={styles.dropText} numberOfLines={2}>
-                        {(job.distance_meters / 1000).toFixed(2)} km •{" "}
-                        {job.delivery_address}
+                        <View style={styles.distanceStrip}>
+                          <View style={styles.distanceCol}>
+                            <Text style={styles.distanceLabel}>Pickup</Text>
+                            <Text style={styles.distanceValue}>
+                              {job.pickup_distance_km !== null &&
+                              job.pickup_distance_km !== undefined
+                                ? `${job.pickup_distance_km.toFixed(1)} km`
+                                : "--"}
+                            </Text>
+                          </View>
+                          <View style={[styles.distanceCol, styles.distanceDivider]}>
+                            <Text style={styles.distanceLabel}>Drop</Text>
+                            <Text style={styles.distanceValue}>
+                              {job.drop_distance_km !== null &&
+                              job.drop_distance_km !== undefined
+                                ? `${job.drop_distance_km.toFixed(1)} km`
+                                : `${(job.distance_meters / 1000).toFixed(1)} km`}
+                            </Text>
+                          </View>
+                          <View style={styles.distanceCol}>
+                            <Text style={styles.distanceLabel}>Total</Text>
+                            <Text style={[styles.distanceValue, styles.distanceTotal]}>
+                              {job.total_distance_km !== null &&
+                              job.total_distance_km !== undefined
+                                ? `${job.total_distance_km.toFixed(1)} km`
+                                : "--"}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={styles.dropRow}>
+                          <Navigation size={14} color={COLORS.accent} />
+                          <Text style={styles.dropText} numberOfLines={2}>
+                            {job.delivery_address}
+                          </Text>
+                        </View>
+
+                        <Pressable
+                          disabled={busyJobId !== null}
+                          onPress={() => {
+                            void handleAcceptJob(job);
+                          }}
+                          style={[
+                            styles.tealButton,
+                            busyJobId !== null && styles.btnDisabled,
+                          ]}
+                        >
+                          {isAccepting ? (
+                            <ActivityIndicator size="small" color={COLORS.white} />
+                          ) : (
+                            <Text style={styles.tealButtonText}>
+                              Accept Order
+                            </Text>
+                          )}
+                        </Pressable>
+                      </View>
+                    );
+                  })
+                )}
+
+                {previewJobs.length > 0 ? (
+                  <>
+                    <View style={[styles.sectionHeader, { marginTop: 8 }]}>
+                      <Text style={styles.sectionTitle}>
+                        Nearby Orders — Move Closer to Accept (
+                        {dispatchConfig.accept_radius_km}–
+                        {dispatchConfig.preview_radius_km} km •{" "}
+                        {previewJobs.length})
                       </Text>
                     </View>
+                    {previewJobs.map((job) => {
+                      const payoutPaise =
+                        job.driver_payout_paise ??
+                        job.delivery_base_paise ??
+                        job.delivery_fee_paise;
+                      const acceptRadius =
+                        job.accept_radius_km ?? dispatchConfig.accept_radius_km;
+                      const distToZone = job.distance_to_zone_km;
+                      return (
+                        <View
+                          key={job.id}
+                          style={[styles.card, styles.previewCard]}
+                        >
+                          <View style={styles.betweenRow}>
+                            <View style={styles.flex}>
+                              <View style={styles.row}>
+                                <Lock size={13} color="#92400E" />
+                                <Text style={styles.jobCode}>
+                                  {job.order_code}
+                                </Text>
+                              </View>
+                              <Text style={styles.restName}>
+                                {job.restaurant?.name ?? "Partner Kitchen"}
+                              </Text>
+                              <Text style={styles.mutedText}>
+                                {job.restaurant?.area ?? "Vijayawada"} •{" "}
+                                {job.item_count}{" "}
+                                {job.item_count === 1 ? "item" : "items"}
+                              </Text>
+                            </View>
+                            <View style={styles.previewPayoutBadge}>
+                              <Text style={styles.previewPayoutLabel}>
+                                Your Payout
+                              </Text>
+                              <Text style={styles.previewPayoutText}>
+                                {formatINR(payoutPaise)}
+                              </Text>
+                            </View>
+                          </View>
 
-                    <Pressable
-                      disabled={busyJobId !== null}
-                      onPress={() => {
-                        void handleAcceptJob(job);
-                      }}
-                      style={[
-                        styles.tealButton,
-                        busyJobId !== null && styles.btnDisabled,
-                      ]}
-                    >
-                      {isAccepting ? (
-                        <ActivityIndicator size="small" color={COLORS.white} />
-                      ) : (
-                        <Text style={styles.tealButtonText}>
-                          Accept Job • {formatINR(job.delivery_fee_paise)}
-                        </Text>
-                      )}
-                    </Pressable>
-                  </View>
-                );
-              })
+                          <View style={styles.distanceStrip}>
+                            <View style={styles.distanceCol}>
+                              <Text style={styles.distanceLabel}>Pickup</Text>
+                              <Text style={[styles.distanceValue, { color: "#92400E" }]}>
+                                {job.pickup_distance_km !== null &&
+                                job.pickup_distance_km !== undefined
+                                  ? `${job.pickup_distance_km.toFixed(1)} km`
+                                  : "--"}
+                              </Text>
+                            </View>
+                            <View style={[styles.distanceCol, styles.distanceDivider]}>
+                              <Text style={styles.distanceLabel}>Drop</Text>
+                              <Text style={styles.distanceValue}>
+                                {job.drop_distance_km !== null &&
+                                job.drop_distance_km !== undefined
+                                  ? `${job.drop_distance_km.toFixed(1)} km`
+                                  : `${(job.distance_meters / 1000).toFixed(1)} km`}
+                              </Text>
+                            </View>
+                            <View style={styles.distanceCol}>
+                              <Text style={styles.distanceLabel}>Total</Text>
+                              <Text style={styles.distanceValue}>
+                                {job.total_distance_km !== null &&
+                                job.total_distance_km !== undefined
+                                  ? `${job.total_distance_km.toFixed(1)} km`
+                                  : "--"}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <Pressable disabled style={styles.lockedAcceptBtn}>
+                            <Lock size={14} color="#4B5563" />
+                            <Text style={styles.lockedAcceptBtnText}>
+                              {distToZone !== null && distToZone !== undefined
+                                ? `Move within ${acceptRadius} km to accept (${distToZone.toFixed(1)} km to zone)`
+                                : `Move within ${acceptRadius} km to accept`}
+                            </Text>
+                          </Pressable>
+
+                          {job.restaurant ? (
+                            <Pressable
+                              onPress={() =>
+                                openGoogleMaps(
+                                  job.restaurant!.lat,
+                                  job.restaurant!.lng
+                                )
+                              }
+                              style={styles.outlineButton}
+                            >
+                              <Navigation size={14} color={COLORS.accent} />
+                              <Text style={styles.outlineButtonText}>
+                                Navigate Toward Restaurant
+                              </Text>
+                            </Pressable>
+                          ) : null}
+
+                          <Text style={styles.previewCaption}>
+                            Live demand — a closer rider may accept first.
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </>
+                ) : null}
+              </>
             )}
           </>
         )}
@@ -1725,14 +2158,100 @@ const styles = StyleSheet.create({
   },
   payoutBadge: {
     backgroundColor: COLORS.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+    alignItems: "flex-end",
+  },
+  payoutLabel: {
+    color: COLORS.accent,
+    fontSize: 9,
+    fontWeight: "800",
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
   },
   payoutText: {
     color: COLORS.accent,
-    fontSize: 12,
+    fontSize: 16,
     fontWeight: "800",
+  },
+  previewCard: {
+    backgroundColor: "#F9FAFB",
+  },
+  previewPayoutBadge: {
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: "flex-end",
+  },
+  previewPayoutLabel: {
+    color: COLORS.textMuted,
+    fontSize: 9,
+    fontWeight: "800",
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+  },
+  previewPayoutText: {
+    color: COLORS.primary,
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  distanceStrip: {
+    flexDirection: "row",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceMuted,
+    overflow: "hidden",
+  },
+  distanceCol: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+  },
+  distanceDivider: {
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: COLORS.border,
+  },
+  distanceLabel: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+    fontWeight: "700",
+    textTransform: "uppercase",
+  },
+  distanceValue: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
+    marginTop: 2,
+  },
+  distanceTotal: {
+    color: COLORS.accent,
+  },
+  lockedAcceptBtn: {
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: "#E5E7EB",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  lockedAcceptBtnText: {
+    color: "#4B5563",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  previewCaption: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    textAlign: "center",
   },
   restName: {
     color: COLORS.primary,
