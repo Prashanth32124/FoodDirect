@@ -9,7 +9,27 @@ export const metadata: Metadata = {
 };
 
 interface LoginPageProps {
-  searchParams: Promise<{ next?: string; error?: string; mode?: string }>;
+  searchParams: Promise<{
+    next?: string;
+    error?: string;
+    reason?: string;
+    mode?: string;
+  }>;
+}
+
+function getOAuthErrorMessage(reason?: string): string {
+  switch (reason) {
+    case "oauth_provider_error":
+      return "Google sign-in could not be completed (Google OAuth provider rejected the sign-in). Please try again.";
+    case "exchange_failed":
+      return "Google sign-in could not be completed (session exchange failed). Please try again.";
+    case "profile_sync_failed":
+      return "Google sign-in could not be completed (account setup failed). Please try again.";
+    case "missing_code":
+      return "Google sign-in could not be completed (missing authorization code). Please try again.";
+    default:
+      return "Google sign-in could not be completed. Please try again.";
+  }
 }
 
 function isPartnerPath(pathname: string): boolean {
@@ -38,7 +58,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     params.error === "account_disabled"
       ? "Your account has been disabled. Contact Food Direct support."
       : params.error === "oauth_failed"
-        ? "Google sign-in could not be completed. Please try again."
+        ? getOAuthErrorMessage(params.reason)
         : null;
 
   const devBypassEnabled = isDevAuthBypassAllowed();
