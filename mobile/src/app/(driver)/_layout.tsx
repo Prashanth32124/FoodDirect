@@ -5,7 +5,19 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
 import { useAuth } from "@/context/AuthContext";
+import {
+  DriverActiveOrderProvider,
+  useDriverActiveOrder,
+} from "@/context/DriverActiveOrderContext";
 import { COLORS } from "@/lib/theme";
+
+function DriverHeaderRight() {
+  const { activeOrderSummary } = useDriverActiveOrder();
+  const reason = activeOrderSummary
+    ? `Complete your active delivery (${activeOrderSummary.order_code}) before logging out.`
+    : null;
+  return <RoleHeaderRight logoutBlockedReason={reason} />;
+}
 
 export default function DriverLayout() {
   const insets = useSafeAreaInsets();
@@ -32,54 +44,56 @@ export default function DriverLayout() {
   }
 
   return (
-    <Tabs
-      screenOptions={{
-        headerStyle: { backgroundColor: COLORS.primary },
-        headerTintColor: COLORS.white,
-        headerTitleStyle: { fontWeight: "700", fontSize: 16 },
-        headerRight: () => <RoleHeaderRight />,
-        tabBarActiveTintColor: COLORS.accent,
-        tabBarInactiveTintColor: COLORS.textMuted,
-        tabBarStyle: {
-          backgroundColor: COLORS.white,
-          borderTopColor: COLORS.border,
-          paddingTop: 6,
-          paddingBottom: bottomPadding,
-          height: 58 + bottomPadding,
-        },
-        tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: "600",
-        },
-      }}
-    >
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: "Trips",
-          headerTitle: "Driver",
-          tabBarIcon: ({ color, size }) => <Bike color={color} size={size} />,
+    <DriverActiveOrderProvider>
+      <Tabs
+        screenOptions={{
+          headerStyle: { backgroundColor: COLORS.primary },
+          headerTintColor: COLORS.white,
+          headerTitleStyle: { fontWeight: "700", fontSize: 16 },
+          headerRight: () => <DriverHeaderRight />,
+          tabBarActiveTintColor: COLORS.accent,
+          tabBarInactiveTintColor: COLORS.textMuted,
+          tabBarStyle: {
+            backgroundColor: COLORS.white,
+            borderTopColor: COLORS.border,
+            paddingTop: 6,
+            paddingBottom: bottomPadding,
+            height: 58 + bottomPadding,
+          },
+          tabBarLabelStyle: {
+            fontSize: 11,
+            fontWeight: "600",
+          },
         }}
-      />
-      <Tabs.Screen
-        name="scan-qr"
-        options={{
-          title: "Scan QR",
-          headerTitle: "Counter QR",
-          tabBarIcon: ({ color, size }) => <QrCode color={color} size={size} />,
-        }}
-      />
-      <Tabs.Screen
-        name="earnings"
-        options={{
-          title: "Earnings",
-          headerTitle: "Earnings",
-          tabBarIcon: ({ color, size }) => (
-            <IndianRupee color={color} size={size} />
-          ),
-        }}
-      />
-    </Tabs>
+      >
+        <Tabs.Screen
+          name="index"
+          options={{
+            title: "Trips",
+            headerTitle: "Driver",
+            tabBarIcon: ({ color, size }) => <Bike color={color} size={size} />,
+          }}
+        />
+        <Tabs.Screen
+          name="scan-qr"
+          options={{
+            title: "Scan QR",
+            headerTitle: "Counter QR",
+            tabBarIcon: ({ color, size }) => <QrCode color={color} size={size} />,
+          }}
+        />
+        <Tabs.Screen
+          name="earnings"
+          options={{
+            title: "Earnings",
+            headerTitle: "Earnings",
+            tabBarIcon: ({ color, size }) => (
+              <IndianRupee color={color} size={size} />
+            ),
+          }}
+        />
+      </Tabs>
+    </DriverActiveOrderProvider>
   );
 }
 

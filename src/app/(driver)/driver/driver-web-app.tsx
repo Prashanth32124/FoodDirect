@@ -205,6 +205,9 @@ export function DriverWebApp({
   const [dropDistanceMeters, setDropDistanceMeters] = useState<number | null>(
     null
   );
+  const [restDistanceMeters, setRestDistanceMeters] = useState<number | null>(
+    null
+  );
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(
     null
   );
@@ -467,6 +470,23 @@ export function DriverWebApp({
               lng,
               activeOrder.delivery_lat,
               activeOrder.delivery_lng
+            )
+          )
+        );
+      }
+
+      if (
+        activeOrder?.restaurant &&
+        typeof activeOrder.restaurant.lat === "number" &&
+        typeof activeOrder.restaurant.lng === "number"
+      ) {
+        setRestDistanceMeters(
+          Math.round(
+            haversineDistanceMeters(
+              lat,
+              lng,
+              activeOrder.restaurant.lat,
+              activeOrder.restaurant.lng
             )
           )
         );
@@ -752,19 +772,100 @@ export function DriverWebApp({
   async function handleArrive(orderId: string) {
     setBusyId(orderId);
     setError(null);
+    setActionMsg(null);
     try {
+      const posResult = await getCurrentPositionWithFallback({
+        freshOnly: true,
+      });
+      if (!posResult.ok) {
+        setError(posResult.message);
+        return;
+      }
+
+      const rest = activeOrder?.restaurant;
+      if (rest && typeof rest.lat === "number" && typeof rest.lng === "number") {
+        const dist = Math.round(
+          haversineDistanceMeters(
+            posResult.lat,
+            posResult.lng,
+            rest.lat,
+            rest.lng
+          )
+        );
+        const acc = Math.max(0, Math.round(posResult.accuracy ?? 0));
+        const effectiveLimit = 80 + Math.min(acc, 35);
+        setRestDistanceMeters(dist);
+        setGpsAccuracyMeters(acc || null);
+
+        if (!devBypassEnabled && dist > effectiveLimit) {
+          setError(
+            `You are ${dist}m away from ${rest.name}. Move within 80m of the restaurant to mark arrival.`
+          );
+          return;
+        }
+      }
+
       const res = await fetch(`/api/driver/jobs/${orderId}/arrive`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lat: posResult.lat,
+          lng: posResult.lng,
+          ...(posResult.accuracy !== undefined
+            ? { accuracy_meters: posResult.accuracy }
+            : {}),
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to mark arrival.");
-      setActionMsg("Arrived at restaurant. Scan Counter QR to release instant payout.");
+      setActionMsg(
+        "Arrived at restaurant. Capture Pickup + Bill photo and scan Counter QR to release instant payout."
+      );
       await loadJobs();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to mark arrival.");
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function handleOpenQrScanner() {
+    if (!activeOrder) return;
+    setScannerError(null);
+    setError(null);
+
+    const rest = activeOrder.restaurant;
+    if (
+      !devBypassEnabled &&
+      rest &&
+      typeof rest.lat === "number" &&
+      typeof rest.lng === "number"
+    ) {
+      const posResult = await getCurrentPositionWithFallback({
+        freshOnly: true,
+      });
+      if (!posResult.ok) {
+        setScannerError(posResult.message);
+        setError(posResult.message);
+        return;
+      }
+      const dist = Math.round(
+        haversineDistanceMeters(posResult.lat, posResult.lng, rest.lat, rest.lng)
+      );
+      const acc = Math.max(0, Math.round(posResult.accuracy ?? 0));
+      const effectiveLimit = 80 + Math.min(acc, 35);
+      setRestDistanceMeters(dist);
+      setGpsAccuracyMeters(acc || null);
+
+      if (dist > effectiveLimit) {
+        const msg = `You are ${dist}m away from ${rest.name}. Move within 80m of the counter to scan and pay.`;
+        setScannerError(msg);
+        setError(msg);
+        return;
+      }
+    }
+
+    setScannerOpen(true);
   }
 
   async function handleMarkArrivedAtCustomer(orderId: string) {
@@ -1000,10 +1101,23 @@ export function DriverWebApp({
   }
 
   async function handleSignOut() {
-    await fetch("/api/auth/logout", {
+    if (activeOrder) {
+      setError(
+        `Complete your active delivery (${activeOrder.order_code}) before logging out.`
+      );
+      return;
+    }
+    const res = await fetch("/api/auth/logout", {
       method: "POST",
       credentials: "same-origin",
-    }).catch(() => undefined);
+    }).catch(() => null);
+    if (res && res.status === 409) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      setError(
+        json.error ?? "Complete your active delivery before logging out."
+      );
+      return;
+    }
     try {
       await createSupabaseBrowserClient().auth.signOut();
     } catch {
@@ -1182,11 +1296,26 @@ export function DriverWebApp({
             <button
               type="button"
               onClick={() => void handleSignOut()}
-              aria-label="Sign out"
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 text-[12px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+              aria-label={activeOrder ? "Logout locked during active delivery" : "Sign out"}
+              title={
+                activeOrder
+                  ? `Complete your active delivery (${activeOrder.order_code}) before logging out.`
+                  : "Sign out"
+              }
+              className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-[12px] font-semibold transition-colors ${
+                activeOrder
+                  ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78] opacity-80"
+                  : "border-[#EAECEF] bg-white text-[#111827] hover:bg-[#F4F5F7]"
+              }`}
             >
-              <LogOut className="size-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
+              {activeOrder ? (
+                <Lock className="size-3.5 text-[#FF2E7E]" />
+              ) : (
+                <LogOut className="size-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {activeOrder ? "Locked" : "Sign Out"}
+              </span>
             </button>
           </div>
         </div>
@@ -1416,16 +1545,50 @@ export function DriverWebApp({
                       </a>
                     )}
 
-                    <button
-                      type="button"
-                      disabled={busyId === activeOrder.id}
-                      onClick={() => void handleArrive(activeOrder.id)}
-                      className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
-                    >
-                      {busyId === activeOrder.id
-                        ? "Updating..."
-                        : "I Have Arrived at Restaurant"}
-                    </button>
+                    {(() => {
+                      const restEffectiveLimit =
+                        80 +
+                        Math.min(
+                          Math.max(0, Math.round(gpsAccuracyMeters ?? 0)),
+                          35
+                        );
+                      const withinRestaurant =
+                        devBypassEnabled ||
+                        (restDistanceMeters !== null &&
+                          restDistanceMeters <= restEffectiveLimit);
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 font-bold tabular-nums ${
+                                withinRestaurant
+                                  ? "bg-[#1BA672]/15 text-[#0F8A65]"
+                                  : "bg-[#FF2E7E]/10 text-[#FF2E7E]"
+                              }`}
+                            >
+                              {restDistanceMeters !== null
+                                ? withinRestaurant
+                                  ? `${restDistanceMeters}m away — within 80m of ${activeOrder.restaurant?.name ?? "restaurant"}`
+                                  : `${restDistanceMeters}m away — move within 80m`
+                                : "Checking distance to restaurant..."}
+                              {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
+                                ? ` (±${gpsAccuracyMeters}m)`
+                                : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyId === activeOrder.id}
+                            onClick={() => void handleArrive(activeOrder.id)}
+                            className="h-12 w-full rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                          >
+                            {busyId === activeOrder.id
+                              ? "Verifying GPS..."
+                              : "I Have Arrived at Restaurant"}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -1535,10 +1698,7 @@ export function DriverWebApp({
                         <button
                           type="button"
                           disabled={busyId === activeOrder.id}
-                          onClick={() => {
-                            setScannerError(null);
-                            setScannerOpen(true);
-                          }}
+                          onClick={() => void handleOpenQrScanner()}
                           className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
                         >
                           <Camera className="size-4" />

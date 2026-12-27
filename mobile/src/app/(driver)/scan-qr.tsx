@@ -44,11 +44,29 @@ const jobsCheckSchema = z.object({
         .object({
           id: z.string(),
           name: z.string(),
+          lat: z.number().optional(),
+          lng: z.number().optional(),
         })
         .nullable(),
     })
     .nullable(),
 });
+
+function haversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 const payoutResponseSchema = z.object({
   paid: z.literal(true),
@@ -74,6 +92,14 @@ export default function DriverScanQrScreen() {
   const [targetOrderCode, setTargetOrderCode] = useState<string | null>(null);
   const [targetAmountPaise, setTargetAmountPaise] = useState<number | null>(null);
   const [targetRestaurantName, setTargetRestaurantName] = useState<string | null>(null);
+  const [targetRestaurantCoords, setTargetRestaurantCoords] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [geofenceStatus, setGeofenceStatus] = useState<
+    "checking" | "allowed" | "blocked"
+  >("checking");
+  const [geofenceError, setGeofenceError] = useState<string | null>(null);
 
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -101,6 +127,16 @@ export default function DriverScanQrScreen() {
           res.active_order.food_base_paise ?? res.active_order.food_subtotal_paise
         );
         setTargetRestaurantName(res.active_order.restaurant?.name ?? null);
+        if (
+          res.active_order.restaurant &&
+          typeof res.active_order.restaurant.lat === "number" &&
+          typeof res.active_order.restaurant.lng === "number"
+        ) {
+          setTargetRestaurantCoords({
+            lat: res.active_order.restaurant.lat,
+            lng: res.active_order.restaurant.lng,
+          });
+        }
       }
     } catch {
       // Leave targetOrderId from route params if available
@@ -110,6 +146,61 @@ export default function DriverScanQrScreen() {
   useEffect(() => {
     void loadActiveOrder();
   }, [loadActiveOrder]);
+
+  const checkRestaurantGeofence = useCallback(async () => {
+    if (devBypassEnabled || !targetRestaurantCoords) {
+      setGeofenceStatus("allowed");
+      setGeofenceError(null);
+      return;
+    }
+
+    setGeofenceStatus("checking");
+    setGeofenceError(null);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== "granted") {
+        setGeofenceStatus("blocked");
+        setGeofenceError(
+          "Location permission is required to verify you are within 80m of the restaurant counter."
+        );
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+      const acc =
+        typeof pos.coords.accuracy === "number" &&
+        Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : 0;
+      const dist = Math.round(
+        haversineMeters(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          targetRestaurantCoords.lat,
+          targetRestaurantCoords.lng
+        )
+      );
+      const effectiveLimit = 80 + Math.min(Math.max(acc, 0), 35);
+      if (dist > effectiveLimit) {
+        setGeofenceStatus("blocked");
+        setGeofenceError(
+          `You are ${dist}m away from ${targetRestaurantName ?? "the restaurant"}. Move within 80m of the counter to scan and pay.`
+        );
+        return;
+      }
+      setGeofenceStatus("allowed");
+    } catch {
+      setGeofenceStatus("blocked");
+      setGeofenceError(
+        "Could not verify your live GPS position. Enable Location Services and retry."
+      );
+    }
+  }, [devBypassEnabled, targetRestaurantCoords, targetRestaurantName]);
+
+  useEffect(() => {
+    void checkRestaurantGeofence();
+  }, [checkRestaurantGeofence]);
 
   // Safeguard #3: Auto-recovery polling on bank timeout (cleans up on unmount
   // and stops immediately once OUT_FOR_DELIVERY is detected)
@@ -331,7 +422,35 @@ export default function DriverScanQrScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["left", "right"]}>
-      {!cameraPermission.granted ? (
+      {geofenceStatus === "blocked" ? (
+        <View style={styles.permissionWrap}>
+          <View style={styles.permissionCard}>
+            <View style={styles.iconCircle}>
+              <AlertTriangle size={26} color={COLORS.danger} />
+            </View>
+            <Text style={styles.title}>Move Within 80m of Counter</Text>
+            <Text style={styles.description}>
+              {geofenceError ??
+                "You must be within 80m of the restaurant counter to scan and pay."}
+            </Text>
+            <Pressable
+              onPress={() => {
+                void checkRestaurantGeofence();
+              }}
+              style={styles.tealButton}
+            >
+              <Text style={styles.tealButtonText}>Re-check GPS</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : geofenceStatus === "checking" ? (
+        <View style={styles.centerContainer}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={styles.mutedText}>
+            Checking 80m restaurant counter geofence...
+          </Text>
+        </View>
+      ) : !cameraPermission.granted ? (
         <View style={styles.permissionWrap}>
           <View style={styles.permissionCard}>
             <View style={styles.iconCircle}>

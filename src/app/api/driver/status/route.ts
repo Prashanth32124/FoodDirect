@@ -1,16 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import { findActiveDriverOrder } from "@/lib/orders/driver-arrival";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { OrderStatus } from "@/types/database";
-
-const ACTIVE_DRIVER_ORDER_STATUSES: OrderStatus[] = [
-  "CONFIRMED",
-  "DRIVER_ASSIGNED",
-  "DRIVER_AT_RESTAURANT",
-  "QR_SCANNED_PAID",
-  "OUT_FOR_DELIVERY",
-];
 
 const driverStatusSchema = z.object({
   is_online: z.boolean(),
@@ -48,27 +40,21 @@ export async function POST(request: Request) {
 
     // Prevent drivers from going offline while an assigned order is in progress
     if (!parsed.data.is_online) {
-      const { data: activeOrders, error: activeError } = await admin
-        .from("orders")
-        .select("id, order_code, status")
-        .eq("driver_id", user.id)
-        .in("status", ACTIVE_DRIVER_ORDER_STATUSES)
-        .limit(1);
-
-      if (activeError) {
+      let activeOrder;
+      try {
+        activeOrder = await findActiveDriverOrder(admin, user.id);
+      } catch (activeErr) {
         return NextResponse.json(
-          { error: activeError.message, code: "DB_ERROR" },
+          {
+            error:
+              activeErr instanceof Error
+                ? activeErr.message
+                : "Failed to check active orders.",
+            code: "DB_ERROR",
+          },
           { status: 500 }
         );
       }
-
-      const activeOrder = (
-        (activeOrders ?? []) as Array<{
-          id: string;
-          order_code: string;
-          status: OrderStatus;
-        }>
-      )[0];
 
       if (activeOrder) {
         return NextResponse.json(

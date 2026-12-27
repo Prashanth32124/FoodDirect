@@ -1,12 +1,18 @@
 import { useState } from "react";
 import { useRouter } from "expo-router";
-import { FileText, Headphones, LogOut, User, X } from "lucide-react-native";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { FileText, Headphones, Lock, LogOut, User, X } from "lucide-react-native";
+import { Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useAuth } from "@/context/AuthContext";
 import { COLORS } from "@/lib/theme";
 
-export function RoleHeaderRight({ onOpenHelp }: { onOpenHelp?: () => void }) {
+export function RoleHeaderRight({
+  onOpenHelp,
+  logoutBlockedReason,
+}: {
+  onOpenHelp?: () => void;
+  logoutBlockedReason?: string | null;
+}) {
   const router = useRouter();
   const { user, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -14,9 +20,23 @@ export function RoleHeaderRight({ onOpenHelp }: { onOpenHelp?: () => void }) {
   const identityLabel = user?.full_name ?? user?.phone ?? "Guest";
 
   const handleSignOut = async () => {
+    if (logoutBlockedReason) {
+      setMenuOpen(false);
+      Alert.alert("Logout Locked", logoutBlockedReason);
+      return;
+    }
     setMenuOpen(false);
-    await signOut();
-    router.replace("/(auth)/login");
+    try {
+      await signOut();
+      router.replace("/(auth)/login");
+    } catch (err) {
+      Alert.alert(
+        "Logout Locked",
+        err instanceof Error
+          ? err.message
+          : "Complete your active delivery before logging out."
+      );
+    }
   };
 
   return (
@@ -91,14 +111,31 @@ export function RoleHeaderRight({ onOpenHelp }: { onOpenHelp?: () => void }) {
               </Pressable>
             ) : null}
 
+            {logoutBlockedReason ? (
+              <Text style={styles.lockHint}>{logoutBlockedReason}</Text>
+            ) : null}
+
             <Pressable
               onPress={() => {
                 void handleSignOut();
               }}
-              style={[styles.menuItem, styles.signOutItem]}
+              style={[
+                styles.menuItem,
+                logoutBlockedReason ? styles.lockedItem : styles.signOutItem,
+              ]}
             >
-              <LogOut size={18} color={COLORS.danger} />
-              <Text style={styles.signOutText}>Sign Out</Text>
+              {logoutBlockedReason ? (
+                <Lock size={18} color={COLORS.warning} />
+              ) : (
+                <LogOut size={18} color={COLORS.danger} />
+              )}
+              <Text
+                style={
+                  logoutBlockedReason ? styles.lockedText : styles.signOutText
+                }
+              >
+                {logoutBlockedReason ? "Sign Out (Locked)" : "Sign Out"}
+              </Text>
             </Pressable>
           </Pressable>
         </Pressable>
@@ -177,4 +214,15 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   signOutText: { color: COLORS.danger, fontSize: 14, fontWeight: "800" },
+  lockHint: {
+    color: COLORS.warning,
+    fontSize: 11,
+    fontWeight: "600",
+    paddingHorizontal: 6,
+  },
+  lockedItem: {
+    backgroundColor: COLORS.warningSoft,
+    marginTop: 4,
+  },
+  lockedText: { color: COLORS.warning, fontSize: 14, fontWeight: "800" },
 });

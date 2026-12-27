@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 
 import {
+  ApiError,
   apiGet,
   apiPost,
   setApiAccessToken,
@@ -326,6 +327,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async (): Promise<void> => {
     setError(null);
+
+    // Explicitly block driver logout via server guard when an active order exists.
+    // Ignore 401/network errors so expired tokens can always clear locally.
+    if (user?.role === "driver") {
+      try {
+        await apiPost("/api/auth/logout");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          setError(err.message);
+          throw err;
+        }
+      }
+    }
+
     await ChunkedSecureStoreAdapter.removeItem(DEV_TOKEN_STORAGE_KEY);
 
     if (isSupabaseConfigured()) {
@@ -339,7 +354,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setApiAccessToken(null);
     setUser(null);
     setWallet(EMPTY_WALLET);
-  }, []);
+  }, [user?.role]);
 
   return (
     <AuthContext.Provider

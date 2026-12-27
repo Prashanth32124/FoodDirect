@@ -37,6 +37,7 @@ import {
   type MobileCapturedPhoto,
 } from "@/components/LiveCameraModal";
 import { useAuth } from "@/context/AuthContext";
+import { useDriverActiveOrder } from "@/context/DriverActiveOrderContext";
 import { apiGet, apiPost } from "@/lib/api";
 import {
   startDriverLocationTracking,
@@ -156,6 +157,7 @@ function openDialer(phone: string | null | undefined) {
 export default function DriverHomeScreen() {
   const router = useRouter();
   const { refreshMe } = useAuth();
+  const { setActiveOrderSummary } = useDriverActiveOrder();
   const [locationPermission, requestLocationPermission] =
     Location.useForegroundPermissions();
 
@@ -181,6 +183,9 @@ export default function DriverHomeScreen() {
   const [dropDistanceMeters, setDropDistanceMeters] = useState<number | null>(
     null
   );
+  const [restDistanceMeters, setRestDistanceMeters] = useState<number | null>(
+    null
+  );
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(
     null
   );
@@ -197,6 +202,15 @@ export default function DriverHomeScreen() {
       });
       setIsOnline(res.profile.is_online);
       setActiveOrder(res.active_order);
+      setActiveOrderSummary(
+        res.active_order
+          ? {
+              id: res.active_order.id,
+              order_code: res.active_order.order_code,
+              status: res.active_order.status,
+            }
+          : null
+      );
       setAvailableJobs(res.available_jobs);
       setError(null);
     } catch (err) {
@@ -337,6 +351,55 @@ export default function DriverHomeScreen() {
     };
     void checkDist();
     const timer = setInterval(() => void checkDist(), 8_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeOrder, locationPermission?.granted]);
+
+  // Periodically compute distance from restaurant for 80m arrival / QR geofence
+  useEffect(() => {
+    const rest = activeOrder?.restaurant;
+    if (
+      !activeOrder ||
+      !rest ||
+      (activeOrder.status !== "DRIVER_ASSIGNED" &&
+        activeOrder.status !== "DRIVER_AT_RESTAURANT" &&
+        activeOrder.status !== "QR_SCANNED_PAID") ||
+      !locationPermission?.granted
+    ) {
+      setRestDistanceMeters(null);
+      return;
+    }
+    let cancelled = false;
+    const checkRestDist = async () => {
+      try {
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+        if (cancelled) return;
+        const acc =
+          typeof pos.coords.accuracy === "number" &&
+          Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : null;
+        setGpsAccuracyMeters(acc);
+        setRestDistanceMeters(
+          Math.round(
+            haversineMeters(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              rest.lat,
+              rest.lng
+            )
+          )
+        );
+      } catch {
+        // Ignore transient GPS miss
+      }
+    };
+    void checkRestDist();
+    const timer = setInterval(() => void checkRestDist(), 8_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -492,16 +555,111 @@ export default function DriverHomeScreen() {
     setBusyJobId(order.id);
     setError(null);
     try {
-      await apiPost(`/api/driver/jobs/${order.id}/arrive`);
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== "granted") {
+        const msg =
+          "Location permission is required to verify you are within 80m of the restaurant.";
+        setError(msg);
+        Alert.alert("Location Required", msg);
+        return;
+      }
+
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+      const acc =
+        typeof pos.coords.accuracy === "number" &&
+        Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : 0;
+      const rest = order.restaurant;
+      if (rest) {
+        const dist = Math.round(
+          haversineMeters(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            rest.lat,
+            rest.lng
+          )
+        );
+        const effectiveLimit = 80 + Math.min(Math.max(acc, 0), 35);
+        setRestDistanceMeters(dist);
+        setGpsAccuracyMeters(acc || null);
+
+        if (!devBypassEnabled && dist > effectiveLimit) {
+          const msg = `You are ${dist}m away from ${rest.name}. Move within 80m of the restaurant to mark arrival.`;
+          setError(msg);
+          Alert.alert("Too Far From Restaurant", msg);
+          return;
+        }
+      }
+
+      await apiPost(`/api/driver/jobs/${order.id}/arrive`, {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        ...(acc > 0 ? { accuracy_meters: acc } : {}),
+      });
       await loadJobs(false);
     } catch (err) {
-      Alert.alert(
-        "Arrival Update Failed",
-        err instanceof Error ? err.message : "Please try again."
-      );
+      const msg = err instanceof Error ? err.message : "Please try again.";
+      setError(msg);
+      Alert.alert("Arrival Update Failed", msg);
     } finally {
       setBusyJobId(null);
     }
+  };
+
+  const handleOpenScanQr = async (order: DriverJob) => {
+    setError(null);
+    const rest = order.restaurant;
+    if (!devBypassEnabled && rest) {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status !== "granted") {
+          const msg =
+            "Location permission is required to verify you are within 80m of the counter before scanning QR.";
+          setError(msg);
+          Alert.alert("Location Required", msg);
+          return;
+        }
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+        const acc =
+          typeof pos.coords.accuracy === "number" &&
+          Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : 0;
+        const dist = Math.round(
+          haversineMeters(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            rest.lat,
+            rest.lng
+          )
+        );
+        const effectiveLimit = 80 + Math.min(Math.max(acc, 0), 35);
+        setRestDistanceMeters(dist);
+        setGpsAccuracyMeters(acc || null);
+        if (dist > effectiveLimit) {
+          const msg = `You are ${dist}m away from ${rest.name}. Move within 80m of the counter to scan and pay.`;
+          setError(msg);
+          Alert.alert("Move Closer to Counter", msg);
+          return;
+        }
+      } catch {
+        const msg =
+          "Could not get a fresh GPS fix. Enable Location Services and retry.";
+        setError(msg);
+        Alert.alert("GPS Unavailable", msg);
+        return;
+      }
+    }
+
+    router.push({
+      pathname: "/(driver)/scan-qr",
+      params: { orderId: order.id },
+    });
   };
 
   const handleMarkReachedCustomer = async (order: DriverJob) => {
@@ -800,6 +958,21 @@ export default function DriverHomeScreen() {
                   </Pressable>
                 )}
 
+                <Text style={styles.distBadge}>
+                  {restDistanceMeters !== null
+                    ? `${restDistanceMeters}m away${
+                        devBypassEnabled ||
+                        restDistanceMeters <=
+                          80 + Math.min(Math.max(gpsAccuracyMeters ?? 0, 0), 35)
+                          ? " — within 80m"
+                          : " — move within 80m"
+                      }`
+                    : "Checking distance to restaurant..."}
+                  {gpsAccuracyMeters !== null && gpsAccuracyMeters > 0
+                    ? ` (±${gpsAccuracyMeters}m)`
+                    : ""}
+                </Text>
+
                 <Pressable
                   disabled={busyJobId !== null}
                   onPress={() => {
@@ -873,12 +1046,9 @@ export default function DriverHomeScreen() {
 
                 {activeOrder.status === "DRIVER_AT_RESTAURANT" && (
                   <Pressable
-                    onPress={() =>
-                      router.push({
-                        pathname: "/(driver)/scan-qr",
-                        params: { orderId: activeOrder.id },
-                      })
-                    }
+                    onPress={() => {
+                      void handleOpenScanQr(activeOrder);
+                    }}
                     style={styles.tealButtonRow}
                   >
                     <QrCode size={18} color={COLORS.white} />

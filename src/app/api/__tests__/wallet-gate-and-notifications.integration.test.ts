@@ -505,6 +505,7 @@ describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & R
           new Request(`http://localhost:3000/api/driver/jobs/${order1Id}/arrive`, {
             method: "POST",
             headers: await bearer(DRIVER),
+            body: JSON.stringify({ lat: REST_LAT, lng: REST_LNG }),
           }),
           { params: Promise.resolve({ id: order1Id }) }
         )

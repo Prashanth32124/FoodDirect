@@ -1,10 +1,137 @@
 import "server-only";
 
+import { haversineDistanceMeters } from "@/lib/geo";
 import {
   notifyCustomerDriverArrived,
   scheduleNonBlocking,
 } from "@/lib/push-notifications";
 import { createAdminClient } from "@/lib/supabase/admin";
+import type { OrderStatus } from "@/types/database";
+
+export const ACTIVE_DRIVER_ORDER_STATUSES: readonly OrderStatus[] = [
+  "CONFIRMED",
+  "DRIVER_ASSIGNED",
+  "DRIVER_AT_RESTAURANT",
+  "QR_SCANNED_PAID",
+  "OUT_FOR_DELIVERY",
+];
+
+export const MAX_RESTAURANT_ACCURACY_BUFFER_METERS = 35;
+
+export function getMaxRestaurantDistanceMeters(): number {
+  const parsed = Number(process.env.MAX_QR_DISTANCE_METERS ?? "80");
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 80;
+}
+
+/**
+ * Computes the effective restaurant geofence radius:
+ * `effectiveLimit = 80 + Math.min(Math.max(accuracy_meters || 0, 0), 35)` (max 115m).
+ */
+export function computeEffectiveRestaurantLimitMeters(
+  accuracyMeters?: number | null
+): number {
+  const base = getMaxRestaurantDistanceMeters();
+  const safeAccuracy =
+    typeof accuracyMeters === "number" &&
+    Number.isFinite(accuracyMeters) &&
+    accuracyMeters > 0
+      ? Math.round(accuracyMeters)
+      : 0;
+  return base + Math.min(safeAccuracy, MAX_RESTAURANT_ACCURACY_BUFFER_METERS);
+}
+
+export interface RestaurantGeofenceResult {
+  allowed: boolean;
+  distanceMeters: number;
+  accuracyMeters: number;
+  baseLimitMeters: number;
+  effectiveLimitMeters: number;
+  errorMessage: string | null;
+}
+
+export function evaluateRestaurantGeofence(params: {
+  driverLat: number;
+  driverLng: number;
+  restaurantLat: number;
+  restaurantLng: number;
+  restaurantName: string;
+  accuracyMeters?: number | null;
+  action?: "arrive" | "pickup_photo";
+}): RestaurantGeofenceResult {
+  const baseLimitMeters = getMaxRestaurantDistanceMeters();
+  const accuracyMeters =
+    typeof params.accuracyMeters === "number" &&
+    Number.isFinite(params.accuracyMeters) &&
+    params.accuracyMeters > 0
+      ? Math.round(params.accuracyMeters)
+      : 0;
+  const effectiveLimitMeters =
+    computeEffectiveRestaurantLimitMeters(accuracyMeters);
+  const distanceMeters = Math.round(
+    haversineDistanceMeters(
+      params.driverLat,
+      params.driverLng,
+      params.restaurantLat,
+      params.restaurantLng
+    )
+  );
+  const bypassGps =
+    process.env.BYPASS_GPS_FOR_LOCAL_DEV === "true" &&
+    process.env.NODE_ENV !== "production";
+
+  if (bypassGps || distanceMeters <= effectiveLimitMeters) {
+    return {
+      allowed: true,
+      distanceMeters,
+      accuracyMeters,
+      baseLimitMeters,
+      effectiveLimitMeters,
+      errorMessage: null,
+    };
+  }
+
+  const errorMessage =
+    params.action === "pickup_photo"
+      ? `You are ${distanceMeters}m away from ${params.restaurantName}. Move within ${baseLimitMeters}m of the restaurant to upload the pickup bill photo.`
+      : `You are ${distanceMeters}m away from ${params.restaurantName}. Move within ${baseLimitMeters}m of the restaurant to mark arrival.`;
+
+  return {
+    allowed: false,
+    distanceMeters,
+    accuracyMeters,
+    baseLimitMeters,
+    effectiveLimitMeters,
+    errorMessage,
+  };
+}
+
+export interface ActiveDriverOrderSummary {
+  id: string;
+  order_code: string;
+  status: OrderStatus;
+}
+
+/**
+ * Returns the driver's currently assigned non-terminal order, if any.
+ */
+export async function findActiveDriverOrder(
+  admin: ReturnType<typeof createAdminClient>,
+  driverId: string
+): Promise<ActiveDriverOrderSummary | null> {
+  const { data, error } = await admin
+    .from("orders")
+    .select("id, order_code, status")
+    .eq("driver_id", driverId)
+    .in("status", [...ACTIVE_DRIVER_ORDER_STATUSES])
+    .limit(1);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const row = (data ?? [])[0] as ActiveDriverOrderSummary | undefined;
+  return row ?? null;
+}
 
 export function getMaxHandoverDistanceMeters(): number {
   const parsed = Number(process.env.MAX_HANDOVER_DISTANCE_METERS ?? "50");

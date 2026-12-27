@@ -627,6 +627,7 @@ describe("Full-lifecycle multi-route integration suite", () => {
       new Request(`http://localhost:3000/api/driver/jobs/${orderId}/arrive`, {
         method: "POST",
         headers: await bearer(DRIVER),
+        body: JSON.stringify({ lat: REST_LAT, lng: REST_LNG }),
       }),
       { params: Promise.resolve({ id: orderId }) }
     );
@@ -856,6 +857,7 @@ describe("Full-lifecycle multi-route integration suite", () => {
       new Request(`http://localhost:3000/api/driver/jobs/${orderId}/arrive`, {
         method: "POST",
         headers: await bearer(DRIVER),
+        body: JSON.stringify({ lat: REST_LAT, lng: REST_LNG }),
       }),
       { params: Promise.resolve({ id: orderId }) }
     );

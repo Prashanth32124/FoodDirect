@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
-import { broadcastOrderEvent } from "@/lib/orders/driver-arrival";
+import {
+  broadcastOrderEvent,
+  evaluateRestaurantGeofence,
+} from "@/lib/orders/driver-arrival";
 import {
   notifyCustomerOutForDelivery,
   scheduleNonBlocking,
@@ -18,6 +21,7 @@ const pickupPhotoSchema = z.object({
   photo_data_url: z.string().trim().min(20),
   lat: z.number().finite().min(-90).max(90),
   lng: z.number().finite().min(-180).max(180),
+  accuracy_meters: z.number().finite().min(0).max(50000).optional(),
   capture_source: z.literal("LIVE_CAMERA", {
     message: "Live camera capture only — gallery uploads are disabled.",
   }),
@@ -68,7 +72,7 @@ export async function POST(request: Request, context: RouteContext) {
     const { data: orderData, error: fetchError } = await admin
       .from("orders")
       .select(
-        "id, order_code, customer_id, driver_id, status, qr_scanned_at, pickup_bill_photo_url"
+        "id, order_code, customer_id, restaurant_id, driver_id, status, qr_scanned_at, pickup_bill_photo_url"
       )
       .eq("id", validId.data)
       .maybeSingle();
@@ -84,6 +88,7 @@ export async function POST(request: Request, context: RouteContext) {
       id: string;
       order_code: string;
       customer_id?: string | null;
+      restaurant_id: string;
       driver_id: string | null;
       status: OrderStatus;
       qr_scanned_at?: string | null;
@@ -106,16 +111,58 @@ export async function POST(request: Request, context: RouteContext) {
 
     if (
       order.status !== "DRIVER_AT_RESTAURANT" &&
-      order.status !== "QR_SCANNED_PAID" &&
-      order.status !== "OUT_FOR_DELIVERY"
+      order.status !== "QR_SCANNED_PAID"
     ) {
       return NextResponse.json(
         {
           error:
-            "Order must be at the restaurant before uploading pickup bill photo.",
+            "Order must be in DRIVER_AT_RESTAURANT or QR_SCANNED_PAID state before uploading pickup bill photo.",
           code: "INVALID_ORDER_STATE",
         },
         { status: 409 }
+      );
+    }
+
+    const { data: restaurant, error: restError } = await admin
+      .from("restaurants")
+      .select("id, name, lat, lng")
+      .eq("id", order.restaurant_id)
+      .maybeSingle();
+
+    if (restError) {
+      return NextResponse.json(
+        { error: restError.message, code: "DB_ERROR" },
+        { status: 500 }
+      );
+    }
+
+    if (!restaurant) {
+      return NextResponse.json(
+        { error: "Restaurant not found.", code: "RESTAURANT_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    const geo = evaluateRestaurantGeofence({
+      driverLat: parsed.data.lat,
+      driverLng: parsed.data.lng,
+      restaurantLat: restaurant.lat as number,
+      restaurantLng: restaurant.lng as number,
+      restaurantName: restaurant.name as string,
+      accuracyMeters: parsed.data.accuracy_meters ?? 0,
+      action: "pickup_photo",
+    });
+
+    if (!geo.allowed) {
+      return NextResponse.json(
+        {
+          error: geo.errorMessage,
+          code: "OUTSIDE_RESTAURANT_GEOFENCE",
+          distance_meters: geo.distanceMeters,
+          accuracy_meters: geo.accuracyMeters,
+          max_distance_meters: geo.effectiveLimitMeters,
+        },
+        { status: 403 }
       );
     }
 
@@ -130,6 +177,9 @@ export async function POST(request: Request, context: RouteContext) {
       lat: parsed.data.lat,
       lng: parsed.data.lng,
       captured_at: capturedAtIso,
+      accuracy_meters: geo.accuracyMeters,
+      distance_meters: geo.distanceMeters,
+      effective_limit_meters: geo.effectiveLimitMeters,
     };
 
     // Only transition to OUT_FOR_DELIVERY once Counter QR payout has ALREADY settled (qr_scanned_at non-null / QR_SCANNED_PAID)
