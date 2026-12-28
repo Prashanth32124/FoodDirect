@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, BadgeCheck, MapPin, Zap } from "lucide-react";
 import { isDevAuthBypassAllowed } from "@/lib/dev-session";
+import { FSSAI_REG_NO } from "@/lib/support-constants";
 import { LoginClient } from "./login-client";
 
 export const metadata: Metadata = {
@@ -212,6 +213,9 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               Contact
             </Link>
           </nav>
+          <p className="mt-1.5 text-[11px] font-semibold text-[#111827]">
+            FSSAI Reg. No.: {FSSAI_REG_NO}
+          </p>
           <p className="mt-1.5 text-[11px] text-[#686B78]">
             © 2026 Food Direct. Owned and operated by MUDUNURI PRASHANTH.
           </p>

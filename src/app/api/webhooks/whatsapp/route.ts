@@ -20,8 +20,14 @@ interface MetaWebhookMessage {
 
 interface MetaWebhookPayload {
   entry?: Array<{
+    id?: string;
     changes?: Array<{
+      field?: string;
       value?: {
+        metadata?: {
+          display_phone_number?: string;
+          phone_number_id?: string;
+        };
         messages?: MetaWebhookMessage[];
       };
     }>;
@@ -92,9 +98,18 @@ export async function POST(request: Request) {
 
   const entries = Array.isArray(payload.entry) ? payload.entry : [];
   let totalMessages = 0;
+  const wabaIds = new Set<string>();
+  const phoneNumberIds = new Set<string>();
   for (const entry of entries) {
+    if (typeof entry.id === "string" && entry.id.trim()) {
+      wabaIds.add(entry.id.trim());
+    }
     const changes = Array.isArray(entry.changes) ? entry.changes : [];
     for (const change of changes) {
+      const pnid = change.value?.metadata?.phone_number_id;
+      if (typeof pnid === "string" && pnid.trim()) {
+        phoneNumberIds.add(pnid.trim());
+      }
       if (Array.isArray(change.value?.messages)) {
         totalMessages += change.value.messages.length;
       }
@@ -105,6 +120,8 @@ export async function POST(request: Request) {
     has_signature: true,
     entry_count: entries.length,
     message_count: totalMessages,
+    waba_ids: Array.from(wabaIds),
+    phone_number_ids: Array.from(phoneNumberIds),
   });
 
   const admin = createAdminClient();

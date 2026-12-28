@@ -8,6 +8,7 @@ import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
   ESCALATION_DESK_TEL,
+  FSSAI_REG_NO,
   PRIMARY_SUPPORT_PHONE,
   PRIMARY_SUPPORT_TEL,
 } from "@/lib/support-constants";
@@ -151,9 +152,14 @@ export function CustomerFooter() {
           </Link>
         </nav>
 
-        <p className="text-[11px] text-[#686B78]">
-          © 2026 Food Direct. Owned and operated by MUDUNURI PRASHANTH.
-        </p>
+        <div className="space-y-1 text-[11px] text-[#686B78]">
+          <p className="font-semibold text-[#111827]">
+            FSSAI Reg. No.: {FSSAI_REG_NO}
+          </p>
+          <p>
+            © 2026 Food Direct. Owned and operated by MUDUNURI PRASHANTH.
+          </p>
+        </div>
       </div>
     </footer>
   );

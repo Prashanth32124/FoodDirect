@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+import { FSSAI_REG_NO } from "@/lib/support-constants";
 
 interface LegalPageShellProps {
   title: string;
@@ -69,6 +70,9 @@ export function LegalPageShell({
               Contact Us
             </Link>
           </nav>
+          <p className="font-semibold text-foreground">
+            FSSAI Reg. No.: {FSSAI_REG_NO}
+          </p>
           <p>
             © 2026 Food Direct. Owned and operated by MUDUNURI PRASHANTH. &bull;
             Vijayawada, Andhra Pradesh, India

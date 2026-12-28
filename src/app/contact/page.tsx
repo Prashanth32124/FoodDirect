@@ -5,6 +5,7 @@ import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
   ESCALATION_DESK_TEL,
+  FSSAI_REG_NO,
   GRIEVANCE_OFFICER_EMAIL,
   isConfiguredEmail,
   PRIMARY_SUPPORT_PHONE,
@@ -32,6 +33,7 @@ export default function ContactPage() {
           <p>Legal Name: MUDUNURI PRASHANTH</p>
           <p>Trade Name: Food Direct</p>
           <p>Udyam Registration: UDYAM-AP-20-0125704</p>
+          <p>FSSAI Reg. No.: {FSSAI_REG_NO}</p>
         </div>
       </div>
 

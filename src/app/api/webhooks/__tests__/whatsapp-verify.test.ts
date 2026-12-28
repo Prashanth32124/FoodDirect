@@ -6,7 +6,9 @@ import { WHATSAPP_PHONE_CONFLICT_MESSAGE } from "@/lib/whatsapp-verify";
 
 const APP_SECRET = "test_whatsapp_app_secret_123456";
 const VERIFY_TOKEN = "test_whatsapp_verify_token_abc";
-const BUSINESS_NUMBER = "919999988888";
+const BUSINESS_NUMBER = "917671014294";
+const WABA_ID = "1212096011377665";
+const PHONE_NUMBER_ID = "1524077504125400";
 
 const REST_ID = "a1111111-1111-4111-8111-111111111101";
 const ITEM_ID = "b1111111-1111-4111-8111-111111110101";
@@ -302,17 +304,26 @@ function signMetaPayload(rawBody: string, secret = APP_SECRET): string {
   return `sha256=${hex}`;
 }
 
-function buildMetaIncomingTextPayload(from: string, textBody: string): string {
+function buildMetaIncomingTextPayload(
+  from: string,
+  textBody: string,
+  wabaId = WABA_ID,
+  phoneNumberId = PHONE_NUMBER_ID
+): string {
   return JSON.stringify({
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "12345",
+        id: wabaId,
         changes: [
           {
             field: "messages",
             value: {
               messaging_product: "whatsapp",
+              metadata: {
+                display_phone_number: BUSINESS_NUMBER,
+                phone_number_id: phoneNumberId,
+              },
               messages: [
                 {
                   from,
