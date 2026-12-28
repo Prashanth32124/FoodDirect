@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Headphones, MessageCircle, Phone } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
@@ -111,6 +112,13 @@ export function CustomerFooter() {
               <span>Escalation Desk</span>
             </a>
           </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <BrandLogo size={26} />
+          <span className="text-[13px] font-extrabold tracking-tight text-[#111827]">
+            Food Direct
+          </span>
         </div>
 
         <nav

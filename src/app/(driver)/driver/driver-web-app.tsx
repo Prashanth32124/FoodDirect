@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import {
   LiveCameraCapture,
   type CapturedPhotoPayload,
@@ -1553,9 +1554,7 @@ export function DriverWebApp({
       <header className="sticky top-0 z-20 border-b border-[#EAECEF] bg-white">
         <div className="mx-auto flex h-14 w-full max-w-md items-center justify-between gap-2 px-4 lg:max-w-5xl">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#00A859] text-white">
-              <Bike className="size-4" />
-            </span>
+            <BrandLogo size={32} priority />
             <div className="min-w-0">
               <p className="truncate text-[14px] font-extrabold tracking-tight text-[#111827]">
                 Food Direct Partner

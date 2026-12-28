@@ -19,6 +19,7 @@ import {
   Store,
   UtensilsCrossed,
 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { FoodImage } from "@/components/customer/FoodImage";
 import { VegNonVegIcon } from "@/components/customer/VegNonVegIcon";
 import { getDishVisualMeta } from "@/lib/food-catalog";
@@ -639,9 +640,7 @@ export function MerchantWebApp({
           {/* Row 1: Restaurant Name + Open/Closed Toggle + Actions */}
           <div className="flex h-16 items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#00A859] text-white">
-                <Store className="size-4" />
-              </span>
+              <BrandLogo size={36} priority />
               <div className="min-w-0">
                 {isMultiBranch ? (
                   <select

@@ -12,6 +12,7 @@ import {
 } from "lucide-react-native";
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -201,9 +202,10 @@ export default function LoginScreen() {
           <View style={styles.heroBanner}>
             <View style={styles.heroTopRow}>
               <View style={styles.brandRow}>
-                <View style={styles.logoMark}>
-                  <Text style={styles.logoText}>FD</Text>
-                </View>
+                <Image
+                  source={require("../../../assets/images/logo-mark.png")}
+                  style={styles.logoImage}
+                />
                 <Text style={styles.brandName}>Food Direct</Text>
               </View>
               <View style={styles.markupPill}>
@@ -486,18 +488,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  logoMark: {
-    width: 32,
-    height: 32,
+  logoImage: {
+    width: 36,
+    height: 36,
     borderRadius: 8,
-    backgroundColor: BRAND.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  logoText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "800",
   },
   brandName: {
     color: "#FFFFFF",

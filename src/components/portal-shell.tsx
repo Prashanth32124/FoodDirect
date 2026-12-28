@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -49,9 +50,10 @@ export function PortalShell({
         <div className="mx-auto flex h-14 max-w-md items-center justify-between px-4 md:max-w-3xl">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-primary-foreground/90 transition-colors hover:text-primary-foreground"
+            className="inline-flex items-center gap-2 text-sm font-medium text-primary-foreground/90 transition-colors hover:text-primary-foreground"
           >
             <ArrowLeft className="size-4" />
+            <BrandLogo size={24} />
             <span>Food Direct</span>
           </Link>
           <Badge className="bg-accent text-accent-foreground hover:bg-accent">

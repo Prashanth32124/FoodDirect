@@ -7,11 +7,13 @@ import {
   Lock,
   LogOut,
   MessageCircle,
+  Pencil,
   User,
   X,
 } from "lucide-react-native";
 import { Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
+import { EditProfileModal } from "@/components/EditProfileModal";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
 import { COLORS } from "@/lib/theme";
@@ -26,6 +28,7 @@ export function RoleHeaderRight({
   const router = useRouter();
   const { user, signOut, refreshMe } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
 
   const identityLabel = user?.full_name ?? user?.phone ?? "Guest";
@@ -82,7 +85,20 @@ export function RoleHeaderRight({
                 <Text style={styles.sheetName} numberOfLines={1}>
                   {user?.full_name || "Food Direct Account"}
                 </Text>
-                {user?.role === "customer" && !user.phone_verified ? (
+                {user ? (
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  setEditProfileOpen(true);
+                }}
+                style={styles.menuItem}
+              >
+                <Pencil size={18} color={COLORS.primary} />
+                <Text style={styles.menuItemText}>Edit Profile</Text>
+              </Pressable>
+            ) : null}
+
+            {user?.role === "customer" && !user.phone_verified ? (
                   <Text style={styles.unverifiedText}>Phone not verified</Text>
                 ) : (
                   <View style={styles.verifiedRow}>
@@ -102,6 +118,19 @@ export function RoleHeaderRight({
                 <X size={18} color={COLORS.primary} />
               </Pressable>
             </View>
+
+            {user ? (
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  setEditProfileOpen(true);
+                }}
+                style={styles.menuItem}
+              >
+                <Pencil size={18} color={COLORS.primary} />
+                <Text style={styles.menuItemText}>Edit Profile</Text>
+              </Pressable>
+            ) : null}
 
             {user?.role === "customer" && !user.phone_verified ? (
               <Pressable
@@ -175,6 +204,15 @@ export function RoleHeaderRight({
           </Pressable>
         </Pressable>
       </Modal>
+
+      <EditProfileModal
+        visible={editProfileOpen}
+        onClose={() => setEditProfileOpen(false)}
+        onVerifyPhone={() => {
+          setEditProfileOpen(false);
+          setPhoneVerifyOpen(true);
+        }}
+      />
 
       <WhatsAppVerifyModal
         visible={phoneVerifyOpen}

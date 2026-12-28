@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowLeft, Download, Loader2, Printer, ShieldCheck } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -108,9 +109,7 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
           {/* Navy Header */}
           <div className="bg-[#1B365D] px-6 py-6 text-center text-white">
             <div className="mb-2 flex items-center justify-center gap-2">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-[#0D9488] text-xs font-extrabold text-white">
-                FD
-              </span>
+              <BrandLogo size={34} />
               <span className="text-xl font-extrabold tracking-tight">
                 Food Direct
               </span>

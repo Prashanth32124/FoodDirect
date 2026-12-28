@@ -8,13 +8,32 @@ import {
 } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-const updateProfileSchema = z.object({
-  full_name: z
-    .string()
-    .trim()
-    .min(2, "Please enter at least 2 characters for your name.")
-    .max(80, "Name must be 80 characters or fewer."),
-});
+const IMMUTABLE_PHONE_FIELDS = new Set([
+  "phone",
+  "phone_number",
+  "phoneNumber",
+  "phone_verified",
+  "phone_verified_at",
+  "verified",
+]);
+
+const FORBIDDEN_PROFILE_FIELDS = new Set([
+  "id",
+  "role",
+  "is_active",
+  "email",
+  "created_at",
+]);
+
+const updateProfileSchema = z
+  .object({
+    full_name: z
+      .string()
+      .trim()
+      .min(2, "Please enter at least 2 characters for your name.")
+      .max(80, "Name must be 80 characters or fewer."),
+  })
+  .strict();
 
 export async function GET(request: Request) {
   try {
@@ -76,6 +95,34 @@ export async function PATCH(request: Request) {
       );
     }
 
+    if (rawBody === null || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { error: "Invalid request body.", code: "VALIDATION_ERROR" },
+        { status: 400 }
+      );
+    }
+
+    const bodyKeys = Object.keys(rawBody as Record<string, unknown>);
+    if (bodyKeys.some((key) => IMMUTABLE_PHONE_FIELDS.has(key))) {
+      return NextResponse.json(
+        {
+          error: "Verified phone number and verification status cannot be changed.",
+          code: "PHONE_IMMUTABLE",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (bodyKeys.some((key) => FORBIDDEN_PROFILE_FIELDS.has(key))) {
+      return NextResponse.json(
+        {
+          error: "Only your display name can be updated.",
+          code: "FORBIDDEN_FIELD",
+        },
+        { status: 400 }
+      );
+    }
+
     const parsed = updateProfileSchema.safeParse(rawBody);
     if (!parsed.success) {
       return NextResponse.json(
@@ -89,6 +136,9 @@ export async function PATCH(request: Request) {
     }
 
     let updatedFullName = parsed.data.full_name;
+    let preservedPhone = user.phone;
+    let preservedPhoneVerified = user.phone_verified;
+    let preservedPhoneVerifiedAt = user.phone_verified_at;
 
     if (isSupabaseAdminConfigured()) {
       const admin = createAdminClient();
@@ -96,7 +146,7 @@ export async function PATCH(request: Request) {
         .from("users")
         .update({ full_name: parsed.data.full_name })
         .eq("id", user.id)
-        .select("full_name")
+        .select("id, phone, full_name, role, is_active, phone_verified, phone_verified_at")
         .single();
 
       if (error) {
@@ -105,8 +155,40 @@ export async function PATCH(request: Request) {
           { status: 500 }
         );
       }
-      if (data && typeof data.full_name === "string") {
-        updatedFullName = data.full_name;
+      if (data) {
+        if (typeof data.full_name === "string") {
+          updatedFullName = data.full_name;
+        }
+        if (typeof data.phone === "string") {
+          preservedPhone = data.phone;
+        }
+        if (typeof data.phone_verified === "boolean") {
+          preservedPhoneVerified = data.phone_verified;
+        }
+        if (data.phone_verified_at === null || typeof data.phone_verified_at === "string") {
+          preservedPhoneVerifiedAt = data.phone_verified_at;
+        }
+      }
+
+      if (user.source === "supabase" && typeof admin.auth?.admin?.updateUserById === "function") {
+        try {
+          let existingMeta: Record<string, unknown> = {};
+          if (typeof admin.auth.admin.getUserById === "function") {
+            const { data: authData } = await admin.auth.admin.getUserById(user.id);
+            if (authData?.user?.user_metadata && typeof authData.user.user_metadata === "object") {
+              existingMeta = authData.user.user_metadata as Record<string, unknown>;
+            }
+          }
+          await admin.auth.admin.updateUserById(user.id, {
+            user_metadata: {
+              ...existingMeta,
+              full_name: updatedFullName,
+              name: updatedFullName,
+            },
+          });
+        } catch {
+          // Best-effort Auth metadata sync; never fail the profile name update
+        }
       }
     }
 
@@ -117,6 +199,9 @@ export async function PATCH(request: Request) {
         user: {
           ...user,
           full_name: updatedFullName,
+          phone: preservedPhone,
+          phone_verified: preservedPhoneVerified,
+          phone_verified_at: preservedPhoneVerifiedAt,
         },
         wallet,
       },

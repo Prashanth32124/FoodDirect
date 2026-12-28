@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, BadgeCheck, MapPin, Zap } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { isDevAuthBypassAllowed } from "@/lib/dev-session";
 import { FSSAI_REG_NO } from "@/lib/support-constants";
 import { LoginClient } from "./login-client";
@@ -86,9 +87,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             href="/"
             className="inline-flex items-center gap-2.5 text-white"
           >
-            <span className="flex size-10 items-center justify-center rounded-xl bg-[#00A859] text-sm font-extrabold tracking-tight text-white">
-              FD
-            </span>
+            <BrandLogo size={40} priority />
             <span className="text-xl font-extrabold tracking-tight">
               Food Direct
             </span>
@@ -161,9 +160,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
           <div className="absolute inset-x-0 bottom-0 px-5 pb-4">
             <div className="flex items-center gap-2">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-[#00A859] text-xs font-extrabold text-white">
-                FD
-              </span>
+              <BrandLogo size={32} priority />
               <span className="text-[18px] font-extrabold tracking-tight text-white">
                 Food Direct
               </span>

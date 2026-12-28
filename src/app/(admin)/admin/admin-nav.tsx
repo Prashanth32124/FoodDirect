@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Headphones, IndianRupee, ReceiptText, ShieldCheck, Store } from "lucide-react";
+import { Headphones, IndianRupee, ReceiptText, Store } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { AdminSignOutButton } from "./sign-out-button";
 
 const NAV_ITEMS = [
@@ -20,9 +21,7 @@ export function AdminNav() {
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4">
         <div className="flex items-center gap-3 overflow-x-auto">
           <Link href="/" className="inline-flex shrink-0 items-center gap-2">
-            <span className="flex size-7 items-center justify-center rounded-lg bg-[#00A859] text-white">
-              <ShieldCheck className="size-4" />
-            </span>
+            <BrandLogo size={28} />
             <span className="text-[14px] font-extrabold text-[#111827]">
               Food Direct
             </span>

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { FSSAI_REG_NO } from "@/lib/support-constants";
 
 interface LegalPageShellProps {
@@ -18,9 +19,7 @@ export function LegalPageShell({
       <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4">
           <Link href="/" className="flex items-center gap-2">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-xs font-extrabold text-primary-foreground">
-              FD
-            </span>
+            <BrandLogo size={32} priority />
             <span className="text-base font-bold tracking-tight text-primary">
               Food Direct
             </span>

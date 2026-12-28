@@ -17,6 +17,7 @@ import {
   MessageCircle,
   Minus,
   Navigation,
+  Pencil,
   Phone,
   Plus,
   ReceiptText,
@@ -29,8 +30,10 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { ActiveOrderStickyBanner } from "@/components/customer/ActiveOrderStickyBanner";
 import { CravingCarousel } from "@/components/customer/CravingCarousel";
+import { EditProfileModal } from "@/components/customer/EditProfileModal";
 import { FilterPills, type FilterKey } from "@/components/customer/FilterPills";
 import { HelpSupportModal } from "@/components/customer/HelpSupportModal";
 import { LiveOrderMap } from "@/components/customer/LiveOrderMap";
@@ -445,6 +448,7 @@ export function CustomerWebApp({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsWarning, setGpsWarning] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
   const [phoneVerifyReason, setPhoneVerifyReason] = useState<
     "checkout" | "profile"
@@ -2272,30 +2276,43 @@ export function CustomerWebApp({
       {/* Sticky Compact Header */}
       <header className="sticky top-0 z-30 border-b border-[#EAECEF] bg-white">
         <div className="mx-auto w-full max-w-md px-4 md:max-w-5xl">
-          {/* Row 1: Delivery Location Selector (Left) + Profile Icon (Right) */}
+          {/* Row 1: Brand Logo + Delivery Location Selector (Left) + Profile Icon (Right) */}
           <div className="flex h-14 items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={openLocationPicker}
-              className="flex min-w-0 items-center gap-2 text-left focus:outline-none"
-            >
-              <MapPin className="size-5 shrink-0 fill-[#00A859] text-[#00A859]" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1">
-                  <span className="truncate text-[15px] font-extrabold tracking-tight text-[#111827]">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Link
+                href="/"
+                onClick={() => {
+                  setSelectedRest(null);
+                  setTab("explore");
+                }}
+                aria-label="Food Direct Home"
+                className="shrink-0"
+              >
+                <BrandLogo size={32} priority />
+              </Link>
+              <button
+                type="button"
+                onClick={openLocationPicker}
+                className="flex min-w-0 items-center gap-1.5 text-left focus:outline-none"
+              >
+                <MapPin className="size-4 shrink-0 fill-[#00A859] text-[#00A859]" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1">
+                    <span className="truncate text-[15px] font-extrabold tracking-tight text-[#111827]">
+                      {detectedLocation
+                        ? detectedLocation.area
+                        : "Set Delivery Location"}
+                    </span>
+                    <ChevronDown className="size-4 shrink-0 text-[#111827]" />
+                  </div>
+                  <p className="truncate text-[11px] font-medium text-[#686B78]">
                     {detectedLocation
-                      ? detectedLocation.area
-                      : "Set Delivery Location"}
-                  </span>
-                  <ChevronDown className="size-4 shrink-0 text-[#111827]" />
+                      ? composeFullAddress(detectedLocation)
+                      : "Tap to detect GPS or choose delivery area"}
+                  </p>
                 </div>
-                <p className="truncate text-[11px] font-medium text-[#686B78]">
-                  {detectedLocation
-                    ? composeFullAddress(detectedLocation)
-                    : "Tap to detect GPS or choose delivery area"}
-                </p>
-              </div>
-            </button>
+              </button>
+            </div>
 
             <div className="flex shrink-0 items-center gap-2">
               {authLoaded && me && (
@@ -2380,6 +2397,17 @@ export function CustomerWebApp({
                             </p>
                           )}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setEditProfileOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <Pencil className="size-4 text-[#00A859]" />
+                          <span>Edit Profile</span>
+                        </button>
                         {me.user.phone_verified === false && (
                           <button
                             type="button"
@@ -4627,6 +4655,35 @@ export function CustomerWebApp({
           </div>
         </div>
       )}
+
+      {/* Edit Profile Modal (Name editable, Phone strictly locked) */}
+      <EditProfileModal
+        open={editProfileOpen}
+        user={me?.user ?? null}
+        onClose={() => setEditProfileOpen(false)}
+        onSaved={async (updated) => {
+          setMe((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    full_name: updated.full_name,
+                    phone: updated.phone || prev.user.phone,
+                    phone_verified:
+                      updated.phone_verified ?? prev.user.phone_verified,
+                  },
+                }
+              : prev
+          );
+          await loadMe();
+        }}
+        onVerifyPhone={() => {
+          setEditProfileOpen(false);
+          setPhoneVerifyReason("profile");
+          setPhoneVerifyOpen(true);
+        }}
+      />
 
       {/* Zero-Cost Reverse WhatsApp Phone Verification Modal */}
       <WhatsAppVerifyModal

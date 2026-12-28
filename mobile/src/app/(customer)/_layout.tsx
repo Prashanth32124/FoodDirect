@@ -7,7 +7,7 @@ import {
   UtensilsCrossed,
   Wallet,
 } from "lucide-react-native";
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ActiveOrderStickyBanner } from "@/components/ActiveOrderStickyBanner";
@@ -79,7 +79,14 @@ function CustomerHeader({
     <View style={styles.headerWrapper}>
       <View style={[styles.headerBar, { paddingTop: insets.top }]}>
         <View style={styles.headerLeft}>
-          {showBack ? <HeaderBackButton /> : null}
+          {showBack ? (
+            <HeaderBackButton />
+          ) : (
+            <Image
+              source={require("../../../assets/images/logo-mark.png")}
+              style={styles.headerLogo}
+            />
+          )}
           <Text style={styles.headerTitle} numberOfLines={1}>
             {title}
           </Text>
@@ -289,6 +296,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     flex: 1,
+  },
+  headerLogo: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
   },
   headerTitle: {
     color: COLORS.white,

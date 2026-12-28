@@ -8,10 +8,10 @@ import {
   IndianRupee,
   Menu,
   ReceiptText,
-  ShieldCheck,
   Store,
   X,
 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-logo";
 import { AdminSignOutButton } from "./sign-out-button";
 
 const NAV_ITEMS = [
@@ -36,9 +36,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col bg-white">
       <div className="flex h-16 items-center gap-2.5 border-b border-[#EAECEF] px-5">
-        <span className="flex size-8 items-center justify-center rounded-lg bg-[#00A859] text-white">
-          <ShieldCheck className="size-4" />
-        </span>
+        <BrandLogo size={32} />
         <div className="min-w-0">
           <p className="truncate text-[14px] font-extrabold tracking-tight text-[#111827]">
             Food Direct
@@ -109,9 +107,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Collapsible Top Header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#EAECEF] bg-white px-4 lg:hidden">
         <div className="flex items-center gap-2">
-          <span className="flex size-8 items-center justify-center rounded-lg bg-[#00A859] text-white">
-            <ShieldCheck className="size-4" />
-          </span>
+          <BrandLogo size={32} />
           <span className="text-[14px] font-extrabold tracking-tight text-[#111827]">
             Food Direct Ops
           </span>
