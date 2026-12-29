@@ -83,18 +83,34 @@ export default function DriverEarningsScreen() {
   const balancePaise = data?.cached_balance_paise ?? authWallet.cached_balance_paise;
   const ledger = data?.ledger ?? [];
 
+  const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
   let deliveryEarningsPaise = 0;
   let deliveryCount = 0;
+  let todayEarningsPaise = 0;
+  let todayTrips = 0;
   let travelCompPaise = 0;
   let travelCompCount = 0;
 
   for (const entry of ledger) {
+    const entryIst = new Date(new Date(entry.created_at).getTime() + 5.5 * 3600 * 1000)
+      .toISOString()
+      .slice(0, 10);
     if (entry.entry_type === "DRIVER_EARNING") {
       deliveryEarningsPaise += entry.amount_paise;
       deliveryCount += 1;
+      if (entryIst === todayIst) {
+        todayEarningsPaise += entry.amount_paise;
+        todayTrips += 1;
+      }
     } else if (entry.entry_type === "TRAVEL_COMP") {
       travelCompPaise += entry.amount_paise;
       travelCompCount += 1;
+      if (entryIst === todayIst) {
+        todayEarningsPaise += entry.amount_paise;
+      }
     }
   }
 
@@ -126,7 +142,16 @@ export default function DriverEarningsScreen() {
 
         <View style={styles.splitRow}>
           <View style={[styles.splitTile, styles.splitTileDelivery]}>
-            <Text style={styles.splitLabel}>Delivery Earnings</Text>
+            <Text style={styles.splitLabel}>Today&apos;s Earnings (IST)</Text>
+            <Text style={[styles.splitAmount, { color: COLORS.success }]}>
+              {formatINR(todayEarningsPaise)}
+            </Text>
+            <Text style={styles.splitCount}>
+              {todayTrips} {todayTrips === 1 ? "trip" : "trips"} today
+            </Text>
+          </View>
+          <View style={[styles.splitTile, styles.splitTileDelivery]}>
+            <Text style={styles.splitLabel}>All Delivery Fees</Text>
             <Text style={[styles.splitAmount, { color: COLORS.accent }]}>
               {formatINR(deliveryEarningsPaise)}
             </Text>
@@ -134,15 +159,17 @@ export default function DriverEarningsScreen() {
               {deliveryCount} {deliveryCount === 1 ? "trip" : "trips"}
             </Text>
           </View>
-          <View style={[styles.splitTile, styles.splitTileComp]}>
-            <Text style={styles.splitLabel}>Travel Compensation</Text>
-            <Text style={[styles.splitAmount, { color: COLORS.warning }]}>
-              {formatINR(travelCompPaise)}
-            </Text>
-            <Text style={styles.splitCount}>
-              {travelCompCount} {travelCompCount === 1 ? "cancel" : "cancels"}
-            </Text>
-          </View>
+        </View>
+
+        <View style={[styles.splitTile, styles.splitTileComp]}>
+          <Text style={styles.splitLabel}>Travel Compensation</Text>
+          <Text style={[styles.splitAmount, { color: COLORS.pink }]}>
+            {formatINR(travelCompPaise)}
+          </Text>
+          <Text style={styles.splitCount}>
+            {travelCompCount}{" "}
+            {travelCompCount === 1 ? "cancelled trip" : "cancelled trips"}
+          </Text>
         </View>
 
         <View style={styles.card}>
@@ -209,14 +236,22 @@ export default function DriverEarningsScreen() {
                             : styles.badgeTextNeutral,
                       ]}
                     >
-                      {entry.entry_type}
+                      {isDelivery
+                        ? "Settled"
+                        : isTravelComp
+                          ? "Cancelled w/ Travel Comp"
+                          : entry.entry_type === "CREDIT"
+                            ? "Credited"
+                            : entry.entry_type === "RELEASE"
+                              ? "Released"
+                              : "Pending"}
                     </Text>
                   </View>
                   <Text
                     style={[
                       styles.entryAmount,
-                      isDelivery && { color: COLORS.accent },
-                      isTravelComp && { color: COLORS.warning },
+                      isDelivery && { color: COLORS.success },
+                      isTravelComp && { color: COLORS.pink },
                     ]}
                   >
                     {entry.entry_type === "DEBIT" || entry.entry_type === "HOLD"

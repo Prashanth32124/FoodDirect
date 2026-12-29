@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Pencil,
   ShieldCheck,
+  Shield,
   ShoppingBag,
   Store,
   Trash2,
@@ -32,14 +33,17 @@ import { DeleteAccountModal } from "@/components/DeleteAccountModal";
 import { EditProfileModal } from "@/components/EditProfileModal";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
+import { FSSAI_REG_NO, PRIVACY_URL, TERMS_URL } from "@/lib/support";
 import { COLORS } from "@/lib/theme";
 
 export function RoleHeaderRight({
   onOpenHelp,
   logoutBlockedReason,
+  variant = "dark",
 }: {
   onOpenHelp?: () => void;
   logoutBlockedReason?: string | null;
+  variant?: "dark" | "light";
 }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -71,15 +75,22 @@ export function RoleHeaderRight({
     }
   };
 
+  const isLight = variant === "light";
+  const isAdmin =
+    user?.admin_role === "ADMIN" || user?.admin_role === "SUPER_ADMIN";
+
   return (
     <View style={styles.container}>
       <Pressable
         onPress={() => setMenuOpen(true)}
-        style={styles.identityBtn}
+        style={[styles.identityBtn, isLight && styles.identityBtnLight]}
         accessibilityLabel="Account menu"
       >
-        <User size={13} color={COLORS.white} />
-        <Text style={styles.identity} numberOfLines={1}>
+        <User size={13} color={isLight ? COLORS.primary : COLORS.white} />
+        <Text
+          style={[styles.identity, isLight && styles.identityLight]}
+          numberOfLines={1}
+        >
           {identityLabel}
         </Text>
       </Pressable>
@@ -168,6 +179,19 @@ export function RoleHeaderRight({
                     <Text style={styles.menuItemText}>Restaurant Partner</Text>
                     <Text style={styles.statusPill}>{user.merchant_status}</Text>
                   </Pressable>
+                  {isAdmin ? (
+                    <Pressable
+                      onPress={() => {
+                        setMenuOpen(false);
+                        router.replace("/(admin)");
+                      }}
+                      style={[styles.menuItem, styles.adminItem]}
+                    >
+                      <Shield size={18} color={COLORS.white} />
+                      <Text style={styles.adminItemText}>Admin Console</Text>
+                      <Text style={styles.adminPill}>{user.admin_role}</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -228,14 +252,23 @@ export function RoleHeaderRight({
               <Pressable
                 onPress={() => {
                   setMenuOpen(false);
-                  void Linking.openURL(
-                    "https://food-direct-rosy.vercel.app/privacy"
-                  );
+                  void Linking.openURL(PRIVACY_URL);
                 }}
                 style={styles.menuItem}
               >
                 <ShieldCheck size={18} color={COLORS.accent} />
                 <Text style={styles.menuItemText}>Privacy Policy</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setMenuOpen(false);
+                  void Linking.openURL(TERMS_URL);
+                }}
+                style={styles.menuItem}
+              >
+                <FileText size={18} color={COLORS.textMuted} />
+                <Text style={styles.menuItemText}>Terms &amp; Conditions</Text>
               </Pressable>
 
               {user ? (
@@ -293,6 +326,10 @@ export function RoleHeaderRight({
                   {logoutBlockedReason ? "Sign Out (Locked)" : "Sign Out"}
                 </Text>
               </Pressable>
+
+              <Text style={styles.fssaiFoot}>
+                FSSAI Reg. No.: {FSSAI_REG_NO}
+              </Text>
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -341,11 +378,19 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.16)",
     maxWidth: 145,
   },
+  identityBtnLight: {
+    backgroundColor: COLORS.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
   identity: {
     color: "rgba(255,255,255,0.95)",
     fontSize: 11,
     fontWeight: "700",
     flexShrink: 1,
+  },
+  identityLight: {
+    color: COLORS.primary,
   },
   backdrop: {
     flex: 1,
@@ -416,6 +461,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 999,
+  },
+  adminItem: {
+    backgroundColor: COLORS.primary,
+  },
+  adminItemText: {
+    flex: 1,
+    color: COLORS.white,
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  adminPill: {
+    fontSize: 9,
+    fontWeight: "800",
+    color: COLORS.primary,
+    backgroundColor: COLORS.accentLight,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  fssaiFoot: {
+    fontSize: 10,
+    color: COLORS.textSubtle,
+    textAlign: "center",
+    fontWeight: "600",
+    paddingTop: 6,
   },
   verifyItem: { backgroundColor: "rgba(37,211,102,0.12)" },
   verifyItemText: { color: "#128C7E", fontSize: 14, fontWeight: "800" },

@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  BadgePercent,
   Clock,
   Minus,
   Plus,
   Search,
   ShoppingBag,
+  Star,
   X,
 } from "lucide-react-native";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -22,8 +22,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { VegNonVegIcon } from "@/components/VegNonVegIcon";
 import { useCart } from "@/context/CartContext";
 import { apiGet } from "@/lib/api";
+import {
+  getDishVisualMeta,
+  getRestaurantVisualMeta,
+} from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
 import { COLORS } from "@/lib/theme";
 
@@ -58,7 +63,10 @@ type MenuPayload = z.infer<typeof restaurantMenuSchema>;
 type MenuItem = MenuPayload["menu_items"][number];
 
 export default function RestaurantMenuScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, under99: under99Param } = useLocalSearchParams<{
+    id: string;
+    under99?: string;
+  }>();
   const router = useRouter();
   const {
     addItem,
@@ -72,8 +80,13 @@ export default function RestaurantMenuScreen() {
   const [payload, setPayload] = useState<MenuPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [vegOnly, setVegOnly] = useState(false);
+  const [dietFilter, setDietFilter] = useState<"all" | "veg" | "nonveg">("all");
+  const [under99Only, setUnder99Only] = useState(under99Param === "1");
   const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    setUnder99Only(under99Param === "1");
+  }, [under99Param]);
 
   const loadMenu = useCallback(async () => {
     if (!id) return;
@@ -97,12 +110,26 @@ export default function RestaurantMenuScreen() {
     void loadMenu();
   }, [loadMenu]);
 
+  const hasNonVeg = useMemo(
+    () => (payload?.menu_items ?? []).some((i) => !i.is_veg),
+    [payload?.menu_items]
+  );
+
+  const categories = useMemo(
+    () =>
+      [...new Set((payload?.menu_items ?? []).map((i) => i.category))],
+    [payload?.menu_items]
+  );
+
   const groupedCategories = useMemo(() => {
     const items = payload?.menu_items ?? [];
     const q = search.trim().toLowerCase();
 
     const filtered = items.filter((item) => {
-      if (vegOnly && !item.is_veg) return false;
+      const price = item.display_price_paise ?? item.dine_in_price_paise;
+      if (dietFilter === "veg" && !item.is_veg) return false;
+      if (dietFilter === "nonveg" && item.is_veg) return false;
+      if (under99Only && price > 9900) return false;
       if (
         q &&
         !item.name.toLowerCase().includes(q) &&
@@ -120,12 +147,12 @@ export default function RestaurantMenuScreen() {
       groups.set(item.category, list);
     }
     return [...groups.entries()];
-  }, [payload?.menu_items, search, vegOnly]);
+  }, [payload?.menu_items, search, dietFilter, under99Only]);
 
   if (loading) {
     return (
       <SafeAreaView style={styles.centerState} edges={["left", "right", "bottom"]}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
+        <ActivityIndicator size="large" color={COLORS.accent} />
         <Text style={styles.mutedText}>Loading verified dine-in menu...</Text>
       </SafeAreaView>
     );
@@ -148,6 +175,13 @@ export default function RestaurantMenuScreen() {
   }
 
   const { restaurant } = payload;
+  const visual = getRestaurantVisualMeta({
+    id: restaurant.id,
+    name: restaurant.name,
+    categories,
+  });
+  const etaMin = Math.max(15, restaurant.avg_prep_mins);
+  const etaMax = etaMin + 10;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["left", "right", "bottom"]}>
@@ -156,71 +190,128 @@ export default function RestaurantMenuScreen() {
           styles.content,
           itemCount > 0 && styles.contentWithStickyBar,
         ]}
+        keyboardShouldPersistTaps="handled"
       >
-        {/* Restaurant Header Card */}
+        {/* Compact White Restaurant Header Card (matches web RestaurantMenuView) */}
         <View style={styles.headerCard}>
-          <View style={styles.verifiedPill}>
-            <BadgePercent size={12} color={COLORS.white} />
-            <Text style={styles.verifiedPillText}>
-              ₹0 Markup • Verified Dine-In Menu
-            </Text>
+          <View style={styles.headerTopRow}>
+            <View style={styles.flex}>
+              <Text style={styles.restName}>{restaurant.name}</Text>
+              <Text style={styles.cuisinesText}>{visual.cuisines}</Text>
+              <View style={styles.metaRow}>
+                <Clock size={12} color={COLORS.textMuted} />
+                <Text style={styles.metaText}>
+                  {restaurant.area} • {etaMin}-{etaMax} mins
+                </Text>
+              </View>
+            </View>
+            <View style={styles.ratingBox}>
+              <View style={styles.ratingTop}>
+                <Text style={styles.ratingValue}>{visual.rating}</Text>
+                <Star size={11} color={COLORS.white} fill={COLORS.white} />
+              </View>
+              <Text style={styles.ratingCount}>{visual.ratingCount}</Text>
+            </View>
           </View>
-          <Text style={styles.restName}>{restaurant.name}</Text>
-          <Text style={styles.restAddress}>{restaurant.address}</Text>
-          <View style={styles.metaRow}>
-            <View style={styles.metaItem}>
-              <Clock size={14} color={COLORS.accent} />
-              <Text style={styles.metaText}>
-                ~{restaurant.avg_prep_mins} mins prep
+
+          <View style={styles.pillRow}>
+            <View style={styles.greenPill}>
+              <Text style={styles.greenPillText}>
+                Exact Restaurant Menu Prices
               </Text>
             </View>
-            <View
-              style={[
-                styles.statusBadge,
-                restaurant.is_open ? styles.statusOpen : styles.statusClosed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.statusText,
-                  restaurant.is_open
-                    ? styles.statusTextOpen
-                    : styles.statusTextClosed,
-                ]}
-              >
-                {restaurant.is_open ? "Open Now" : "Closed"}
-              </Text>
+            <View style={styles.pinkPill}>
+              <Text style={styles.pinkPillText}>₹0 Platform Fee</Text>
             </View>
+            {!restaurant.is_open ? (
+              <View style={styles.closedPill}>
+                <Text style={styles.closedPillText}>Currently Closed</Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
-        {/* Search & Veg-only Controls */}
-        <View style={styles.filterRow}>
-          <View style={styles.searchBox}>
-            <Search size={15} color={COLORS.textMuted} />
-            <TextInput
-              value={search}
-              onChangeText={setSearch}
-              placeholder="Search dishes..."
-              placeholderTextColor={COLORS.textMuted}
-              style={styles.searchInput}
-            />
-            {search.length > 0 && (
-              <Pressable onPress={() => setSearch("")}>
-                <X size={15} color={COLORS.textMuted} />
-              </Pressable>
-            )}
-          </View>
-          <View style={styles.vegToggle}>
-            <Text style={styles.vegLabel}>Veg</Text>
-            <Switch
-              value={vegOnly}
-              onValueChange={setVegOnly}
-              trackColor={{ false: COLORS.inputBorder, true: "#16A34A" }}
-              thumbColor={COLORS.white}
-            />
-          </View>
+        {/* Search & Filter Pills */}
+        <View style={styles.searchBox}>
+          <Search size={15} color={COLORS.textMuted} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search in menu..."
+            placeholderTextColor={COLORS.textSubtle}
+            style={styles.searchInput}
+          />
+          {search.length > 0 && (
+            <Pressable onPress={() => setSearch("")}>
+              <X size={15} color={COLORS.textMuted} />
+            </Pressable>
+          )}
         </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterPillsRow}
+        >
+          <Pressable
+            onPress={() =>
+              setDietFilter((prev) => (prev === "veg" ? "all" : "veg"))
+            }
+            style={[
+              styles.filterPill,
+              dietFilter === "veg" && styles.filterPillVegActive,
+            ]}
+          >
+            <VegNonVegIcon isVeg size={13} />
+            <Text
+              style={[
+                styles.filterPillText,
+                dietFilter === "veg" && styles.filterPillTextWhite,
+              ]}
+            >
+              Veg
+            </Text>
+          </Pressable>
+
+          {hasNonVeg ? (
+            <Pressable
+              onPress={() =>
+                setDietFilter((prev) => (prev === "nonveg" ? "all" : "nonveg"))
+              }
+              style={[
+                styles.filterPill,
+                dietFilter === "nonveg" && styles.filterPillNonVegActive,
+              ]}
+            >
+              <VegNonVegIcon isVeg={false} size={13} />
+              <Text
+                style={[
+                  styles.filterPillText,
+                  dietFilter === "nonveg" && styles.filterPillTextWhite,
+                ]}
+              >
+                Non-Veg
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            onPress={() => setUnder99Only((prev) => !prev)}
+            style={[
+              styles.filterPill,
+              under99Only && styles.filterPillPinkActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.filterPillText,
+                under99Only && styles.filterPillTextWhite,
+              ]}
+            >
+              Under ₹99
+            </Text>
+          </Pressable>
+        </ScrollView>
 
         {/* Category-grouped Menu */}
         {groupedCategories.length === 0 ? (
@@ -240,7 +331,10 @@ export default function RestaurantMenuScreen() {
                   cartRestaurant?.id === restaurant.id
                     ? getItemQty(item.id)
                     : 0;
+                const pricePaise =
+                  item.display_price_paise ?? item.dine_in_price_paise;
                 const disabled = !item.is_available || !restaurant.is_open;
+                const dishVisual = getDishVisualMeta(item);
 
                 return (
                   <View
@@ -251,81 +345,90 @@ export default function RestaurantMenuScreen() {
                     ]}
                   >
                     <View style={styles.itemInfo}>
-                      <View style={styles.itemTitleRow}>
-                        <View
-                          style={[
-                            styles.dietDot,
-                            {
-                              borderColor: item.is_veg ? "#16A34A" : "#DC2626",
-                            },
-                          ]}
-                        >
-                          <View
-                            style={[
-                              styles.dietDotInner,
-                              {
-                                backgroundColor: item.is_veg
-                                  ? "#16A34A"
-                                  : "#DC2626",
-                              },
-                            ]}
-                          />
-                        </View>
-                        <Text style={styles.itemName}>{item.name}</Text>
+                      <View style={styles.itemBadgeLine}>
+                        <VegNonVegIcon isVeg={item.is_veg} size={14} />
+                        {dishVisual.isBestseller ? (
+                          <View style={styles.bestsellerRow}>
+                            <Star
+                              size={11}
+                              color={COLORS.amber}
+                              fill={COLORS.amber}
+                            />
+                            <Text style={styles.bestsellerText}>
+                              Bestseller
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
+                      <Text style={styles.itemName}>{item.name}</Text>
                       <Text style={styles.itemPrice}>
-                        {formatINR(item.display_price_paise ?? item.dine_in_price_paise)}
+                        {formatINR(pricePaise)}
+                      </Text>
+                      <Text style={styles.itemDesc} numberOfLines={2}>
+                        {dishVisual.description}
                       </Text>
                     </View>
 
-                    {!item.is_available ? (
-                      <View style={styles.outOfStockBadge}>
-                        <Text style={styles.outOfStockText}>Out of Stock</Text>
-                      </View>
-                    ) : qty === 0 ? (
-                      <Pressable
-                        disabled={disabled}
-                        onPress={() =>
-                          addItem(
-                            {
-                              id: restaurant.id,
-                              name: restaurant.name,
-                              area: restaurant.area,
-                            },
-                            {
-                              menu_item_id: item.id,
-                              name: item.name,
-                              category: item.category,
-                              is_veg: item.is_veg,
-                              dine_in_price_paise:
-                                item.display_price_paise ?? item.dine_in_price_paise,
-                            }
-                          )
-                        }
+                    {/* Right Column: Dish Image + Overlapping ADD / Stepper / Sold Out */}
+                    <View style={styles.dishImgCol}>
+                      <Image
+                        source={dishVisual.source}
                         style={[
-                          styles.addBtn,
-                          disabled && styles.btnDisabled,
+                          styles.dishImg,
+                          !item.is_available && styles.dishImgSoldOut,
                         ]}
-                      >
-                        <Text style={styles.addBtnText}>ADD</Text>
-                      </Pressable>
-                    ) : (
-                      <View style={styles.stepper}>
-                        <Pressable
-                          onPress={() => updateQty(item.id, qty - 1)}
-                          style={styles.stepperBtn}
-                        >
-                          <Minus size={14} color={COLORS.white} />
-                        </Pressable>
-                        <Text style={styles.stepperQty}>{qty}</Text>
-                        <Pressable
-                          onPress={() => updateQty(item.id, qty + 1)}
-                          style={styles.stepperBtn}
-                        >
-                          <Plus size={14} color={COLORS.white} />
-                        </Pressable>
+                        resizeMode="cover"
+                      />
+                      <View style={styles.addBtnWrap}>
+                        {!item.is_available ? (
+                          <View style={styles.soldOutBadge}>
+                            <Text style={styles.soldOutText}>Sold Out</Text>
+                          </View>
+                        ) : qty === 0 ? (
+                          <Pressable
+                            disabled={disabled}
+                            onPress={() =>
+                              addItem(
+                                {
+                                  id: restaurant.id,
+                                  name: restaurant.name,
+                                  area: restaurant.area,
+                                },
+                                {
+                                  menu_item_id: item.id,
+                                  name: item.name,
+                                  category: item.category,
+                                  is_veg: item.is_veg,
+                                  dine_in_price_paise: pricePaise,
+                                }
+                              )
+                            }
+                            style={[
+                              styles.addBtn,
+                              disabled && styles.btnDisabled,
+                            ]}
+                          >
+                            <Text style={styles.addBtnText}>ADD</Text>
+                          </Pressable>
+                        ) : (
+                          <View style={styles.stepper}>
+                            <Pressable
+                              onPress={() => updateQty(item.id, qty - 1)}
+                              style={styles.stepperBtn}
+                            >
+                              <Minus size={13} color={COLORS.white} />
+                            </Pressable>
+                            <Text style={styles.stepperQty}>{qty}</Text>
+                            <Pressable
+                              onPress={() => updateQty(item.id, qty + 1)}
+                              style={styles.stepperBtn}
+                            >
+                              <Plus size={13} color={COLORS.white} />
+                            </Pressable>
+                          </View>
+                        )}
                       </View>
-                    )}
+                    </View>
                   </View>
                 );
               })}
@@ -334,8 +437,8 @@ export default function RestaurantMenuScreen() {
         )}
       </ScrollView>
 
-      {/* Sticky Bottom Cart Bar */}
-      {itemCount > 0 && (
+      {/* Sticky Bottom Cart Bar (Emerald #00A859 matching web) */}
+      {itemCount > 0 && cartRestaurant && (
         <View style={styles.stickyFooter}>
           <Pressable
             onPress={() => router.push("/(customer)/checkout")}
@@ -343,12 +446,17 @@ export default function RestaurantMenuScreen() {
           >
             <View style={styles.viewCartLeft}>
               <ShoppingBag size={18} color={COLORS.white} />
-              <Text style={styles.viewCartText}>
-                View Cart • {itemCount} {itemCount === 1 ? "item" : "items"} •{" "}
-                {formatINR(estimatedSubtotalPaise)}
-              </Text>
+              <View>
+                <Text style={styles.viewCartText}>
+                  {itemCount} {itemCount === 1 ? "item" : "items"} |{" "}
+                  {formatINR(estimatedSubtotalPaise)}
+                </Text>
+                <Text style={styles.viewCartSub} numberOfLines={1}>
+                  {cartRestaurant.name}
+                </Text>
+              </View>
             </View>
-            <Text style={styles.viewCartArrow}>→</Text>
+            <Text style={styles.viewCartArrow}>View Cart →</Text>
           </Pressable>
         </View>
       )}
@@ -359,11 +467,12 @@ export default function RestaurantMenuScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: COLORS.background,
   },
+  flex: { flex: 1 },
   centerState: {
     flex: 1,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: COLORS.background,
     alignItems: "center",
     justifyContent: "center",
     padding: 24,
@@ -375,90 +484,125 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
   contentWithStickyBar: {
-    paddingBottom: 92,
+    paddingBottom: 98,
   },
   headerCard: {
-    backgroundColor: COLORS.primary,
-    borderRadius: 14,
-    padding: 16,
-    gap: 6,
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+    gap: 10,
   },
-  verifiedPill: {
-    alignSelf: "flex-start",
+  headerTopRow: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: COLORS.accent,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  verifiedPillText: {
-    color: COLORS.white,
-    fontSize: 11,
-    fontWeight: "700",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
   },
   restName: {
-    color: COLORS.white,
-    fontSize: 20,
+    color: COLORS.text,
+    fontSize: 19,
     fontWeight: "800",
   },
-  restAddress: {
-    color: "rgba(255,255,255,0.8)",
+  cuisinesText: {
+    color: COLORS.textMuted,
     fontSize: 12,
+    marginTop: 2,
   },
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    gap: 5,
     marginTop: 4,
   },
-  metaItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
   metaText: {
-    color: COLORS.accentLight,
+    color: COLORS.text,
     fontSize: 12,
-    fontWeight: "600",
-  },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  statusOpen: {
-    backgroundColor: "rgba(13,148,136,0.28)",
-  },
-  statusClosed: {
-    backgroundColor: "rgba(255,255,255,0.2)",
-  },
-  statusText: {
-    fontSize: 11,
     fontWeight: "700",
   },
-  statusTextOpen: {
-    color: COLORS.accentLight,
+  ratingBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: "hidden",
+    minWidth: 56,
+    alignItems: "center",
   },
-  statusTextClosed: {
-    color: COLORS.white,
-  },
-  filterRow: {
+  ratingTop: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    justifyContent: "center",
+    gap: 3,
+    backgroundColor: COLORS.success,
+    width: "100%",
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  ratingValue: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  ratingCount: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+    fontWeight: "700",
+    paddingVertical: 3,
+    paddingHorizontal: 6,
+    fontVariant: ["tabular-nums"],
+  },
+  pillRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    paddingTop: 10,
+  },
+  greenPill: {
+    backgroundColor: COLORS.accentSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  greenPillText: {
+    color: COLORS.accentDark,
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  pinkPill: {
+    backgroundColor: COLORS.pinkSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  pinkPillText: {
+    color: COLORS.pink,
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  closedPill: {
+    backgroundColor: COLORS.dangerSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  closedPillText: {
+    color: COLORS.danger,
+    fontSize: 10,
+    fontWeight: "800",
   },
   searchBox: {
-    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: COLORS.white,
+    backgroundColor: COLORS.surfaceSubtle,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.inputBorder,
-    paddingHorizontal: 10,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
     height: 42,
   },
   searchInput: {
@@ -466,130 +610,176 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.text,
   },
-  vegToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: COLORS.white,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 10,
-    height: 42,
-  },
-  vegLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#15803D",
-  },
-  categorySection: {
+  filterPillsRow: {
     gap: 8,
   },
+  filterPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.white,
+  },
+  filterPillVegActive: {
+    backgroundColor: COLORS.veg,
+    borderColor: COLORS.veg,
+  },
+  filterPillNonVegActive: {
+    backgroundColor: COLORS.danger,
+    borderColor: COLORS.danger,
+  },
+  filterPillPinkActive: {
+    backgroundColor: COLORS.pink,
+    borderColor: COLORS.pink,
+  },
+  filterPillText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: COLORS.text,
+  },
+  filterPillTextWhite: {
+    color: COLORS.white,
+  },
+  categorySection: {
+    gap: 10,
+    marginTop: 4,
+  },
   categoryTitle: {
-    color: COLORS.primary,
-    fontSize: 14,
+    color: COLORS.text,
+    fontSize: 15,
     fontWeight: "800",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
   },
   itemCard: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     justifyContent: "space-between",
     gap: 12,
     backgroundColor: COLORS.white,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    paddingVertical: 14,
   },
   itemCardDisabled: {
-    opacity: 0.6,
+    opacity: 0.65,
   },
   itemInfo: {
     flex: 1,
     gap: 4,
   },
-  itemTitleRow: {
+  itemBadgeLine: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  dietDot: {
-    width: 14,
-    height: 14,
-    borderWidth: 1.5,
-    borderRadius: 3,
+  bestsellerRow: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: 3,
   },
-  dietDotInner: {
-    width: 6,
-    height: 6,
-    borderRadius: 99,
+  bestsellerText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: COLORS.amber,
   },
   itemName: {
-    flex: 1,
-    color: COLORS.primary,
-    fontSize: 14,
-    fontWeight: "700",
+    color: COLORS.text,
+    fontSize: 15,
+    fontWeight: "800",
   },
   itemPrice: {
     color: COLORS.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "800",
-    marginLeft: 22,
+    fontVariant: ["tabular-nums"],
   },
-  outOfStockBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+  itemDesc: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  dishImgCol: {
+    width: 108,
+    alignItems: "center",
+    paddingBottom: 14,
+  },
+  dishImg: {
+    width: 108,
+    height: 104,
+    borderRadius: 16,
     backgroundColor: COLORS.surfaceSubtle,
   },
-  outOfStockText: {
+  dishImgSoldOut: {
+    opacity: 0.45,
+  },
+  addBtnWrap: {
+    position: "absolute",
+    bottom: 0,
+    left: 10,
+    right: 10,
+    alignItems: "center",
+  },
+  soldOutBadge: {
+    width: "100%",
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.white,
+    alignItems: "center",
+    boxShadow: "0 2px 8px rgba(17, 24, 39, 0.06)",
+  },
+  soldOutText: {
     color: COLORS.textMuted,
     fontSize: 11,
-    fontWeight: "700",
+    fontWeight: "800",
   },
   addBtn: {
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.accentSoft,
+    width: "100%",
+    paddingVertical: 7,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+    backgroundColor: COLORS.white,
+    alignItems: "center",
+    boxShadow: "0 2px 8px rgba(17, 24, 39, 0.10)",
   },
   btnDisabled: {
-    opacity: 0.45,
+    opacity: 0.5,
   },
   addBtnText: {
     color: COLORS.accent,
-    fontSize: 12,
-    fontWeight: "800",
+    fontSize: 13,
+    fontWeight: "900",
   },
   stepper: {
+    width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    justifyContent: "space-between",
     backgroundColor: COLORS.accent,
-    borderRadius: 8,
+    borderRadius: 9,
     paddingHorizontal: 6,
-    paddingVertical: 4,
+    paddingVertical: 6,
+    boxShadow: "0 2px 8px rgba(0, 168, 89, 0.28)",
   },
   stepperBtn: {
-    padding: 4,
+    padding: 3,
   },
   stepperQty: {
     color: COLORS.white,
     fontSize: 13,
-    fontWeight: "800",
-    minWidth: 16,
-    textAlign: "center",
+    fontWeight: "900",
+    fontVariant: ["tabular-nums"],
   },
   emptyCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 12,
+    backgroundColor: COLORS.surfaceSubtle,
+    borderRadius: 14,
     borderWidth: 1,
+    borderStyle: "dashed",
     borderColor: COLORS.border,
     padding: 24,
     alignItems: "center",
@@ -617,36 +807,40 @@ const styles = StyleSheet.create({
   },
   stickyFooter: {
     position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: COLORS.white,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    padding: 12,
+    left: 12,
+    right: 12,
+    bottom: 10,
   },
   viewCartBtn: {
     backgroundColor: COLORS.accent,
-    borderRadius: 12,
+    borderRadius: 16,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 13,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    boxShadow: "0 8px 24px rgba(0, 168, 89, 0.28)",
   },
   viewCartLeft: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    flex: 1,
   },
   viewCartText: {
     color: COLORS.white,
     fontSize: 14,
     fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  viewCartSub: {
+    color: COLORS.accentLight,
+    fontSize: 11,
+    fontWeight: "600",
   },
   viewCartArrow: {
     color: COLORS.white,
-    fontSize: 16,
+    fontSize: 13,
     fontWeight: "800",
   },
 });

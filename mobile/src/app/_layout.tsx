@@ -36,7 +36,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <NotificationNavigationBridge />
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="index" />
           <Stack.Screen name="auth/callback" />
@@ -44,6 +44,7 @@ export default function RootLayout() {
           <Stack.Screen name="(customer)" />
           <Stack.Screen name="(driver)" />
           <Stack.Screen name="(merchant)" />
+          <Stack.Screen name="(admin)" />
         </Stack>
       </AuthProvider>
     </SafeAreaProvider>

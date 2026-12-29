@@ -38,6 +38,7 @@ import { z } from "zod";
 
 import { DraggablePinMap } from "@/components/DraggablePinMap";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
+import { useActiveOrder } from "@/context/ActiveOrderContext";
 import { useAuth } from "@/context/AuthContext";
 import { PILOT_LOCATION_PRESETS, useCart } from "@/context/CartContext";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
@@ -283,7 +284,8 @@ export default function CheckoutScreen() {
   const [quote, setQuote] = useState<AuthoritativeQuote | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
-  const [useWallet, setUseWallet] = useState(false);
+  const [useWallet, setUseWallet] = useState(true);
+  const { refreshActiveOrder } = useActiveOrder();
 
   const [submitting, setSubmitting] = useState(false);
   const [mockPayment, setMockPayment] = useState<PendingMockPayment | null>(null);
@@ -454,6 +456,8 @@ export default function CheckoutScreen() {
 
     setSubmitting(true);
     try {
+      const clientIdempotencyKey = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      const walletOnly = effectiveUseWallet && remainingUpiPaise === 0;
       const res = await apiPost(
         "/api/orders/create",
         {
@@ -475,11 +479,16 @@ export default function CheckoutScreen() {
           location_source: deliveryLocation.location_source,
           pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
           use_wallet: effectiveUseWallet,
+          wallet_only: walletOnly,
+          client_idempotency_key: clientIdempotencyKey,
         },
         { schema: createOrderResponseSchema }
       );
 
-      await refreshMe().catch(() => undefined);
+      await Promise.all([
+        refreshMe().catch(() => undefined),
+        refreshActiveOrder().catch(() => undefined),
+      ]);
 
       if (!res.payment.required) {
         clearCart();
@@ -497,10 +506,27 @@ export default function CheckoutScreen() {
         return;
       }
 
-      if (res.payment.payment_url) {
-        await Linking.openURL(res.payment.payment_url);
+      const apiBase = process.env.EXPO_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
+      const launchUrl =
+        res.payment.payment_url ||
+        (res.payment.razorpay_order_id && apiBase
+          ? `${apiBase}/pay/razorpay/${encodeURIComponent(res.payment.razorpay_order_id)}`
+          : null);
+
+      if (launchUrl) {
+        await Linking.openURL(launchUrl);
+        startPollingOrder(res.order.id);
+      } else {
+        // Cancel abandoned CREATED order to release any held refund credits immediately
+        await apiPost(`/api/orders/${encodeURIComponent(res.order.id)}/cancel`, {
+          reason: "payment_window_unavailable",
+        }).catch(() => undefined);
+        await refreshMe().catch(() => undefined);
+        Alert.alert(
+          "Payment Unavailable",
+          "Could not launch the payment page. Any held credits have been released."
+        );
       }
-      startPollingOrder(res.order.id);
     } catch (err) {
       if (
         err instanceof ApiError &&
@@ -508,6 +534,16 @@ export default function CheckoutScreen() {
         err.code === "PHONE_VERIFICATION_REQUIRED"
       ) {
         setPhoneVerifyOpen(true);
+        return;
+      }
+      if (
+        err instanceof ApiError &&
+        (err.code === "ITEM_UNAVAILABLE" || err.code === "RESTAURANT_CLOSED")
+      ) {
+        Alert.alert(
+          "Menu Updated",
+          err.message || "Some items in your cart are no longer available. Please review your menu."
+        );
         return;
       }
       Alert.alert(
@@ -528,7 +564,10 @@ export default function CheckoutScreen() {
         outcome,
       });
 
-      await refreshMe().catch(() => undefined);
+      await Promise.all([
+        refreshMe().catch(() => undefined),
+        refreshActiveOrder().catch(() => undefined),
+      ]);
 
       if (outcome === "SUCCESS") {
         setMockPayment(null);
@@ -1078,8 +1117,8 @@ export default function CheckoutScreen() {
               </Text>
             )}
             <Text style={styles.modalHint}>
-              Simulating outcome signs a Cashfree-format HMAC webhook and runs
-              the real verification pipeline on the backend.
+              Simulating outcome runs the real server-side signed webhook
+              verification pipeline (Mock UPI Order Checkout).
             </Text>
 
             <Pressable

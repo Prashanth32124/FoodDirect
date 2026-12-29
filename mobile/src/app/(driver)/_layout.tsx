@@ -18,7 +18,7 @@ function DriverHeaderRight() {
   const reason = activeOrderSummary
     ? `Complete your active delivery (${activeOrderSummary.order_code}) before logging out.`
     : null;
-  return <RoleHeaderRight logoutBlockedReason={reason} />;
+  return <RoleHeaderRight variant="light" logoutBlockedReason={reason} />;
 }
 
 export default function DriverLayout() {
@@ -55,9 +55,10 @@ export default function DriverLayout() {
     <DriverActiveOrderProvider>
       <Tabs
         screenOptions={{
-          headerStyle: { backgroundColor: COLORS.primary },
-          headerTintColor: COLORS.white,
-          headerTitleStyle: { fontWeight: "700", fontSize: 16 },
+          headerStyle: { backgroundColor: COLORS.white },
+          headerTintColor: COLORS.primary,
+          headerTitleStyle: { fontWeight: "800", fontSize: 16, color: COLORS.primary },
+          headerShadowVisible: true,
           headerRight: () => <DriverHeaderRight />,
           tabBarActiveTintColor: COLORS.accent,
           tabBarInactiveTintColor: COLORS.textMuted,

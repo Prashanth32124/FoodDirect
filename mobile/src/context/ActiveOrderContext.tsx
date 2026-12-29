@@ -83,10 +83,12 @@ export function ActiveOrderProvider({ children }: { children: ReactNode }) {
   const [driverLocation, setDriverLocation] =
     useState<ActiveDriverLocation | null>(null);
 
-  const isCustomer = isAuthenticated && user?.role === "customer";
+  // Every authenticated user (including approved/pending partners or admins browsing in Customer Mode)
+  // should see their active customer order sticky banner.
+  const canLoadOrders = isAuthenticated && Boolean(user);
 
   const refreshActiveOrder = useCallback(async () => {
-    if (!isCustomer) {
+    if (!canLoadOrders) {
       setActiveOrder(null);
       setDriverLocation(null);
       return;
@@ -105,22 +107,22 @@ export function ActiveOrderProvider({ children }: { children: ReactNode }) {
     } catch {
       // Quiet retry on next poll
     }
-  }, [isCustomer]);
+  }, [canLoadOrders]);
 
   useEffect(() => {
-    if (!isCustomer) {
+    if (!canLoadOrders) {
       setActiveOrder(null);
       setDriverLocation(null);
       return;
     }
     void refreshActiveOrder();
-  }, [isCustomer, refreshActiveOrder]);
+  }, [canLoadOrders, refreshActiveOrder]);
 
   const activeOrderId = activeOrder?.id ?? null;
 
   // Subscribe to private order-gps:<order_id> broadcast + orders postgres_changes + 12s lightweight fallback poll
   useEffect(() => {
-    if (!isCustomer || !activeOrderId) return;
+    if (!canLoadOrders || !activeOrderId) return;
 
     let cancelled = false;
     let pollInFlight = false;
@@ -253,6 +255,34 @@ export function ActiveOrderProvider({ children }: { children: ReactNode }) {
                   );
                 }
               )
+              .on(
+                "broadcast",
+                { event: "pickup_photo_uploaded" },
+                () => {
+                  void refreshActiveOrder();
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "handover_photo_uploaded" },
+                () => {
+                  void refreshActiveOrder();
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "dispute_photo_uploaded" },
+                () => {
+                  void refreshActiveOrder();
+                }
+              )
+              .on(
+                "broadcast",
+                { event: "admin_force_closed" },
+                () => {
+                  void refreshActiveOrder();
+                }
+              )
               .subscribe();
           } catch {
             // Fallback poll handles updates cleanly
@@ -275,7 +305,7 @@ export function ActiveOrderProvider({ children }: { children: ReactNode }) {
       clearInterval(pollInterval);
       if (cleanupRealtime) cleanupRealtime();
     };
-  }, [isCustomer, activeOrderId, refreshActiveOrder]);
+  }, [canLoadOrders, activeOrderId, refreshActiveOrder]);
 
   const value = useMemo(
     () => ({

@@ -36,10 +36,11 @@ export default function MerchantLayout() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: COLORS.primary },
-        headerTintColor: COLORS.white,
-        headerTitleStyle: { fontWeight: "700", fontSize: 16 },
-        headerRight: () => <RoleHeaderRight />,
+        headerStyle: { backgroundColor: COLORS.white },
+        headerTintColor: COLORS.primary,
+        headerTitleStyle: { fontWeight: "800", fontSize: 16, color: COLORS.primary },
+        headerShadowVisible: true,
+        headerRight: () => <RoleHeaderRight variant="light" />,
       }}
     >
       <Stack.Screen name="index" options={{ headerTitle: "Merchant" }} />

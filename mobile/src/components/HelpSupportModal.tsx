@@ -278,8 +278,39 @@ export function HelpSupportModal({
       if (category === "PAYMENT_REFUND") {
         setTickets((res.refund_tickets as MobileRefundTicket[]) ?? []);
         setMsg("Showing live refund tracker below.");
+      } else if (res.auto_reassigned === true) {
+        setMsg(
+          "Your order has been automatically reassigned to the next available delivery partner."
+        );
+      } else if (res.auto_reversal_triggered === true) {
+        setMsg(
+          "An automatic refund reversal has been triggered for this order. Track status below."
+        );
       } else {
-        setMsg("Support request submitted and linked to order evidence.");
+        const cancelPolicy = res.cancel_policy as
+          | { delay_90m_unlocked?: boolean }
+          | undefined;
+        const eligibility = res.eligibility as
+          | { auto_approve_full_refund?: boolean }
+          | undefined;
+        const elapsedMins =
+          typeof res.elapsed_mins === "number" ? res.elapsed_mins : null;
+
+        if (cancelPolicy?.delay_90m_unlocked) {
+          setMsg(
+            `90-minute delay protection unlocked${elapsedMins !== null ? ` (${elapsedMins} mins elapsed)` : ""}. You can cancel with a full refund now.`
+          );
+        } else if (eligibility?.auto_approve_full_refund) {
+          setMsg(
+            "Eligible for auto-approved full refund — our team is finalizing credit to your account."
+          );
+        } else if (elapsedMins !== null) {
+          setMsg(
+            `Support request submitted (${elapsedMins} mins elapsed) and linked to order evidence.`
+          );
+        } else {
+          setMsg("Support request submitted and linked to order evidence.");
+        }
       }
       void loadTickets(effectiveOrderId);
       onOrderRefresh?.();
@@ -306,10 +337,15 @@ export function HelpSupportModal({
         <View style={styles.header}>
           <View style={styles.headerLeft}>
             <Headphones size={18} color={COLORS.accent} />
-            <Text style={styles.headerTitle}>
-              Help &amp; Support{" "}
-              {effectiveOrderCode ? `• ${effectiveOrderCode}` : ""}
-            </Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                Help &amp; Support{" "}
+                {effectiveOrderCode ? `• ${effectiveOrderCode}` : ""}
+              </Text>
+              <Text style={styles.headerSubtitle}>
+                Live support (7 AM – 11 PM IST) • Policy-backed refund tracking
+              </Text>
+            </View>
           </View>
           <Pressable onPress={onClose} style={styles.closeBtn}>
             <X size={20} color={COLORS.primary} />
@@ -692,8 +728,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
-  headerLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerLeft: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
   headerTitle: { color: COLORS.primary, fontSize: 15, fontWeight: "800" },
+  headerSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+    fontWeight: "600",
+  },
   closeBtn: {
     width: 34,
     height: 34,

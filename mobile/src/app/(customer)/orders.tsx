@@ -15,10 +15,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { CustomerFooter } from "@/components/CustomerFooter";
 import { apiGet } from "@/lib/api";
 import { formatINR } from "@/lib/money";
 import {
   buildSupportWhatsAppUrl,
+  formatTime12h,
   PRIMARY_SUPPORT_PHONE,
   PRIMARY_SUPPORT_TEL,
 } from "@/lib/support";
@@ -35,6 +37,7 @@ const ordersResponseSchema = z.object({
       total_paise: z.number().int().positive(),
       delivery_otp: z.string().nullable().optional(),
       otp_unlocked_at: z.string().nullable().optional(),
+      driver_phone: z.string().nullable().optional(),
       item_count: z.number().int().nonnegative(),
       created_at: z.string(),
       restaurant: z
@@ -80,6 +83,28 @@ export default function CustomerOrdersScreen() {
   const [error, setError] = useState<string | null>(null);
   const [helpOrder, setHelpOrder] = useState<CustomerOrder | null>(null);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [supportHours, setSupportHours] = useState("7 AM – 11 PM IST");
+
+  useEffect(() => {
+    let active = true;
+    apiGet<{ support_open_time?: string; support_close_time?: string }>(
+      "/api/settings/ordering-hours"
+    )
+      .then((res) => {
+        if (!active) return;
+        if (res.support_open_time && res.support_close_time) {
+          setSupportHours(
+            `${formatTime12h(res.support_open_time)} – ${formatTime12h(
+              res.support_close_time
+            )} IST`
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadOrders = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -150,7 +175,7 @@ export default function CustomerOrdersScreen() {
               </View>
               <Text style={styles.supportCardSub}>
                 Have a question before ordering, about payments, or refunds?
-                Live support (7 AM – 11 PM IST) is ready to help.
+                Live support ({supportHours}) is ready to help.
               </Text>
               <Pressable
                 onPress={() => {
@@ -264,6 +289,13 @@ export default function CustomerOrdersScreen() {
             );
           })
         )}
+
+        <CustomerFooter
+          onOpenHelp={() => {
+            setHelpOrder(null);
+            setHelpModalOpen(true);
+          }}
+        />
       </ScrollView>
 
       <Pressable
@@ -279,6 +311,7 @@ export default function CustomerOrdersScreen() {
         visible={helpModalOpen}
         orderId={helpOrder?.id ?? null}
         orderCode={helpOrder?.order_code ?? null}
+        driverPhone={helpOrder?.driver_phone ?? null}
         recentOrders={orders.slice(0, 10).map((o) => ({
           id: o.id,
           order_code: o.order_code,

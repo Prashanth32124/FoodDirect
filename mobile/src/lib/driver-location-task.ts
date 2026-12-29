@@ -97,6 +97,13 @@ async function pushDriverLocation(
       ? rawHeading
       : null;
 
+  const accuracyMeters =
+    typeof location.coords.accuracy === "number" &&
+    Number.isFinite(location.coords.accuracy) &&
+    location.coords.accuracy >= 0
+      ? Math.round(location.coords.accuracy)
+      : null;
+
   try {
     const res = await fetch(`${baseUrl}/api/driver/location`, {
       method: "POST",
@@ -105,7 +112,12 @@ async function pushDriverLocation(
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ lat, lng, heading }),
+      body: JSON.stringify({
+        lat,
+        lng,
+        heading,
+        ...(accuracyMeters !== null ? { accuracy_meters: accuracyMeters } : {}),
+      }),
     });
     if (res.ok) {
       lastSentAtMs = now;

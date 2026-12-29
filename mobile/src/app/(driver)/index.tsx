@@ -119,7 +119,11 @@ const driverJobSchema = z.object({
   accept_radius_km: z.number().optional(),
   preview_radius_km: z.number().optional(),
   distance_to_zone_km: z.number().nullable().optional(),
+  food_base_paise: z.number().int().nonnegative().optional(),
   food_subtotal_paise: z.number().int().positive(),
+  merchant_ready_at: z.string().nullable().optional(),
+  payout_transfer_ref: z.string().nullable().optional(),
+  payout_status: z.string().nullable().optional(),
   driver_arrived_at: z.string().nullable().optional(),
   pickup_bill_photo_url: z.string().nullable().optional(),
   handover_photo_url: z.string().nullable().optional(),
@@ -1229,18 +1233,97 @@ export default function DriverHomeScreen() {
               <Text style={styles.jobCode}>{activeOrder.order_code}</Text>
               <View style={styles.payoutBadge}>
                 <Text style={styles.payoutText}>
-                  Earn {formatINR(activeOrder.delivery_fee_paise)}
+                  Earn{" "}
+                  {formatINR(
+                    activeOrder.driver_payout_paise ??
+                      activeOrder.delivery_base_paise ??
+                      activeOrder.delivery_fee_paise
+                  )}
                 </Text>
               </View>
             </View>
 
             <Text style={styles.restName}>
-              {activeOrder.status === "DRIVER_ASSIGNED"
-                ? `Act as Walk-In Customer — ${activeOrder.order_code}`
-                : activeOrder.order_code}
+              {activeOrder.restaurant?.name ?? activeOrder.order_code}
             </Text>
 
-            <Text style={styles.stepPill}>Status: {activeOrder.status}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+              <Text style={styles.stepPill}>
+                {activeOrder.status.replace(/_/g, " ")}
+              </Text>
+              {activeOrder.merchant_ready_at &&
+              (activeOrder.status === "DRIVER_ASSIGNED" ||
+                activeOrder.status === "DRIVER_AT_RESTAURANT") ? (
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "800",
+                    color: COLORS.success,
+                    backgroundColor: COLORS.successSoft,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                  }}
+                >
+                  Food Ready
+                </Text>
+              ) : null}
+            </View>
+
+            {/* 3-Stage Progress Stepper (matches web driver-web-app.tsx) */}
+            <View
+              style={{
+                flexDirection: "row",
+                gap: 6,
+                marginVertical: 4,
+              }}
+            >
+              {[
+                { key: "1", label: "1. Pickup", done: activeOrder.status !== "DRIVER_ASSIGNED" },
+                {
+                  key: "2",
+                  label: "2. Counter QR",
+                  done:
+                    activeOrder.status === "QR_SCANNED_PAID" ||
+                    activeOrder.status === "OUT_FOR_DELIVERY",
+                },
+                {
+                  key: "3",
+                  label: "3. Deliver OTP",
+                  done: false,
+                  active: activeOrder.status === "OUT_FOR_DELIVERY",
+                },
+              ].map((s) => (
+                <View
+                  key={s.key}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 5,
+                    borderRadius: 8,
+                    alignItems: "center",
+                    backgroundColor: s.done
+                      ? COLORS.accent
+                      : s.active
+                        ? COLORS.accentSoft
+                        : COLORS.surfaceSubtle,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: "800",
+                      color: s.done
+                        ? COLORS.white
+                        : s.active
+                          ? COLORS.accentDark
+                          : COLORS.textMuted,
+                    }}
+                  >
+                    {s.label}
+                  </Text>
+                </View>
+              ))}
+            </View>
 
             {/* Step 1: DRIVER_ASSIGNED */}
             {activeOrder.status === "DRIVER_ASSIGNED" && (
@@ -1367,7 +1450,11 @@ export default function DriverHomeScreen() {
 
                 <View style={styles.infoPanel}>
                   <Text style={styles.infoPanelTitle}>
-                    Counter Settlement: {formatINR(activeOrder.food_subtotal_paise)}
+                    Counter Settlement:{" "}
+                    {formatINR(
+                      activeOrder.food_base_paise ??
+                        activeOrder.food_subtotal_paise
+                    )}
                   </Text>
                   <Text style={styles.mutedText}>
                     {activeOrder.status === "QR_SCANNED_PAID"
@@ -1782,6 +1869,21 @@ export default function DriverHomeScreen() {
                             <View style={styles.row}>
                               <Store size={15} color={COLORS.primary} />
                               <Text style={styles.jobCode}>{job.order_code}</Text>
+                              {job.merchant_ready_at ? (
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: "800",
+                                    color: COLORS.success,
+                                    backgroundColor: COLORS.successSoft,
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 2,
+                                    borderRadius: 999,
+                                  }}
+                                >
+                                  Food Ready
+                                </Text>
+                              ) : null}
                             </View>
                             <Text style={styles.restName}>
                               {job.restaurant?.name ?? "Partner Kitchen"}
@@ -1890,6 +1992,34 @@ export default function DriverHomeScreen() {
                                 <Text style={styles.jobCode}>
                                   {job.order_code}
                                 </Text>
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: "800",
+                                    color: "#92400E",
+                                    backgroundColor: "#FEF3C7",
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 2,
+                                    borderRadius: 999,
+                                  }}
+                                >
+                                  Preview
+                                </Text>
+                                {job.merchant_ready_at ? (
+                                  <Text
+                                    style={{
+                                      fontSize: 10,
+                                      fontWeight: "800",
+                                      color: COLORS.success,
+                                      backgroundColor: COLORS.successSoft,
+                                      paddingHorizontal: 7,
+                                      paddingVertical: 2,
+                                      borderRadius: 999,
+                                    }}
+                                  >
+                                    Food Ready
+                                  </Text>
+                                ) : null}
                               </View>
                               <Text style={styles.restName}>
                                 {job.restaurant?.name ?? "Partner Kitchen"}

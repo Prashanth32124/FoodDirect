@@ -36,7 +36,7 @@ function HeaderBackButton() {
       }}
       style={styles.backBtn}
     >
-      <ArrowLeft size={20} color={COLORS.white} />
+      <ArrowLeft size={20} color={COLORS.primary} />
     </Pressable>
   );
 }
@@ -102,7 +102,7 @@ function CustomerHeader({
             <Text style={styles.helpPillText}>Help</Text>
           </Pressable>
           {showRoleRight ? (
-            <RoleHeaderRight onOpenHelp={() => setHelpOpen(true)} />
+            <RoleHeaderRight variant="light" onOpenHelp={() => setHelpOpen(true)} />
           ) : null}
         </View>
       </View>
@@ -277,10 +277,12 @@ export default function CustomerLayout() {
 
 const styles = StyleSheet.create({
   headerWrapper: {
-    backgroundColor: COLORS.primary,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
   },
   headerBar: {
-    backgroundColor: COLORS.primary,
+    backgroundColor: COLORS.white,
     minHeight: 54,
     paddingHorizontal: 14,
     paddingBottom: 10,
@@ -295,14 +297,14 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   headerLogo: {
-    width: 26,
-    height: 26,
-    borderRadius: 6,
+    width: 30,
+    height: 30,
+    borderRadius: 7,
   },
   headerTitle: {
-    color: COLORS.white,
+    color: COLORS.primary,
     fontSize: 16,
-    fontWeight: "700",
+    fontWeight: "800",
   },
   headerRightGroup: {
     flexDirection: "row",

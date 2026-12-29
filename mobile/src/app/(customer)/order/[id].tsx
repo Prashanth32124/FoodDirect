@@ -80,6 +80,7 @@ const orderDetailResponseSchema = z.object({
     driver_name: z.string().nullable().optional(),
     driver_phone: z.string().nullable().optional(),
     qr_scanned_at: z.string().nullable().optional(),
+    merchant_ready_at: z.string().nullable().optional(),
     merchant_deadline_at: z.string().nullable().optional(),
     cancel_stage: z.string().nullable().optional(),
     created_at: z.string(),
@@ -120,6 +121,7 @@ const orderDetailResponseSchema = z.object({
     cancellation_fee_paise: z.number().int().nonnegative().optional(),
     driver_travel_comp_paise: z.number().int().nonnegative(),
     restaurant_food_retained_paise: z.number().int().nonnegative(),
+    delay_90m_unlocked: z.boolean().optional(),
     summary: z.string(),
   }),
   refund_tickets: z
@@ -395,6 +397,11 @@ export default function CustomerOrderDetailScreen() {
           status: string;
           driver_id: string | null;
           driver_arrived_at?: string | null;
+          pickup_bill_photo_url?: string | null;
+          handover_photo_url?: string | null;
+          dispute_open_bag_photo_url?: string | null;
+          handover_mode?: string | null;
+          otp_unlocked_at?: string | null;
           driver_location: OrderDetailResponse["driver_location"];
         }>(`/api/orders/${encodeURIComponent(orderId)}/location`);
         if (cancelled) return;
@@ -404,7 +411,22 @@ export default function CustomerOrderDetailScreen() {
           if (!prev || prev.order.id !== orderId) return prev;
           if (
             prev.order.status !== res.status ||
-            (prev.order.driver_id ?? null) !== (res.driver_id ?? null)
+            (prev.order.driver_id ?? null) !== (res.driver_id ?? null) ||
+            (res.pickup_bill_photo_url !== undefined &&
+              (prev.order.pickup_bill_photo_url ?? null) !==
+                (res.pickup_bill_photo_url ?? null)) ||
+            (res.handover_photo_url !== undefined &&
+              (prev.order.handover_photo_url ?? null) !==
+                (res.handover_photo_url ?? null)) ||
+            (res.dispute_open_bag_photo_url !== undefined &&
+              (prev.order.dispute_open_bag_photo_url ?? null) !==
+                (res.dispute_open_bag_photo_url ?? null)) ||
+            (res.handover_mode !== undefined &&
+              (prev.order.handover_mode ?? null) !==
+                (res.handover_mode ?? null)) ||
+            (res.otp_unlocked_at !== undefined &&
+              (prev.order.otp_unlocked_at ?? null) !==
+                (res.otp_unlocked_at ?? null))
           ) {
             needsFullReload = true;
             return prev;
@@ -764,6 +786,18 @@ export default function CustomerOrderDetailScreen() {
               driverLocation={data.driver_location ?? null}
             />
           )}
+
+        {/* Food Ready for Pickup Badge */}
+        {order.merchant_ready_at &&
+        (order.status === "CONFIRMED" ||
+          order.status === "DRIVER_ASSIGNED" ||
+          order.status === "DRIVER_AT_RESTAURANT") ? (
+          <View style={styles.foodReadyBadge}>
+            <Text style={styles.foodReadyBadgeText}>
+              Food Ready for Pickup
+            </Text>
+          </View>
+        ) : null}
 
         {/* Driver Arrival Alert Card */}
         {order.driver_arrived_at && order.status === "OUT_FOR_DELIVERY" ? (
@@ -1354,7 +1388,7 @@ export default function CustomerOrderDetailScreen() {
         </View>
       </Modal>
 
-      {/* Legal Section 9(5) Tax Invoice Modal */}
+      {/* Legal Section 9(5) Tax Invoice Modal (Full Scrollable) */}
       <Modal
         visible={invoiceModalOpen}
         transparent
@@ -1362,69 +1396,120 @@ export default function CustomerOrderDetailScreen() {
         onRequestClose={() => setInvoiceModalOpen(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { maxHeight: "88%" }]}>
             <View style={styles.betweenRow}>
-              <Text style={styles.modalTitle}>Tax Invoice</Text>
+              <Text style={styles.modalTitle}>Tax Invoice (Sec 9(5) ECO)</Text>
               <Text style={styles.orderCode}>
                 {data.tax_invoice?.invoice_number}
               </Text>
             </View>
 
             {data.tax_invoice && (
-              <View style={styles.policyBox}>
-                <Text style={styles.restName}>
-                  {data.tax_invoice.restaurant_name}
-                </Text>
-                <Text style={styles.mutedText}>
-                  {data.tax_invoice.restaurant_area}
-                </Text>
-                <View style={styles.divider} />
-                {data.tax_invoice.items.map((item, idx) => (
-                  <View key={`${item.name}-${idx}`} style={styles.betweenRow}>
-                    <Text style={styles.billLabel}>
-                      {item.qty}× {item.name}
-                    </Text>
-                    <Text style={styles.billValue}>
-                      {formatINR(item.total_paise)}
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8 }}
+              >
+                <View style={styles.policyBox}>
+                  <Text style={styles.restName}>
+                    {data.tax_invoice.restaurant_name}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {data.tax_invoice.restaurant_area}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    Issued:{" "}
+                    {new Date(data.tax_invoice.issued_at).toLocaleString()}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    Ship to: {data.tax_invoice.delivery_address}
+                  </Text>
+                  <View style={styles.divider} />
+                  <Text style={styles.policyLabel}>
+                    ECO: MUDUNURI PRASHANTH (Food Direct)
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    Udyam: UDYAM-AP-20-0125704 • POS: Andhra Pradesh (37)
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    GST Registration In Progress (Sec 9(5) ECO)
+                  </Text>
+                  <View style={styles.divider} />
+                  {data.tax_invoice.items.map((item, idx) => (
+                    <View
+                      key={`${item.name}-${idx}`}
+                      style={{ gap: 2, paddingVertical: 2 }}
+                    >
+                      <View style={styles.betweenRow}>
+                        <Text style={[styles.billLabel, { flex: 1 }]}>
+                          {item.qty}× {item.name}
+                        </Text>
+                        <Text style={styles.billValue}>
+                          {formatINR(item.total_paise)}
+                        </Text>
+                      </View>
+                      <Text style={styles.mutedText}>
+                        SAC 996331 • Taxable {formatINR(item.taxable_paise)} •
+                        GST 5% {formatINR(item.gst_paise)}
+                      </Text>
+                    </View>
+                  ))}
+                  <View style={{ gap: 2, paddingVertical: 2 }}>
+                    <View style={styles.betweenRow}>
+                      <Text style={styles.billLabel}>Delivery Service</Text>
+                      <Text style={styles.billValue}>
+                        {formatINR(data.tax_invoice.delivery.total_paise)}
+                      </Text>
+                    </View>
+                    <Text style={styles.mutedText}>
+                      SAC 996812 • Taxable{" "}
+                      {formatINR(data.tax_invoice.delivery.taxable_paise)} • GST{" "}
+                      {formatINR(data.tax_invoice.delivery.gst_paise)}
                     </Text>
                   </View>
-                ))}
-                <View style={styles.betweenRow}>
-                  <Text style={styles.billLabel}>Delivery Service</Text>
-                  <Text style={styles.billValue}>
-                    {formatINR(data.tax_invoice.delivery.total_paise)}
+                  {data.tax_invoice.platform_fee_paise > 0 ? (
+                    <View style={{ gap: 2, paddingVertical: 2 }}>
+                      <View style={styles.betweenRow}>
+                        <Text style={styles.billLabel}>
+                          Platform Convenience Fee
+                        </Text>
+                        <Text style={styles.billValue}>
+                          {formatINR(data.tax_invoice.platform_fee_paise)}
+                        </Text>
+                      </View>
+                      <Text style={styles.mutedText}>SAC 998599</Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.divider} />
+                  <View style={styles.betweenRow}>
+                    <Text style={styles.policyLabel}>Taxable Value</Text>
+                    <Text style={styles.billValue}>
+                      {formatINR(data.tax_invoice.total_taxable_paise)}
+                    </Text>
+                  </View>
+                  <View style={styles.betweenRow}>
+                    <Text style={styles.policyLabel}>CGST (2.5%)</Text>
+                    <Text style={styles.billValue}>
+                      {formatINR(data.tax_invoice.cgst_paise)}
+                    </Text>
+                  </View>
+                  <View style={styles.betweenRow}>
+                    <Text style={styles.policyLabel}>SGST (2.5%)</Text>
+                    <Text style={styles.billValue}>
+                      {formatINR(data.tax_invoice.sgst_paise)}
+                    </Text>
+                  </View>
+                  <View style={styles.divider} />
+                  <View style={styles.betweenRow}>
+                    <Text style={styles.totalLabel}>Grand Total</Text>
+                    <Text style={styles.totalValue}>
+                      {formatINR(data.tax_invoice.grand_total_paise)}
+                    </Text>
+                  </View>
+                  <Text style={styles.mutedText}>
+                    {data.tax_invoice.section_9_5_note}
                   </Text>
                 </View>
-                <View style={styles.divider} />
-                <View style={styles.betweenRow}>
-                  <Text style={styles.policyLabel}>Taxable Value</Text>
-                  <Text style={styles.billValue}>
-                    {formatINR(data.tax_invoice.total_taxable_paise)}
-                  </Text>
-                </View>
-                <View style={styles.betweenRow}>
-                  <Text style={styles.policyLabel}>CGST (2.5%)</Text>
-                  <Text style={styles.billValue}>
-                    {formatINR(data.tax_invoice.cgst_paise)}
-                  </Text>
-                </View>
-                <View style={styles.betweenRow}>
-                  <Text style={styles.policyLabel}>SGST (2.5%)</Text>
-                  <Text style={styles.billValue}>
-                    {formatINR(data.tax_invoice.sgst_paise)}
-                  </Text>
-                </View>
-                <View style={styles.divider} />
-                <View style={styles.betweenRow}>
-                  <Text style={styles.totalLabel}>Total</Text>
-                  <Text style={styles.totalValue}>
-                    {formatINR(data.tax_invoice.grand_total_paise)}
-                  </Text>
-                </View>
-                <Text style={styles.mutedText}>
-                  {data.tax_invoice.section_9_5_note}
-                </Text>
-              </View>
+              </ScrollView>
             )}
 
             <Pressable
@@ -1453,6 +1538,10 @@ export default function CustomerOrderDetailScreen() {
                 resizeMode="contain"
               />
             ) : null}
+            <Text style={styles.mutedText}>
+              Captured live by your delivery partner before sealing the order at{" "}
+              {restaurant?.name ?? "the restaurant"}.
+            </Text>
             <Pressable
               onPress={() => setPackedPhotoOpen(false)}
               style={styles.retryBtn}
@@ -1575,6 +1664,11 @@ export default function CustomerOrderDetailScreen() {
             <Text style={styles.waiverWarn}>
               Missing-item and spillage refund claims will not apply after a
               gate drop.
+            </Text>
+            <Text style={styles.mutedText}>
+              By confirming, the delivery OTP is waived and your rider may leave
+              the sealed bag at your gate with a doorstep photo. You can still
+              report verified food quality issues within 2 hours of delivery.
             </Text>
             <View style={styles.modalActions}>
               <Pressable
@@ -2235,6 +2329,21 @@ const styles = StyleSheet.create({
   },
   helpCtaText: { color: COLORS.accent, fontSize: 13, fontWeight: "800" },
   lightboxImg: { width: "100%", height: 320, borderRadius: 10 },
+  foodReadyBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: COLORS.successSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(27,166,114,0.3)",
+    marginBottom: 4,
+  },
+  foodReadyBadgeText: {
+    color: COLORS.success,
+    fontSize: 11,
+    fontWeight: "800",
+  },
   choiceOption: {
     padding: 10,
     borderRadius: 10,

@@ -53,6 +53,7 @@ const applicationsResponseSchema = z.object({
           doc_type: z.string(),
           file_name: z.string(),
           uploaded_at: z.string(),
+          signed_url: z.string().nullable().optional(),
         })
       ),
     })
@@ -381,6 +382,29 @@ export function PartnerVerificationGate({
                     </Text>
                     <Text style={styles.docSummarySub}>{doc.file_name}</Text>
                   </View>
+                  {doc.signed_url ? (
+                    <Pressable
+                      onPress={() => {
+                        void Linking.openURL(doc.signed_url!);
+                      }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 8,
+                        backgroundColor: COLORS.accentSoft,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: "800",
+                          color: COLORS.accentDark,
+                        }}
+                      >
+                        View
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ))}
             </View>

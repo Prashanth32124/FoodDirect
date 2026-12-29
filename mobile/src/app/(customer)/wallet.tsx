@@ -78,7 +78,7 @@ function getEntryStyle(type: LedgerEntry["entry_type"]): {
       };
     case "HOLD":
       return {
-        label: "HOLD",
+        label: "Reserved",
         sign: "-",
         badgeBg: COLORS.warningSoft,
         badgeText: COLORS.warning,
@@ -86,7 +86,7 @@ function getEntryStyle(type: LedgerEntry["entry_type"]): {
       };
     case "DEBIT":
       return {
-        label: "DEBIT",
+        label: "Applied to Order",
         sign: "-",
         badgeBg: COLORS.dangerSoft,
         badgeText: COLORS.danger,
@@ -139,13 +139,16 @@ export default function CustomerWalletScreen() {
   }, [loadWallet]);
 
   const providerLabel =
-    data?.payment_provider === "razorpay"
-      ? "Razorpay"
-      : data?.payment_provider === "payu"
-        ? "PayU"
-        : data?.payment_provider === "cashfree"
-          ? "Cashfree"
-          : "Instamojo";
+    data?.payment_provider === "payu"
+      ? "PayU"
+      : data?.payment_provider === "cashfree"
+        ? "Cashfree"
+        : data?.payment_provider === "instamojo"
+          ? "Instamojo"
+          : "Razorpay";
+
+  const makeIdempotencyKey = (prefix: string) =>
+    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
   const handleGatewayTopUp = async (amountPaise: number) => {
     setToppingUp(true);
@@ -155,11 +158,21 @@ export default function CustomerWalletScreen() {
       const res = await apiPost<{
         topup_order_id: string;
         payment_url: string | null;
-      }>("/api/wallet/topup/create", { amount_paise: amountPaise });
+        razorpay_order_id?: string | null;
+      }>("/api/wallet/topup/create", {
+        amount_paise: amountPaise,
+        client_idempotency_key: makeIdempotencyKey("topup"),
+      });
 
       setPendingTopupId(res.topup_order_id);
-      if (res.payment_url) {
-        await Linking.openURL(res.payment_url);
+      const baseApi = process.env.EXPO_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
+      const launchUrl =
+        res.payment_url ||
+        (res.razorpay_order_id && baseApi
+          ? `${baseApi}/pay/razorpay/${encodeURIComponent(res.razorpay_order_id)}`
+          : null);
+      if (launchUrl) {
+        await Linking.openURL(launchUrl);
         setTopUpMsg(
           `Complete payment in ${providerLabel}, then tap Verify Payment below.`
         );
@@ -232,7 +245,10 @@ export default function CustomerWalletScreen() {
     setTopUpMsg(null);
     setError(null);
     try {
-      await apiPost("/api/wallet/mock-topup", { amount_paise: amountPaise });
+      await apiPost("/api/wallet/mock-topup", {
+        amount_paise: amountPaise,
+        client_idempotency_key: makeIdempotencyKey("mtopup"),
+      });
       setTopUpMsg(`Added ${formatINR(amountPaise)} test credit.`);
       await Promise.all([
         loadWallet(true),
@@ -333,7 +349,7 @@ export default function CustomerWalletScreen() {
               Pay securely via UPI / Card via {providerLabel} ({data.payment_mode.toUpperCase()}).
             </Text>
             <View style={styles.mockBtnRow}>
-              {[10000, 20000, 50000].map((amt) => (
+              {[10000, 20000, 50000, 100000].map((amt) => (
                 <Pressable
                   key={amt}
                   disabled={toppingUp}
@@ -496,10 +512,11 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
   },
   balanceCard: {
-    backgroundColor: COLORS.primary,
-    borderRadius: 16,
+    backgroundColor: COLORS.accent,
+    borderRadius: 18,
     padding: 20,
     gap: 6,
+    boxShadow: "0 8px 24px rgba(0, 168, 89, 0.22)",
   },
   row: {
     flexDirection: "row",
@@ -557,7 +574,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.accentSoft,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(13,148,136,0.25)",
+    borderColor: "rgba(0,168,89,0.25)",
     padding: 12,
   },
   infoTitle: {
