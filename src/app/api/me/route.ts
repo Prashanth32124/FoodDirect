@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { handleAccountDeletion } from "@/lib/account-deletion";
 import {
   authErrorResponse,
   getAuthenticatedUser,
@@ -210,4 +211,8 @@ export async function PATCH(request: Request) {
   } catch (error) {
     return authErrorResponse(error);
   }
+}
+
+export async function DELETE(request: Request) {
+  return handleAccountDeletion(request);
 }

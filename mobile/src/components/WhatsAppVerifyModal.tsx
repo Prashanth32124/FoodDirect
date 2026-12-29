@@ -18,6 +18,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { apiGet, apiPost } from "@/lib/api";
 import { COLORS } from "@/lib/theme";
@@ -80,6 +81,7 @@ export function WhatsAppVerifyModal({
   onVerified,
   triggerReason = "checkout",
 }: WhatsAppVerifyModalProps) {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(false);
   const [challenge, setChallenge] = useState<ChallengeState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -262,7 +264,12 @@ export function WhatsAppVerifyModal({
       onRequestClose={onClose}
     >
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: Math.max(insets.bottom + 14, 28) },
+          ]}
+        >
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <View style={styles.iconCircle}>
@@ -448,7 +455,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
     padding: 18,
-    paddingBottom: 28,
     gap: 14,
   },
   header: {

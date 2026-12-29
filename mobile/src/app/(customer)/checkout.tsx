@@ -18,8 +18,10 @@ import {
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -79,7 +81,7 @@ const createOrderResponseSchema = z.object({
     z.object({
       required: z.literal(true),
       mode: z.enum(["mock", "sandbox", "live"]),
-      provider: z.enum(["razorpay", "instamojo", "cashfree"]).optional(),
+      provider: z.enum(["razorpay", "payu", "instamojo", "cashfree"]).optional(),
       payment_session_id: z.string(),
       payment_url: z.string().nullable(),
       upi_payable_paise: z.number().int().positive(),
@@ -378,7 +380,15 @@ export default function CheckoutScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["left", "right", "bottom"]}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 88 : 24}
+      >
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
         {/* Restaurant Summary */}
         <View style={styles.card}>
           <View style={styles.betweenRow}>
@@ -669,6 +679,7 @@ export default function CheckoutScreen() {
           )}
         </Pressable>
       </View>
+      </KeyboardAvoidingView>
 
       {/* Mock UPI Checkout Modal */}
       <Modal

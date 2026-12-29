@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { LegalPageShell } from "@/components/legal-page-shell";
 
 export const metadata: Metadata = {
@@ -55,7 +56,15 @@ export default function PrivacyPolicyPage() {
       <section className="space-y-2">
         <h2 className="text-base font-bold text-primary">5. Contact &amp; Deletion Requests</h2>
         <p>
-          To request access, correction, or deletion of your account data, email{" "}
+          To request access, correction, or deletion of your account data, use
+          our self-service{" "}
+          <Link
+            href="/delete-account"
+            className="font-semibold text-accent underline"
+          >
+            Account Deletion page
+          </Link>{" "}
+          or email{" "}
           <a
             href="mailto:support@fooddirect.in"
             className="font-semibold text-accent underline"

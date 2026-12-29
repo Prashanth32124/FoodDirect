@@ -8,11 +8,15 @@ import {
   LogOut,
   MessageCircle,
   Pencil,
+  ShieldCheck,
+  Trash2,
   User,
   X,
 } from "lucide-react-native";
-import { Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Linking, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { DeleteAccountModal } from "@/components/DeleteAccountModal";
 import { EditProfileModal } from "@/components/EditProfileModal";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
@@ -26,9 +30,11 @@ export function RoleHeaderRight({
   logoutBlockedReason?: string | null;
 }) {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { user, signOut, refreshMe } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
 
   const identityLabel = user?.full_name ?? user?.phone ?? "Guest";
@@ -77,7 +83,10 @@ export function RoleHeaderRight({
           onPress={() => setMenuOpen(false)}
         >
           <Pressable
-            style={styles.sheet}
+            style={[
+              styles.sheet,
+              { paddingBottom: Math.max(insets.bottom + 14, 28) },
+            ]}
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.sheetHeader}>
@@ -175,6 +184,38 @@ export function RoleHeaderRight({
               </Pressable>
             ) : null}
 
+            <Pressable
+              onPress={() => {
+                setMenuOpen(false);
+                void Linking.openURL("https://food-direct-rosy.vercel.app/privacy");
+              }}
+              style={styles.menuItem}
+            >
+              <ShieldCheck size={18} color={COLORS.accent} />
+              <Text style={styles.menuItemText}>Privacy Policy</Text>
+            </Pressable>
+
+            {user ? (
+              <Pressable
+                onPress={() => {
+                  if (logoutBlockedReason) {
+                    setMenuOpen(false);
+                    Alert.alert(
+                      "Active Delivery",
+                      "Complete your active delivery before deleting your account."
+                    );
+                    return;
+                  }
+                  setMenuOpen(false);
+                  setDeleteAccountOpen(true);
+                }}
+                style={styles.menuItem}
+              >
+                <Trash2 size={18} color={COLORS.danger} />
+                <Text style={styles.deleteAccountText}>Delete Account</Text>
+              </Pressable>
+            ) : null}
+
             {logoutBlockedReason ? (
               <Text style={styles.lockHint}>{logoutBlockedReason}</Text>
             ) : null}
@@ -188,7 +229,39 @@ export function RoleHeaderRight({
                 logoutBlockedReason ? styles.lockedItem : styles.signOutItem,
               ]}
             >
-              {logoutBlockedReason ? (
+              <Pressable
+              onPress={() => {
+                setMenuOpen(false);
+                void Linking.openURL("https://food-direct-rosy.vercel.app/privacy");
+              }}
+              style={styles.menuItem}
+            >
+              <ShieldCheck size={18} color={COLORS.accent} />
+              <Text style={styles.menuItemText}>Privacy Policy</Text>
+            </Pressable>
+
+            {user ? (
+              <Pressable
+                onPress={() => {
+                  if (logoutBlockedReason) {
+                    setMenuOpen(false);
+                    Alert.alert(
+                      "Active Delivery",
+                      "Complete your active delivery before deleting your account."
+                    );
+                    return;
+                  }
+                  setMenuOpen(false);
+                  setDeleteAccountOpen(true);
+                }}
+                style={styles.menuItem}
+              >
+                <Trash2 size={18} color={COLORS.danger} />
+                <Text style={styles.deleteAccountText}>Delete Account</Text>
+              </Pressable>
+            ) : null}
+
+            {logoutBlockedReason ? (
                 <Lock size={18} color={COLORS.warning} />
               ) : (
                 <LogOut size={18} color={COLORS.danger} />
@@ -212,6 +285,11 @@ export function RoleHeaderRight({
           setEditProfileOpen(false);
           setPhoneVerifyOpen(true);
         }}
+      />
+
+      <DeleteAccountModal
+        visible={deleteAccountOpen}
+        onClose={() => setDeleteAccountOpen(false)}
       />
 
       <WhatsAppVerifyModal
@@ -260,7 +338,6 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 20,
     padding: 18,
     gap: 8,
-    paddingBottom: 28,
   },
   sheetHeader: {
     flexDirection: "row",
@@ -296,6 +373,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surfaceMuted,
   },
   menuItemText: { color: COLORS.primary, fontSize: 14, fontWeight: "700" },
+  deleteAccountText: { color: COLORS.danger, fontSize: 14, fontWeight: "700" },
   signOutItem: {
     backgroundColor: COLORS.dangerSoft,
     marginTop: 4,

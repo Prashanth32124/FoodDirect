@@ -32,6 +32,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { BackgroundLocationDisclosureModal } from "@/components/BackgroundLocationDisclosureModal";
 import {
   LiveCameraModal,
   type MobileCapturedPhoto,
@@ -40,6 +41,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useDriverActiveOrder } from "@/context/DriverActiveOrderContext";
 import { apiGet, apiPost } from "@/lib/api";
 import {
+  hasBackgroundLocationPermission,
   startDriverLocationTracking,
   stopDriverLocationTracking,
   type DriverGpsShareStatus,
@@ -215,6 +217,9 @@ export default function DriverHomeScreen() {
   const [cameraMode, setCameraMode] = useState<
     null | "pickup" | "handover" | "dispute"
   >(null);
+  const [bgDisclosureOpen, setBgDisclosureOpen] = useState(false);
+  const [bgDisclosureDismissedOrderId, setBgDisclosureDismissedOrderId] =
+    useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [dropDistanceMeters, setDropDistanceMeters] = useState<number | null>(
     null
@@ -359,17 +364,38 @@ export default function DriverHomeScreen() {
     }
 
     let cancelled = false;
-    void startDriverLocationTracking((status) => {
-      if (!cancelled) {
-        setGpsShareStatus(status);
+    void (async () => {
+      const bgGranted = await hasBackgroundLocationPermission();
+      if (cancelled) return;
+
+      if (bgGranted) {
+        await startDriverLocationTracking((status) => {
+          if (!cancelled) {
+            setGpsShareStatus(status);
+          }
+        });
+        return;
       }
-    });
+
+      if (bgDisclosureDismissedOrderId !== activeOrderId) {
+        setBgDisclosureOpen(true);
+      } else {
+        await startDriverLocationTracking(
+          (status) => {
+            if (!cancelled) {
+              setGpsShareStatus(status);
+            }
+          },
+          { allowBackgroundRequest: false }
+        );
+      }
+    })();
 
     return () => {
       cancelled = true;
       void stopDriverLocationTracking();
     };
-  }, [activeOrderId, activeOrderStatus]);
+  }, [activeOrderId, activeOrderStatus, bgDisclosureDismissedOrderId]);
 
   // Watch live GPS while online with no active order so cards auto-unlock inside 2.5km
   useEffect(() => {
@@ -1150,6 +1176,17 @@ export default function DriverHomeScreen() {
                   </Text>
                 </View>
               )}
+              {gpsShareStatus !== "sharing-background" && (
+                <Pressable
+                  onPress={() => setBgDisclosureOpen(true)}
+                  style={styles.enableBgBtn}
+                >
+                  <Navigation size={11} color={COLORS.accent} />
+                  <Text style={styles.enableBgBtnText}>
+                    Enable Background GPS
+                  </Text>
+                </Pressable>
+              )}
               {(gpsShareStatus === "denied" || gpsShareStatus === "error") && (
                 <View style={styles.gpsWarnRow}>
                   <Text style={styles.gpsWarnText}>
@@ -1892,6 +1929,31 @@ export default function DriverHomeScreen() {
         )}
       </ScrollView>
 
+      <BackgroundLocationDisclosureModal
+        visible={bgDisclosureOpen}
+        onAgree={() => {
+          setBgDisclosureOpen(false);
+          void startDriverLocationTracking(
+            (status) => {
+              setGpsShareStatus(status);
+            },
+            { allowBackgroundRequest: true }
+          );
+        }}
+        onNotNow={() => {
+          setBgDisclosureOpen(false);
+          if (activeOrderId) {
+            setBgDisclosureDismissedOrderId(activeOrderId);
+          }
+          void startDriverLocationTracking(
+            (status) => {
+              setGpsShareStatus(status);
+            },
+            { allowBackgroundRequest: false }
+          );
+        }}
+      />
+
       <LiveCameraModal
         visible={cameraMode !== null && Boolean(activeOrder)}
         title={
@@ -1925,6 +1987,22 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.surfaceMuted,
+  },
+  enableBgBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    backgroundColor: COLORS.accentSoft,
+  },
+  enableBgBtnText: {
+    color: COLORS.accent,
+    fontSize: 10,
+    fontWeight: "800",
   },
   content: {
     padding: 16,

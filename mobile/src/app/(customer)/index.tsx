@@ -22,7 +22,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { z } from "zod";
 
 import {
@@ -64,6 +64,7 @@ function formatDistanceKm(meters: number): string {
 
 export default function CustomerHomeScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const {
     deliveryLocation,
     setDeliveryLocation,
@@ -226,10 +227,15 @@ export default function CustomerHomeScreen() {
         ) : filteredRestaurants.length === 0 ? (
           <View style={styles.emptyCard}>
             <UtensilsCrossed size={24} color={COLORS.textMuted} />
-            <Text style={styles.emptyTitle}>No restaurants in range</Text>
+            <Text style={styles.emptyTitle}>
+              {search.trim().length > 0
+                ? "No matching kitchens found"
+                : "Kitchens launching soon in your area"}
+            </Text>
             <Text style={styles.emptySubtitle}>
-              Try selecting a Vijayawada pilot preset (Benz Circle, Labbipet, or
-              Patamata) or clear your search filter.
+              {search.trim().length > 0
+                ? "Try clearing your search or switching to another Vijayawada neighborhood."
+                : "We're onboarding local Vijayawada restaurants at exact dine-in prices. Pull down to refresh or check back shortly."}
             </Text>
           </View>
         ) : (
@@ -340,7 +346,12 @@ export default function CustomerHomeScreen() {
         onRequestClose={() => setLocationModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(insets.bottom + 16, 32) },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Select Delivery Location</Text>
               <Pressable onPress={() => setLocationModalVisible(false)}>
@@ -720,7 +731,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 20,
-    paddingBottom: 32,
     gap: 12,
   },
   modalHeader: {

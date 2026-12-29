@@ -68,6 +68,12 @@ export function LegalPageShell({
             <Link href="/contact" className="hover:text-accent hover:underline">
               Contact Us
             </Link>
+            <Link
+              href="/delete-account"
+              className="hover:text-accent hover:underline"
+            >
+              Delete Account
+            </Link>
           </nav>
           <p className="font-semibold text-foreground">
             FSSAI Reg. No.: {FSSAI_REG_NO}

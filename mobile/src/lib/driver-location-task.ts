@@ -134,8 +134,18 @@ try {
   // TaskManager may be unavailable in restricted environments (fallback handles foreground)
 }
 
+export async function hasBackgroundLocationPermission(): Promise<boolean> {
+  try {
+    const bg = await Location.getBackgroundPermissionsAsync();
+    return bg.status === "granted";
+  } catch {
+    return false;
+  }
+}
+
 export async function startDriverLocationTracking(
-  onStatus: (status: DriverGpsShareStatus) => void
+  onStatus: (status: DriverGpsShareStatus) => void,
+  options?: { allowBackgroundRequest?: boolean }
 ): Promise<void> {
   try {
     const fg = await Location.requestForegroundPermissionsAsync();
@@ -144,32 +154,42 @@ export async function startDriverLocationTracking(
       return;
     }
 
-    // Attempt foreground-service background updates first so GPS keeps streaming
-    // while the rider switches to external Google Maps navigation.
+    // Attempt foreground-service background updates ONLY when background permission
+    // is already granted OR after the driver explicitly tapped "Agree" on the
+    // prominent in-app disclosure modal (`allowBackgroundRequest: true`).
     try {
       const taskAvailable = await TaskManager.isAvailableAsync();
       if (taskAvailable) {
-        await Location.requestBackgroundPermissionsAsync().catch(() => null);
-        const alreadyStarted = await Location.hasStartedLocationUpdatesAsync(
-          DRIVER_LOCATION_TASK_NAME
-        );
-        if (!alreadyStarted) {
-          await Location.startLocationUpdatesAsync(DRIVER_LOCATION_TASK_NAME, {
-            accuracy: Location.Accuracy.High,
-            timeInterval: MIN_INTERVAL_MS,
-            distanceInterval: MIN_DISPLACEMENT_M,
-            pausesUpdatesAutomatically: false,
-            showsBackgroundLocationIndicator: true,
-            foregroundService: {
-              notificationTitle: "Food Direct Delivery Active",
-              notificationBody:
-                "Sharing live pickup/delivery location with your customer.",
-              notificationColor: "#00A859",
-            },
-          });
+        let bgGranted = await hasBackgroundLocationPermission();
+        if (!bgGranted && options?.allowBackgroundRequest) {
+          const req = await Location.requestBackgroundPermissionsAsync().catch(
+            () => null
+          );
+          bgGranted = req?.status === "granted";
         }
-        onStatus("sharing-background");
-        return;
+
+        if (bgGranted) {
+          const alreadyStarted = await Location.hasStartedLocationUpdatesAsync(
+            DRIVER_LOCATION_TASK_NAME
+          );
+          if (!alreadyStarted) {
+            await Location.startLocationUpdatesAsync(DRIVER_LOCATION_TASK_NAME, {
+              accuracy: Location.Accuracy.High,
+              timeInterval: MIN_INTERVAL_MS,
+              distanceInterval: MIN_DISPLACEMENT_M,
+              pausesUpdatesAutomatically: false,
+              showsBackgroundLocationIndicator: true,
+              foregroundService: {
+                notificationTitle: "Food Direct Delivery Active",
+                notificationBody:
+                  "Sharing live pickup/delivery location with your customer.",
+                notificationColor: "#00A859",
+              },
+            });
+          }
+          onStatus("sharing-background");
+          return;
+        }
       }
     } catch {
       // Gracefully fall back to foreground watchPositionAsync (e.g., Expo Go)

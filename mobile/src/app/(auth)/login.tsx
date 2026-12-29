@@ -14,6 +14,7 @@ import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -451,6 +452,23 @@ export default function LoginScreen() {
                 </View>
               </View>
             )}
+            <View style={styles.legalLinksRow}>
+              <Pressable
+                onPress={() => {
+                  void Linking.openURL("https://food-direct-rosy.vercel.app/privacy");
+                }}
+              >
+                <Text style={styles.legalLink}>Privacy Policy</Text>
+              </Pressable>
+              <Text style={styles.legalDot}>•</Text>
+              <Pressable
+                onPress={() => {
+                  void Linking.openURL("https://food-direct-rosy.vercel.app/terms");
+                }}
+              >
+                <Text style={styles.legalLink}>Terms &amp; Conditions</Text>
+              </Pressable>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -727,5 +745,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: BRAND.ink,
+  },
+  legalLinksRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    paddingTop: 4,
+  },
+  legalLink: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: BRAND.primary,
+    textDecorationLine: "underline",
+  },
+  legalDot: {
+    fontSize: 12,
+    color: BRAND.muted,
   },
 });
