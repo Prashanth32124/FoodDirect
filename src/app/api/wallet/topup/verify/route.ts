@@ -5,6 +5,8 @@ import {
   fetchPaymentOrderStatus,
   getPaymentMode,
   getPaymentProvider,
+  isWalletTopupEnabled,
+  WALLET_TOPUP_DISABLED_ERROR,
 } from "@/lib/payments/provider";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { creditWalletAtomic } from "@/lib/wallet";
@@ -24,6 +26,16 @@ interface TopupRow {
 }
 
 export async function POST(request: Request) {
+  if (!isWalletTopupEnabled()) {
+    return NextResponse.json(
+      {
+        error: WALLET_TOPUP_DISABLED_ERROR,
+        code: "WALLET_TOPUP_DISABLED",
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const user = await requireRole(request, ["customer"]);
 

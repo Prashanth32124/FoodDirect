@@ -1,6 +1,7 @@
 import { Redirect, Stack } from "expo-router";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
+import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
 import { useAuth } from "@/context/AuthContext";
 import { COLORS } from "@/lib/theme";
@@ -20,11 +21,14 @@ export default function MerchantLayout() {
     return <Redirect href="/(auth)/login" />;
   }
 
-  if (user.role !== "merchant") {
-    if (user.role === "driver") {
-      return <Redirect href="/(driver)" />;
-    }
-    return <Redirect href="/(customer)" />;
+  if (user.merchant_status !== "APPROVED") {
+    return (
+      <PartnerVerificationGate
+        partnerType="MERCHANT"
+        status={user.merchant_status}
+        rejectionReason={user.merchant_rejection_reason}
+      />
+    );
   }
 
   return (

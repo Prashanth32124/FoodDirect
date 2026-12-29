@@ -8,21 +8,45 @@ import {
   verifyDevSessionToken,
 } from "@/lib/dev-session";
 import {
+  getInitialSuperAdminEmail,
+  isAdminRole,
+  isSuperAdminRole,
+  isSupabaseEmailVerified,
+  normalizeEmail,
+} from "@/lib/partner-access";
+import {
   buildPhoneLookupCandidates,
   normalizeCanonicalPhone,
 } from "@/lib/phone";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient as createServerSupabaseClient } from "@/lib/supabase/server";
-import type { UserRole, UserRow, WalletSummary } from "@/types/database";
+import type {
+  AdminRole,
+  PartnerApprovalStatus,
+  PartnerType,
+  UserRole,
+  UserRow,
+  WalletSummary,
+} from "@/types/database";
+
+export const USER_PROFILE_SELECT =
+  "id, phone, email, full_name, role, is_active, phone_verified, phone_verified_at, driver_status, driver_rejection_reason, merchant_status, merchant_rejection_reason, admin_role";
 
 export interface AuthenticatedUser {
   id: string;
   phone: string;
+  email: string | null;
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
   phone_verified: boolean;
   phone_verified_at: string | null;
+  can_use_customer: true;
+  driver_status: PartnerApprovalStatus;
+  driver_rejection_reason: string | null;
+  merchant_status: PartnerApprovalStatus;
+  merchant_rejection_reason: string | null;
+  admin_role: AdminRole | null;
   source: "supabase" | "dev";
 }
 
@@ -39,6 +63,20 @@ export class AuthError extends Error {
     this.name = "AuthError";
     this.status = status;
     this.code = code;
+  }
+}
+
+export class PartnerApprovalError extends Error {
+  readonly status = 403 as const;
+  readonly code = "PARTNER_APPROVAL_REQUIRED" as const;
+  readonly partnerType: PartnerType;
+  readonly partnerStatus: PartnerApprovalStatus;
+
+  constructor(partnerType: PartnerType, partnerStatus: PartnerApprovalStatus) {
+    super("PARTNER_APPROVAL_REQUIRED");
+    this.name = "PartnerApprovalError";
+    this.partnerType = partnerType;
+    this.partnerStatus = partnerStatus;
   }
 }
 
@@ -86,19 +124,39 @@ function extractCookieValue(request: Request, name: string): string | null {
 
 function toAuthenticatedUser(
   row: Pick<UserRow, "id" | "phone" | "full_name" | "role" | "is_active"> & {
+    email?: string | null;
     phone_verified?: boolean;
     phone_verified_at?: string | null;
+    driver_status?: PartnerApprovalStatus;
+    driver_rejection_reason?: string | null;
+    merchant_status?: PartnerApprovalStatus;
+    merchant_rejection_reason?: string | null;
+    admin_role?: AdminRole | null;
   },
   source: "supabase" | "dev"
 ): AuthenticatedUser {
+  const adminRole: AdminRole | null =
+    row.admin_role !== undefined
+      ? row.admin_role
+      : row.role === "admin"
+        ? "ADMIN"
+        : null;
+
   return {
     id: row.id,
     phone: row.phone,
+    email: row.email ?? null,
     full_name: row.full_name,
     role: row.role,
     is_active: row.is_active,
     phone_verified: Boolean(row.phone_verified ?? false),
     phone_verified_at: row.phone_verified_at ?? null,
+    can_use_customer: true,
+    driver_status: row.driver_status ?? "NOT_APPLIED",
+    driver_rejection_reason: row.driver_rejection_reason ?? null,
+    merchant_status: row.merchant_status ?? "NOT_APPLIED",
+    merchant_rejection_reason: row.merchant_rejection_reason ?? null,
+    admin_role: adminRole,
     source,
   };
 }
@@ -114,8 +172,14 @@ export type ProfileRow = Pick<
   UserRow,
   "id" | "phone" | "full_name" | "role" | "is_active"
 > & {
+  email?: string | null;
   phone_verified?: boolean;
   phone_verified_at?: string | null;
+  driver_status?: PartnerApprovalStatus;
+  driver_rejection_reason?: string | null;
+  merchant_status?: PartnerApprovalStatus;
+  merchant_rejection_reason?: string | null;
+  admin_role?: AdminRole | null;
 };
 
 function extractSupabaseFullName(
@@ -138,6 +202,12 @@ export function pickAuthoritativeProfile(rows: ProfileRow[]): ProfileRow | null 
   const activeRows = rows.filter((row) => row.is_active);
   const pool = activeRows.length > 0 ? activeRows : rows;
   const sorted = [...pool].sort((a, b) => {
+    const aSuper = a.admin_role === "SUPER_ADMIN" ? 1 : 0;
+    const bSuper = b.admin_role === "SUPER_ADMIN" ? 1 : 0;
+    if (bSuper !== aSuper) return bSuper - aSuper;
+    const aAdmin = isAdminRole(a.admin_role) ? 1 : 0;
+    const bAdmin = isAdminRole(b.admin_role) ? 1 : 0;
+    if (bAdmin !== aAdmin) return bAdmin - aAdmin;
     const roleDiff = (ROLE_PRIORITY[b.role] ?? 0) - (ROLE_PRIORITY[a.role] ?? 0);
     if (roleDiff !== 0) {
       return roleDiff;
@@ -151,17 +221,20 @@ export function pickAuthoritativeProfile(rows: ProfileRow[]): ProfileRow | null 
 
 /**
  * Ensures a public.users profile + wallet_accounts row exists for a real
- * Supabase Phone OTP user. Matches by phone candidates FIRST (with/without `+91`
- * or `91`) so seeded admin/merchant/driver accounts resolve to their canonical
- * role and ownership records regardless of Supabase Auth's generated UUID.
+ * Supabase user. Matches by phone candidates FIRST, then verified email, then
+ * exact Auth UUID. Promotes ONLY verified Auth emails matching
+ * INITIAL_SUPER_ADMIN_EMAIL or a PENDING row in public.admin_invites.
  */
 export async function ensureSupabaseUserProfile(authUser: {
   id: string;
   phone?: string;
   email?: string;
+  email_verified?: boolean;
   full_name?: string | null;
 }): Promise<AuthenticatedUser | null> {
   const admin = createAdminClient();
+  const normalizedEmail = normalizeEmail(authUser.email);
+  const emailVerified = Boolean(authUser.email_verified && normalizedEmail);
   let profile: ProfileRow | null = null;
 
   // 1. Prefer matching by normalized phone candidates (fixes `+91...` vs `91...`)
@@ -170,9 +243,7 @@ export async function ensureSupabaseUserProfile(authUser: {
     if (candidates.length > 0) {
       const { data: phoneMatches, error: phoneError } = await admin
         .from("users")
-        .select(
-          "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
-        )
+        .select(USER_PROFILE_SELECT)
         .in("phone", candidates);
 
       if (phoneError) {
@@ -183,13 +254,27 @@ export async function ensureSupabaseUserProfile(authUser: {
     }
   }
 
-  // 2. Fallback to exact Auth UUID match
+  // 2. Fallback to verified email match (prevents duplicate rows for invited admins / Super Admin)
+  if (!profile && emailVerified && normalizedEmail) {
+    try {
+      const { data: emailMatches } = await admin
+        .from("users")
+        .select(USER_PROFILE_SELECT)
+        .eq("email", normalizedEmail);
+
+      if (Array.isArray(emailMatches) && emailMatches.length > 0) {
+        profile = pickAuthoritativeProfile(emailMatches as ProfileRow[]);
+      }
+    } catch {
+      // Fall through if mock DB does not support email query
+    }
+  }
+
+  // 3. Fallback to exact Auth UUID match
   if (!profile) {
     const { data: existing, error: selectError } = await admin
       .from("users")
-      .select(
-        "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
-      )
+      .select(USER_PROFILE_SELECT)
       .eq("id", authUser.id)
       .maybeSingle();
 
@@ -200,31 +285,31 @@ export async function ensureSupabaseUserProfile(authUser: {
     profile = (existing as ProfileRow | null) ?? null;
   }
 
-  // 3. Provision brand-new Phone OTP or Google OAuth user as default `customer`
+  // 4. Provision brand-new user as default `customer` with NOT_APPLIED partner statuses
   if (!profile) {
     const hasRealPhone = Boolean(authUser.phone?.trim());
     const canonicalPhone = hasRealPhone
       ? normalizeCanonicalPhone(authUser.phone!)
-      : authUser.email?.trim() || `supabase:${authUser.id}`;
+      : normalizedEmail || authUser.email?.trim() || `supabase:${authUser.id}`;
     const nowIso = new Date().toISOString();
+
+    const insertPayload: Record<string, unknown> = {
+      id: authUser.id,
+      phone: canonicalPhone,
+      full_name: authUser.full_name?.trim() || null,
+      role: "customer",
+      is_active: true,
+      phone_verified: hasRealPhone,
+      phone_verified_at: hasRealPhone ? nowIso : null,
+    };
+    if (emailVerified && normalizedEmail) {
+      insertPayload.email = normalizedEmail;
+    }
 
     const { data: inserted, error: insertError } = await admin
       .from("users")
-      .upsert(
-        {
-          id: authUser.id,
-          phone: canonicalPhone,
-          full_name: authUser.full_name?.trim() || null,
-          role: "customer",
-          is_active: true,
-          phone_verified: hasRealPhone,
-          phone_verified_at: hasRealPhone ? nowIso : null,
-        },
-        { onConflict: "id" }
-      )
-      .select(
-        "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
-      )
+      .upsert(insertPayload, { onConflict: "id" })
+      .select(USER_PROFILE_SELECT)
       .single();
 
     if (insertError) {
@@ -234,11 +319,114 @@ export async function ensureSupabaseUserProfile(authUser: {
     profile = inserted as ProfileRow;
   }
 
+  // 5. Verified email promotion (Super Admin env + pre-invited pending ADMINs)
+  if (profile.is_active && emailVerified && normalizedEmail) {
+    const superAdminEmail = getInitialSuperAdminEmail();
+    const nowIso = new Date().toISOString();
+
+    if (normalizedEmail === superAdminEmail) {
+      if (
+        profile.admin_role !== "SUPER_ADMIN" ||
+        profile.role !== "admin" ||
+        profile.email !== normalizedEmail
+      ) {
+        try {
+          const { data: promoted } = await admin
+            .from("users")
+            .update({
+              email: normalizedEmail,
+              role: "admin",
+              admin_role: "SUPER_ADMIN",
+            })
+            .eq("id", profile.id)
+            .select(USER_PROFILE_SELECT)
+            .single();
+
+          if (promoted) {
+            profile = promoted as ProfileRow;
+          } else {
+            profile = {
+              ...profile,
+              email: normalizedEmail,
+              role: "admin",
+              admin_role: "SUPER_ADMIN",
+            };
+          }
+        } catch {
+          // Best-effort promotion on DB error
+        }
+      }
+    } else if (!profile.admin_role) {
+      try {
+        const { data: pendingInvite } = await admin
+          .from("admin_invites")
+          .select("id, email, admin_role, status")
+          .eq("email", normalizedEmail)
+          .eq("status", "PENDING")
+          .maybeSingle();
+
+        if (pendingInvite) {
+          const { data: promoted } = await admin
+            .from("users")
+            .update({
+              email: normalizedEmail,
+              role: "admin",
+              admin_role: "ADMIN",
+            })
+            .eq("id", profile.id)
+            .select(USER_PROFILE_SELECT)
+            .single();
+
+          await admin
+            .from("admin_invites")
+            .update({
+              status: "ACCEPTED",
+              accepted_user_id: profile.id,
+              accepted_at: nowIso,
+            })
+            .eq("id", pendingInvite.id as string);
+
+          if (promoted) {
+            profile = promoted as ProfileRow;
+          } else {
+            profile = {
+              ...profile,
+              email: normalizedEmail,
+              role: "admin",
+              admin_role: "ADMIN",
+            };
+          }
+        } else if (profile.email !== normalizedEmail) {
+          await admin
+            .from("users")
+            .update({ email: normalizedEmail })
+            .eq("id", profile.id);
+          profile = { ...profile, email: normalizedEmail };
+        }
+      } catch {
+        // Ignore if admin_invites table is absent in legacy mock DBs
+      }
+    } else if (profile.email !== normalizedEmail) {
+      try {
+        await admin
+          .from("users")
+          .update({ email: normalizedEmail })
+          .eq("id", profile.id);
+        profile = { ...profile, email: normalizedEmail };
+      } catch {
+        // Best-effort email sync
+      }
+    }
+  }
+
   // Ensure wallet_accounts row exists (safe idempotent upsert) only for active users
   if (profile.is_active) {
     await admin
       .from("wallet_accounts")
-      .upsert({ user_id: profile.id }, { onConflict: "user_id", ignoreDuplicates: true });
+      .upsert(
+        { user_id: profile.id },
+        { onConflict: "user_id", ignoreDuplicates: true }
+      );
   }
 
   return toAuthenticatedUser(profile, "supabase");
@@ -301,9 +489,7 @@ export async function getAuthenticatedUser(
             const admin = createAdminClient();
             const { data } = await admin
               .from("users")
-              .select(
-                "id, phone, full_name, role, is_active, phone_verified, phone_verified_at"
-              )
+              .select(USER_PROFILE_SELECT)
               .eq("id", payload.sub)
               .maybeSingle();
 
@@ -320,16 +506,26 @@ export async function getAuthenticatedUser(
           }
         }
 
-        return assertActiveUser({
-          id: payload.sub,
-          phone: payload.phone,
-          full_name: payload.full_name,
-          role: payload.role,
-          is_active: payload.is_active,
-          phone_verified: payload.phone_verified ?? true,
-          phone_verified_at: null,
-          source: "dev",
-        });
+        return assertActiveUser(
+          toAuthenticatedUser(
+            {
+              id: payload.sub,
+              phone: payload.phone,
+              email: payload.email ?? null,
+              full_name: payload.full_name,
+              role: payload.role,
+              is_active: payload.is_active,
+              phone_verified: payload.phone_verified ?? true,
+              phone_verified_at: null,
+              driver_status: payload.driver_status ?? "NOT_APPLIED",
+              driver_rejection_reason: payload.driver_rejection_reason ?? null,
+              merchant_status: payload.merchant_status ?? "NOT_APPLIED",
+              merchant_rejection_reason: payload.merchant_rejection_reason ?? null,
+              admin_role: payload.admin_role,
+            },
+            "dev"
+          )
+        );
       }
     }
   }
@@ -354,6 +550,7 @@ export async function getAuthenticatedUser(
       id: user.id,
       phone: user.phone,
       email: user.email,
+      email_verified: isSupabaseEmailVerified(user),
       full_name: extractSupabaseFullName(
         user.user_metadata as Record<string, unknown> | undefined
       ),
@@ -378,6 +575,7 @@ export async function getAuthenticatedUser(
         id: user.id,
         phone: user.phone,
         email: user.email,
+        email_verified: isSupabaseEmailVerified(user),
         full_name: extractSupabaseFullName(
           user.user_metadata as Record<string, unknown> | undefined
         ),
@@ -406,6 +604,39 @@ export async function requireRole(
 
   assertActiveUser(user);
 
+  // Rule 1: Customer access stays open immediately for EVERY authenticated user
+  if (allowedRoles.includes("customer")) {
+    return user;
+  }
+
+  // Rule 2: Operational Driver APIs require driver_status === 'APPROVED'
+  if (allowedRoles.length === 1 && allowedRoles[0] === "driver") {
+    if (user.driver_status !== "APPROVED") {
+      throw new PartnerApprovalError("DRIVER", user.driver_status);
+    }
+    return user;
+  }
+
+  // Rule 3: Operational Merchant APIs require merchant_status === 'APPROVED'
+  if (allowedRoles.length === 1 && allowedRoles[0] === "merchant") {
+    if (user.merchant_status !== "APPROVED") {
+      throw new PartnerApprovalError("MERCHANT", user.merchant_status);
+    }
+    return user;
+  }
+
+  // Rule 4: Admin APIs require admin_role in ('ADMIN', 'SUPER_ADMIN')
+  if (allowedRoles.includes("admin")) {
+    if (!isAdminRole(user.admin_role)) {
+      throw new AuthError(
+        403,
+        "FORBIDDEN",
+        "You do not have permission to access this resource."
+      );
+    }
+    return user;
+  }
+
   if (!allowedRoles.includes(user.role)) {
     throw new AuthError(
       403,
@@ -417,7 +648,66 @@ export async function requireRole(
   return user;
 }
 
+export async function requireApprovedDriver(
+  request: Request
+): Promise<AuthenticatedUser> {
+  return requireRole(request, ["driver"]);
+}
+
+export async function requireApprovedMerchant(
+  request: Request
+): Promise<AuthenticatedUser> {
+  return requireRole(request, ["merchant"]);
+}
+
+export async function requireAdmin(
+  request: Request
+): Promise<AuthenticatedUser> {
+  const user = await getAuthenticatedUser(request);
+  if (!user) {
+    throw new AuthError(401, "UNAUTHENTICATED", "Authentication required.");
+  }
+  assertActiveUser(user);
+  if (!isAdminRole(user.admin_role)) {
+    throw new AuthError(
+      403,
+      "FORBIDDEN",
+      "Admin privileges are required to access this resource."
+    );
+  }
+  return user;
+}
+
+export async function requireSuperAdmin(
+  request: Request
+): Promise<AuthenticatedUser> {
+  const user = await getAuthenticatedUser(request);
+  if (!user) {
+    throw new AuthError(401, "UNAUTHENTICATED", "Authentication required.");
+  }
+  assertActiveUser(user);
+  if (!isSuperAdminRole(user.admin_role)) {
+    throw new AuthError(
+      403,
+      "FORBIDDEN",
+      "Super Admin privileges are required to perform this action."
+    );
+  }
+  return user;
+}
+
 export function authErrorResponse(error: unknown): NextResponse {
+  if (error instanceof PartnerApprovalError) {
+    return NextResponse.json(
+      {
+        error: "PARTNER_APPROVAL_REQUIRED",
+        status: error.partnerStatus,
+        partner_type: error.partnerType,
+        code: "PARTNER_APPROVAL_REQUIRED",
+      },
+      { status: 403 }
+    );
+  }
   if (error instanceof AuthError) {
     return NextResponse.json(
       { error: error.message, code: error.code },

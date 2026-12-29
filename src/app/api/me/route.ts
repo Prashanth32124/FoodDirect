@@ -24,6 +24,25 @@ const FORBIDDEN_PROFILE_FIELDS = new Set([
   "is_active",
   "email",
   "created_at",
+  "driver_status",
+  "driver_rejection_reason",
+  "driver_submitted_at",
+  "driver_reviewed_at",
+  "driver_reviewed_by",
+  "driver_documents_json",
+  "merchant_status",
+  "merchant_rejection_reason",
+  "merchant_submitted_at",
+  "merchant_reviewed_at",
+  "merchant_reviewed_by",
+  "merchant_documents_json",
+  "admin_role",
+  "can_use_customer",
+  "status",
+  "rejection_reason",
+  "submitted_at",
+  "reviewed_at",
+  "reviewed_by",
 ]);
 
 const updateProfileSchema = z
@@ -59,7 +78,19 @@ export async function GET(request: Request) {
 
     const wallet = await getWalletSummaryForUser(user.id);
 
-    return NextResponse.json({ user, wallet }, { status: 200 });
+    return NextResponse.json(
+      {
+        user,
+        wallet,
+        can_use_customer: true,
+        driver_status: user.driver_status,
+        driver_rejection_reason: user.driver_rejection_reason,
+        merchant_status: user.merchant_status,
+        merchant_rejection_reason: user.merchant_rejection_reason,
+        admin_role: user.admin_role,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     return authErrorResponse(error);
   }

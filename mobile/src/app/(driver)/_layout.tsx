@@ -3,6 +3,7 @@ import { Bike, IndianRupee, QrCode } from "lucide-react-native";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -36,11 +37,16 @@ export default function DriverLayout() {
     return <Redirect href="/(auth)/login" />;
   }
 
-  if (user.role !== "driver") {
-    if (user.role === "merchant") {
-      return <Redirect href="/(merchant)" />;
-    }
-    return <Redirect href="/(customer)" />;
+  // Gate operational Driver screens, DriverActiveOrderProvider, and ALL
+  // location permission/disclosure prompts until driver_status === 'APPROVED'.
+  if (user.driver_status !== "APPROVED") {
+    return (
+      <PartnerVerificationGate
+        partnerType="DRIVER"
+        status={user.driver_status}
+        rejectionReason={user.driver_rejection_reason}
+      />
+    );
   }
 
   return (

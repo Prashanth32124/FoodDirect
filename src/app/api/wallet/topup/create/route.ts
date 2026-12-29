@@ -7,6 +7,8 @@ import {
   getAppBaseUrl,
   getPaymentMode,
   getPaymentProvider,
+  isWalletTopupEnabled,
+  WALLET_TOPUP_DISABLED_ERROR,
 } from "@/lib/payments/provider";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -17,6 +19,16 @@ const createTopupSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  if (!isWalletTopupEnabled()) {
+    return NextResponse.json(
+      {
+        error: WALLET_TOPUP_DISABLED_ERROR,
+        code: "WALLET_TOPUP_DISABLED",
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const user = await requireRole(request, ["customer"]);
 

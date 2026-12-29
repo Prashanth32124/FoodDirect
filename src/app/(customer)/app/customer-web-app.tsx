@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
-  ArrowRight,
   BellRing,
+  Bike,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -23,8 +23,9 @@ import {
   ReceiptText,
   RefreshCw,
   Search,
-  ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
+  Store,
   User,
   Wallet,
   X,
@@ -68,7 +69,6 @@ import {
   ACTIVE_BANNER_STATUSES,
   sanitizeTelHref,
 } from "@/lib/orders/privacy";
-import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
 import { openAndVerifyRazorpayCheckout } from "@/lib/razorpay-checkout";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
@@ -115,9 +115,16 @@ interface MeState {
   user: {
     id: string;
     phone: string;
+    email?: string | null;
     full_name: string | null;
     role: string;
     phone_verified?: boolean;
+    can_use_customer?: boolean;
+    driver_status?: string;
+    driver_rejection_reason?: string | null;
+    merchant_status?: string;
+    merchant_rejection_reason?: string | null;
+    admin_role?: "ADMIN" | "SUPER_ADMIN" | null;
   };
   wallet: {
     cached_balance_paise: number;
@@ -281,6 +288,7 @@ interface WalletPayload {
   held_balance_paise: number;
   payment_mode?: "mock" | "sandbox" | "live";
   payment_provider?: "razorpay" | "instamojo" | "cashfree";
+  wallet_topup_enabled?: boolean;
   ledger: Array<{
     id: string;
     entry_type: string;
@@ -747,7 +755,7 @@ export function CustomerWebApp({
   }, []);
 
   const loadOrders = useCallback(async () => {
-    if (!me || me.user.role !== "customer") return;
+    if (!me) return;
     setOrdersLoading(true);
     try {
       const res = await fetch("/api/orders", { cache: "no-store" });
@@ -769,7 +777,7 @@ export function CustomerWebApp({
   }, [me, observeArrivalTransition]);
 
   const loadWallet = useCallback(async () => {
-    if (!me || me.user.role !== "customer") return;
+    if (!me) return;
     setWalletLoading(true);
     try {
       const res = await fetch("/api/wallet", { cache: "no-store" });
@@ -854,7 +862,7 @@ export function CustomerWebApp({
 
   // Auto-open Reverse WhatsApp Verification modal once after Google Sign-In
   useEffect(() => {
-    if (!me || me.user.role !== "customer" || me.user.phone_verified !== false) {
+    if (!me || me.user.phone_verified !== false) {
       return;
     }
     const url = new URL(window.location.href);
@@ -911,7 +919,7 @@ export function CustomerWebApp({
 
   // Verify payment gateway redirect return params (`wallet_topup_id` or `payment_order_id`)
   useEffect(() => {
-    if (!me || me.user.role !== "customer") return;
+    if (!me) return;
     const params = new URLSearchParams(window.location.search);
     const topupId = params.get("wallet_topup_id");
     const paymentOrderId = params.get("payment_order_id");
@@ -1055,7 +1063,7 @@ export function CustomerWebApp({
       : false
     : false;
   useEffect(() => {
-    if (!liveOrderId || liveOrderIsTerminal || !me || me.user.role !== "customer") {
+    if (!liveOrderId || liveOrderIsTerminal || !me) {
       return;
     }
 
@@ -1377,7 +1385,6 @@ export function CustomerWebApp({
     if (
       !checkoutOpen ||
       !me ||
-      me.user.role !== "customer" ||
       !cartRest ||
       cartItems.length === 0
     ) {
@@ -2233,43 +2240,8 @@ export function CustomerWebApp({
     });
   }, [restaurants, restSearch, selectedCraving, activeFilters]);
 
-  // Strict Role Guard: prevent Merchant/Driver/Admin from using Customer portal
-  if (authLoaded && me && me.user.role !== "customer") {
-    const portalPath = getPortalPathForRole(me.user.role);
-    const portalLabel = getPortalLabelForRole(me.user.role);
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-white px-4">
-        <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
-          <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827]">
-            <ShieldAlert className="size-6" />
-          </div>
-          <h1 className="text-xl font-extrabold tracking-tight text-[#111827]">
-            Wrong Portal for This Account
-          </h1>
-          <p className="text-[13px] leading-relaxed text-[#686B78]">
-            You are signed in as{" "}
-            <strong className="uppercase text-[#111827]">{me.user.role}</strong>{" "}
-            ({me.user.phone}). Switch accounts to order as a customer.
-          </p>
-          <Link
-            href={portalPath}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-sm font-bold text-white hover:bg-[#008F4C]"
-          >
-            <span>Open {portalLabel}</span>
-            <ArrowRight className="size-4" />
-          </Link>
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-sm font-semibold text-[#111827] hover:bg-[#F4F5F7]"
-          >
-            <LogOut className="size-4" />
-            <span>Sign Out / Switch Account</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
+  // Customer mode is open immediately to EVERY authenticated user
+  // (including PENDING / REJECTED / SUSPENDED / APPROVED partners & admins).
 
   return (
     <div className="min-h-dvh bg-white text-[#111827]">
@@ -2475,6 +2447,47 @@ export function CustomerWebApp({
                           <Headphones className="size-4 text-[#00A859]" />
                           <span>Help &amp; Support</span>
                         </button>
+                        <div className="my-1 border-t border-[#EAECEF]" />
+                        <p className="px-3 py-1 text-[10px] font-extrabold tracking-wider text-[#686B78] uppercase">
+                          Switch Workspace
+                        </p>
+                        <Link
+                          href="/driver"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[12px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Bike className="size-4 text-[#686B78]" />
+                            <span>Driver Partner</span>
+                          </span>
+                          <span className="rounded-full bg-[#F4F5F7] px-1.5 py-0.5 text-[9px] font-bold text-[#686B78]">
+                            {me.user.driver_status ?? "NOT_APPLIED"}
+                          </span>
+                        </Link>
+                        <Link
+                          href="/merchant"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[12px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Store className="size-4 text-[#686B78]" />
+                            <span>Restaurant Partner</span>
+                          </span>
+                          <span className="rounded-full bg-[#F4F5F7] px-1.5 py-0.5 text-[9px] font-bold text-[#686B78]">
+                            {me.user.merchant_status ?? "NOT_APPLIED"}
+                          </span>
+                        </Link>
+                        {(me.user.admin_role === "ADMIN" ||
+                          me.user.admin_role === "SUPER_ADMIN") && (
+                          <Link
+                            href="/admin"
+                            onClick={() => setProfileMenuOpen(false)}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                          >
+                            <ShieldCheck className="size-4 text-[#00A859]" />
+                            <span>Admin Console</span>
+                          </Link>
+                        )}
                         <div className="my-1 border-t border-[#EAECEF]" />
                         <button
                           type="button"
@@ -2892,15 +2905,15 @@ export function CustomerWebApp({
                 ← Food
               </button>
               <h1 className="text-[20px] font-extrabold tracking-tight text-[#111827]">
-                Food Direct Wallet
+                Food Direct Credits
               </h1>
             </div>
 
             {!me ? (
               <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 py-10 text-center">
                 <p className="text-[13px] font-medium text-[#686B78]">
-                  Sign in to add money, view your wallet balance, and check
-                  ledger history.
+                  Sign in to view your refund credits balance and ledger
+                  history.
                 </p>
                 <Link
                   href="/login?next=/app"
@@ -2936,7 +2949,7 @@ export function CustomerWebApp({
                   </div>
                 </div>
 
-                {mockModeEnabled ? (
+                {mockModeEnabled && walletData?.wallet_topup_enabled === true ? (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#00A859]/25 bg-[#00A859]/5 p-4">
                     <div>
                       <p className="text-[14px] font-bold text-[#111827]">
@@ -2966,7 +2979,8 @@ export function CustomerWebApp({
                       </button>
                     </div>
                   </div>
-                ) : paymentMode === "sandbox" || paymentMode === "live" ? (
+                ) : walletData?.wallet_topup_enabled === true &&
+                  (paymentMode === "sandbox" || paymentMode === "live") ? (
                   <div className="space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
@@ -3042,8 +3056,8 @@ export function CustomerWebApp({
                     <p className="mt-1 text-[12px] leading-relaxed text-[#686B78]">
                       Orders are paid directly per order via UPI, card, or net
                       banking. Whenever an order is cancelled or an item is out
-                      of stock, eligible refunds appear here automatically and
-                      apply toward your next order.
+                      of stock, eligible refunds appear here automatically
+                      (non-withdrawable) and apply toward your next order.
                     </p>
                   </div>
                 )}

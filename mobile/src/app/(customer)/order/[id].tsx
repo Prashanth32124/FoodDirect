@@ -203,8 +203,8 @@ interface StepDef {
 const PROGRESS_STEPS: StepDef[] = [
   {
     key: "paid",
-    label: "Paid Escrow",
-    desc: "Funds held securely until counter settlement",
+    label: "Payment Confirmed",
+    desc: "Order payment confirmed",
   },
   {
     key: "check",
@@ -261,6 +261,10 @@ function getStepIndex(status: string): {
     default:
       return { completedCount: 0, activeIndex: -1 };
   }
+}
+
+function formatOrderStatusLabel(status: string): string {
+  return status === "PAID_ESCROW" ? "PAYMENT CONFIRMED" : status;
 }
 
 function getStatusColors(status: string): { bg: string; text: string } {
@@ -719,7 +723,7 @@ export default function CustomerOrderDetailScreen() {
             <Text style={styles.orderCode}>{order.order_code}</Text>
             <View style={[styles.badge, { backgroundColor: statusColors.bg }]}>
               <Text style={[styles.badgeText, { color: statusColors.text }]}>
-                {order.status}
+                {formatOrderStatusLabel(order.status)}
               </Text>
             </View>
           </View>
@@ -987,9 +991,9 @@ export default function CustomerOrderDetailScreen() {
                 {order.cancel_stage === "CUSTOMER_STAGE_1_PRE_PAY" ||
                 order.cancel_stage === "PAYMENT_FAILED"
                   ? order.wallet_used_paise > 0
-                    ? `Held wallet balance of ${formatINR(order.wallet_used_paise)} has been released back to your available credits.`
+                    ? `Held refund credits of ${formatINR(order.wallet_used_paise)} have been released back to your available credits.`
                     : "No funds were deducted for this order."
-                  : `100% refund of ${formatINR(order.total_paise)} has been credited instantly to your Food Direct Wallet. ₹0 charged to you and ₹0 driver travel penalty.`}
+                  : `100% refund of ${formatINR(order.total_paise)} has been credited instantly to your Food Direct Refund Credits. ₹0 charged to you and ₹0 driver travel penalty.`}
               </Text>
             ) : (
               <View style={styles.breakdownBox}>
@@ -1023,7 +1027,7 @@ export default function CustomerOrderDetailScreen() {
                 ) : (
                   <View style={styles.betweenRow}>
                     <Text style={styles.breakdownLabel}>
-                      Unused delivery fee refunded to wallet
+                      Unused delivery fee refunded to credits
                     </Text>
                     <Text style={[styles.breakdownValue, { color: COLORS.accent }]}>
                       {formatINR(
@@ -1161,7 +1165,7 @@ export default function CustomerOrderDetailScreen() {
             All prices inclusive of applicable taxes.
           </Text>
           <Text style={styles.splitMeta}>
-            Paid via Wallet {formatINR(order.wallet_used_paise)} • UPI{" "}
+            Paid via Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
             {formatINR(order.upi_paid_paise)}
           </Text>
 
@@ -1272,7 +1276,7 @@ export default function CustomerOrderDetailScreen() {
               <View style={styles.betweenRow}>
                 <View style={styles.row}>
                   <ShieldCheck size={15} color={COLORS.accent} />
-                  <Text style={styles.policyLabel}>Estimated Wallet Refund</Text>
+                  <Text style={styles.policyLabel}>Estimated Refund Credits</Text>
                 </View>
                 <Text style={[styles.policyValue, { color: COLORS.accent }]}>
                   {formatINR(cancel_policy.estimated_refund_paise)}

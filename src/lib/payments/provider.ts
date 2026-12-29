@@ -80,6 +80,13 @@ export function getPaymentProvider(): PaymentProvider {
   return "cashfree";
 }
 
+export const WALLET_TOPUP_DISABLED_ERROR =
+  "Wallet top-ups are currently disabled; please pay per order at checkout.";
+
+export function isWalletTopupEnabled(): boolean {
+  return process.env.ENABLE_WALLET_TOPUP?.trim().toLowerCase() === "true";
+}
+
 export function isMockPaymentCompleteAllowed(): boolean {
   return getPaymentMode() === "mock";
 }

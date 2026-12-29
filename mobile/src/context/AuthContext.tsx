@@ -25,14 +25,28 @@ const DEV_TOKEN_STORAGE_KEY = "fd_mobile_dev_token";
 const GOOGLE_OAUTH_REDIRECT_URL = "fooddirect://auth/callback";
 
 export type MobileRole = "customer" | "driver" | "merchant" | "admin";
+export type PartnerApprovalStatus =
+  | "NOT_APPLIED"
+  | "PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "SUSPENDED";
+export type AdminRole = "ADMIN" | "SUPER_ADMIN";
 
 export interface AuthUser {
   id: string;
   phone: string;
+  email?: string | null;
   full_name: string | null;
   role: MobileRole;
   is_active: boolean;
   phone_verified: boolean;
+  can_use_customer: boolean;
+  driver_status: PartnerApprovalStatus;
+  driver_rejection_reason: string | null;
+  merchant_status: PartnerApprovalStatus;
+  merchant_rejection_reason: string | null;
+  admin_role: AdminRole | null;
   source?: "supabase" | "dev";
 }
 
@@ -41,13 +55,28 @@ export interface WalletSummary {
   held_balance_paise: number;
 }
 
+const partnerStatusSchema = z.enum([
+  "NOT_APPLIED",
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+  "SUSPENDED",
+]);
+
 const userSchema = z.object({
   id: z.string(),
   phone: z.string(),
+  email: z.string().nullable().optional(),
   full_name: z.string().nullable(),
   role: z.enum(["customer", "driver", "merchant", "admin"]),
   is_active: z.boolean(),
   phone_verified: z.boolean().default(false),
+  can_use_customer: z.boolean().default(true),
+  driver_status: partnerStatusSchema.default("NOT_APPLIED"),
+  driver_rejection_reason: z.string().nullable().default(null),
+  merchant_status: partnerStatusSchema.default("NOT_APPLIED"),
+  merchant_rejection_reason: z.string().nullable().default(null),
+  admin_role: z.enum(["ADMIN", "SUPER_ADMIN"]).nullable().default(null),
   source: z.enum(["supabase", "dev"]).optional(),
 });
 
@@ -89,7 +118,6 @@ interface AuthContextValue {
     role: "customer" | "driver" | "merchant"
   ) => Promise<AuthUser>;
   signInWithGoogle: () => Promise<AuthUser>;
-  signInWithPassword: (identifier: string, password: string) => Promise<AuthUser>;
   refreshMe: () => Promise<AuthUser | null>;
   signOut: () => Promise<void>;
 }
@@ -373,56 +401,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signInWithPassword = useCallback(
-    async (identifier: string, password: string): Promise<AuthUser> => {
-      setError(null);
-      try {
-        const trimmed = identifier.trim();
-        const isEmail = trimmed.includes("@");
-        const digits = trimmed.replace(/\D/g, "");
-        const normalizedPhone = digits.length === 10 ? `+91${digits}` : `+${digits}`;
-
-        const supabase = getSupabaseClient();
-        const credentials = isEmail
-          ? { email: trimmed, password }
-          : { phone: normalizedPhone, password };
-
-        const { data, error: signInError } =
-          await supabase.auth.signInWithPassword(credentials);
-
-        if (signInError || !data.session?.access_token) {
-          throw (
-            signInError ?? new Error("Sign-in returned no active session.")
-          );
-        }
-
-        await ChunkedSecureStoreAdapter.removeItem(DEV_TOKEN_STORAGE_KEY);
-        setApiAccessToken(data.session.access_token);
-
-        const me = await apiGet("/api/me", {
-          accessToken: data.session.access_token,
-          schema: meResponseSchema,
-        });
-
-        setUser(me.user);
-        setWallet(me.wallet);
-        return me.user;
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Failed to sign in.";
-        setError(message);
-        throw err;
-      }
-    },
-    []
-  );
-
   const signOut = useCallback(async (): Promise<void> => {
     setError(null);
 
-    // Explicitly block driver logout via server guard when an active order exists.
+    // Explicitly block approved driver logout via server guard when an active order exists.
     // Ignore 401/network errors so expired tokens can always clear locally.
-    if (user?.role === "driver") {
+    if (user?.driver_status === "APPROVED") {
       try {
         await apiPost("/api/auth/logout");
       } catch (err) {
@@ -446,7 +430,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setApiAccessToken(null);
     setUser(null);
     setWallet(EMPTY_WALLET);
-  }, [user?.role]);
+  }, [user?.driver_status]);
 
   return (
     <AuthContext.Provider
@@ -459,7 +443,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearError,
         signInWithDevRole,
         signInWithGoogle,
-        signInWithPassword,
         refreshMe,
         signOut,
       }}

@@ -191,6 +191,7 @@ describe("GET /auth/callback", () => {
       id: "google-user-1",
       phone: "",
       email: "arjun@gmail.com",
+      email_verified: false,
       full_name: "Arjun Rao",
     });
   });
@@ -225,6 +226,123 @@ describe("GET /auth/callback", () => {
         user_id: "google-user-2",
         message: "DB constraint error",
       })
+    );
+  });
+
+  it("preserves ?next=/driver and fd_oauth_next=/merchant for unapproved users and clears fd_oauth_next", async () => {
+    mockExchangeCodeForSession.mockResolvedValue({ error: null });
+    mockGetUser.mockResolvedValue({
+      data: {
+        user: {
+          id: "google-partner-1",
+          email: "partner@gmail.com",
+          phone: "",
+          email_confirmed_at: "2026-12-29T00:00:00.000Z",
+          user_metadata: { full_name: "Partner Applicant" },
+        },
+      },
+      error: null,
+    });
+    mockEnsureProfile.mockResolvedValue({
+      id: "google-partner-1",
+      phone: "partner@gmail.com",
+      full_name: "Partner Applicant",
+      role: "customer",
+      is_active: true,
+      phone_verified: false,
+      phone_verified_at: null,
+      driver_status: "NOT_APPLIED",
+      merchant_status: "NOT_APPLIED",
+      admin_role: null,
+      source: "supabase",
+    });
+
+    const driverReq = new NextRequest(
+      "https://food-direct-rosy.vercel.app/auth/callback?code=valid_code&next=%2Fdriver"
+    );
+    const driverRes = await authCallback(driverReq);
+    expect(driverRes.status).toBe(307);
+    expect(driverRes.headers.get("location")).toBe(
+      "https://food-direct-rosy.vercel.app/driver"
+    );
+    expect(
+      driverRes.headers.getSetCookie().some((c) => c.startsWith("fd_oauth_next="))
+    ).toBe(true);
+
+    const merchantReq = new NextRequest(
+      "https://food-direct-rosy.vercel.app/auth/callback?code=valid_code",
+      {
+        headers: { cookie: "fd_oauth_next=%2Fmerchant" },
+      }
+    );
+    const merchantRes = await authCallback(merchantReq);
+    expect(merchantRes.status).toBe(307);
+    expect(merchantRes.headers.get("location")).toBe(
+      "https://food-direct-rosy.vercel.app/merchant"
+    );
+  });
+
+  it("preserves ?next=/admin/approvals for admins and falls back to /app for non-admins", async () => {
+    mockExchangeCodeForSession.mockResolvedValue({ error: null });
+    mockGetUser.mockResolvedValue({
+      data: {
+        user: {
+          id: "google-admin-1",
+          email: "admin@gmail.com",
+          phone: "",
+          email_confirmed_at: "2026-12-29T00:00:00.000Z",
+          user_metadata: {},
+        },
+      },
+      error: null,
+    });
+
+    mockEnsureProfile.mockResolvedValueOnce({
+      id: "google-admin-1",
+      phone: "admin@gmail.com",
+      full_name: "Ops Admin",
+      role: "admin",
+      is_active: true,
+      phone_verified: true,
+      phone_verified_at: "2026-12-29T00:00:00.000Z",
+      driver_status: "NOT_APPLIED",
+      merchant_status: "NOT_APPLIED",
+      admin_role: "ADMIN",
+      source: "supabase",
+    });
+
+    const adminRes = await authCallback(
+      new NextRequest(
+        "https://food-direct-rosy.vercel.app/auth/callback?code=valid_code&next=%2Fadmin%2Fapprovals"
+      )
+    );
+    expect(adminRes.status).toBe(307);
+    expect(adminRes.headers.get("location")).toBe(
+      "https://food-direct-rosy.vercel.app/admin/approvals"
+    );
+
+    mockEnsureProfile.mockResolvedValueOnce({
+      id: "google-nonadmin-1",
+      phone: "user@gmail.com",
+      full_name: "Customer",
+      role: "customer",
+      is_active: true,
+      phone_verified: true,
+      phone_verified_at: "2026-12-29T00:00:00.000Z",
+      driver_status: "NOT_APPLIED",
+      merchant_status: "NOT_APPLIED",
+      admin_role: null,
+      source: "supabase",
+    });
+
+    const nonAdminRes = await authCallback(
+      new NextRequest(
+        "https://food-direct-rosy.vercel.app/auth/callback?code=valid_code&next=%2Fadmin%2Fapprovals"
+      )
+    );
+    expect(nonAdminRes.status).toBe(307);
+    expect(nonAdminRes.headers.get("location")).toBe(
+      "https://food-direct-rosy.vercel.app/app"
     );
   });
 });

@@ -90,6 +90,16 @@ export async function handleAccountDeletion(
       );
     }
 
+    if (user.admin_role === "SUPER_ADMIN") {
+      return NextResponse.json(
+        {
+          error: "The Super Admin account is protected and cannot be deleted.",
+          code: "SUPER_ADMIN_PROTECTED",
+        },
+        { status: 400 }
+      );
+    }
+
     if (isSupabaseAdminConfigured()) {
       const admin = createAdminClient();
 

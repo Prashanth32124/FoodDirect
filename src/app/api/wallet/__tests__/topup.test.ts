@@ -81,11 +81,36 @@ vi.mock("@/lib/supabase/admin", () => ({
 
       const getMap = () => {
         if (table === "wallet_topup_orders") return state.topups;
+        if (table === "wallet_accounts")
+          return state.wallets as unknown as Map<string, Row>;
+        if (table === "wallet_ledger") return state.ledger;
         throw new Error(`Unexpected table: ${table}`);
       };
 
+      let upsertPayload: Row | null = null;
+      let upsertIgnore = false;
+
       const execute = (): Row[] => {
         const map = getMap();
+        if (upsertPayload) {
+          const key = String(upsertPayload.user_id ?? upsertPayload.id);
+          const existing = map.get(key);
+          if (existing) {
+            if (!upsertIgnore) {
+              Object.assign(existing, upsertPayload);
+            }
+            return [{ ...existing }];
+          }
+          const created: Row = {
+            cached_balance_paise: 0,
+            held_balance_paise: 0,
+            updated_at: new Date().toISOString(),
+            ...upsertPayload,
+            id: (upsertPayload.id as string | undefined) ?? `w-${key}`,
+          };
+          map.set(key, created);
+          return [{ ...created }];
+        }
         if (mode === "insert" && payload) {
           const row: Row = { ...payload };
           map.set(row.id, row);
@@ -110,6 +135,11 @@ vi.mock("@/lib/supabase/admin", () => ({
           payload = data;
           return builder;
         },
+        upsert(data: Record<string, unknown>, opts?: { ignoreDuplicates?: boolean }) {
+          upsertPayload = data as Row;
+          upsertIgnore = Boolean(opts?.ignoreDuplicates);
+          return builder;
+        },
         update(data: Record<string, unknown>) {
           mode = "update";
           payload = data as Row;
@@ -117,6 +147,12 @@ vi.mock("@/lib/supabase/admin", () => ({
         },
         eq(col: string, val: unknown) {
           filters.push((r) => r[col] === val);
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit() {
           return builder;
         },
         maybeSingle: async () => ({
@@ -136,6 +172,7 @@ vi.mock("@/lib/supabase/admin", () => ({
   }),
 }));
 
+import { GET as fetchWalletRoute } from "@/app/api/wallet/route";
 import { POST as createTopup } from "@/app/api/wallet/topup/create/route";
 import { POST as verifyTopup } from "@/app/api/wallet/topup/verify/route";
 import { POST as cashfreeWebhook } from "@/app/api/webhooks/cashfree/route";
@@ -150,6 +187,7 @@ describe("Real Cashfree Wallet Top-Up & Payout Manual Fallback", () => {
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "topup-test-dev-secret-1234567890");
+    vi.stubEnv("ENABLE_WALLET_TOPUP", "true");
     vi.stubEnv("PAYMENT_MODE", "sandbox");
     vi.stubEnv("CASHFREE_APP_ID", "cf_test_app_id");
     vi.stubEnv("CASHFREE_SECRET_KEY", "cf_test_secret_key");
@@ -404,5 +442,58 @@ describe("Real Cashfree Wallet Top-Up & Payout Manual Fallback", () => {
     expect(secondJson.topup_order_id).toBe(firstJson.topup_order_id);
     expect(secondJson.payment_session_id).toBe("session_cf_idem_1");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks top-up create/verify with 403 and exposes wallet_topup_enabled flag", async () => {
+    const expectedMsg =
+      "Wallet top-ups are currently disabled; please pay per order at checkout.";
+
+    for (const flagValue of [undefined, "false"]) {
+      if (flagValue === undefined) {
+        delete process.env.ENABLE_WALLET_TOPUP;
+      } else {
+        vi.stubEnv("ENABLE_WALLET_TOPUP", flagValue);
+      }
+
+      const headers = await customerHeaders();
+      const createRes = await createTopup(
+        new Request("https://food-direct-rosy.vercel.app/api/wallet/topup/create", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ amount_paise: 20000 }),
+        })
+      );
+      expect(createRes.status).toBe(403);
+      expect((await createRes.json()).error).toBe(expectedMsg);
+
+      const verifyRes = await verifyTopup(
+        new Request("https://food-direct-rosy.vercel.app/api/wallet/topup/verify", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            topup_order_id: "topup_11112222333344445555666677778888",
+          }),
+        })
+      );
+      expect(verifyRes.status).toBe(403);
+      expect((await verifyRes.json()).error).toBe(expectedMsg);
+
+      const walletRes = await fetchWalletRoute(
+        new Request("https://food-direct-rosy.vercel.app/api/wallet", {
+          headers,
+        })
+      );
+      expect(walletRes.status).toBe(200);
+      expect((await walletRes.json()).wallet_topup_enabled).toBe(false);
+    }
+
+    vi.stubEnv("ENABLE_WALLET_TOPUP", "true");
+    const enabledWalletRes = await fetchWalletRoute(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet", {
+        headers: await customerHeaders(),
+      })
+    );
+    expect(enabledWalletRes.status).toBe(200);
+    expect((await enabledWalletRes.json()).wallet_topup_enabled).toBe(true);
   });
 });

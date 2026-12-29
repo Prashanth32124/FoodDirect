@@ -21,9 +21,16 @@ export default async function CustomerPage() {
         user: {
           id: user.id,
           phone: user.phone,
+          email: user.email,
           full_name: user.full_name,
           role: user.role,
           phone_verified: user.phone_verified,
+          can_use_customer: true as const,
+          driver_status: user.driver_status,
+          driver_rejection_reason: user.driver_rejection_reason,
+          merchant_status: user.merchant_status,
+          merchant_rejection_reason: user.merchant_rejection_reason,
+          admin_role: user.admin_role,
         },
         wallet: await getWalletSummaryForUser(user.id),
       }

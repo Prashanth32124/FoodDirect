@@ -25,6 +25,7 @@ const walletResponseSchema = z.object({
   mock_mode: z.boolean().optional(),
   payment_mode: z.enum(["mock", "sandbox", "live"]).optional(),
   payment_provider: z.enum(["razorpay", "payu", "instamojo", "cashfree"]).optional(),
+  wallet_topup_enabled: z.boolean().optional(),
   ledger: z.array(
     z.object({
       id: z.string(),
@@ -249,6 +250,7 @@ export default function CustomerWalletScreen() {
   const cachedPaise = data?.cached_balance_paise ?? authWallet.cached_balance_paise;
   const heldPaise = data?.held_balance_paise ?? authWallet.held_balance_paise;
   const ledger = data?.ledger ?? [];
+  const walletTopupEnabled = data?.wallet_topup_enabled === true;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["left", "right"]}>
@@ -270,12 +272,12 @@ export default function CustomerWalletScreen() {
           <View style={styles.row}>
             <Wallet size={18} color={COLORS.accentLight} />
             <Text style={styles.balanceLabel}>
-              Available Food Direct Credits
+              Available Refund Credits
             </Text>
           </View>
           <Text style={styles.balanceAmount}>{formatINR(cachedPaise)}</Text>
           <Text style={styles.balanceFootnote}>
-            Instant refunds &amp; closed-loop credits • Atomic RPC ledger
+            Applies to Food Direct orders • Non-withdrawable
           </Text>
         </View>
 
@@ -294,8 +296,8 @@ export default function CustomerWalletScreen() {
           </Text>
         </View>
 
-        {/* Mock Test Mode OR Real Gateway Wallet Top-Up */}
-        {data?.mock_mode ? (
+        {/* Top-Up section gated behind ENABLE_WALLET_TOPUP */}
+        {walletTopupEnabled && data?.mock_mode && __DEV__ ? (
           <View style={styles.mockCard}>
             <Text style={styles.mockTitle}>Mock Mode Wallet Top-Up</Text>
             <Text style={styles.mockHint}>
@@ -323,7 +325,8 @@ export default function CustomerWalletScreen() {
             </View>
             {topUpMsg && <Text style={styles.topUpMsg}>{topUpMsg}</Text>}
           </View>
-        ) : data?.payment_mode === "sandbox" || data?.payment_mode === "live" ? (
+        ) : walletTopupEnabled &&
+          (data?.payment_mode === "sandbox" || data?.payment_mode === "live") ? (
           <View style={styles.mockCard}>
             <Text style={styles.mockTitle}>Add Money to Wallet</Text>
             <Text style={styles.mockHint}>
@@ -375,16 +378,31 @@ export default function CustomerWalletScreen() {
             )}
             {topUpMsg && <Text style={styles.topUpMsg}>{topUpMsg}</Text>}
           </View>
-        ) : null}
+        ) : (
+          <View style={styles.infoCard}>
+            <ShieldCheck size={18} color={COLORS.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.infoTitle}>Direct Per-Order Checkout</Text>
+              <Text style={styles.infoText}>
+                Orders are paid directly via UPI or card at checkout. This
+                balance holds your Food Direct refund credits (non-withdrawable)
+                and can be applied toward future orders.
+              </Text>
+            </View>
+          </View>
+        )}
 
-        {/* Closed-Loop Info */}
-        <View style={styles.infoCard}>
-          <ShieldCheck size={16} color={COLORS.accent} />
-          <Text style={styles.infoText}>
-            Food Direct Wallet holds instant refunds &amp; closed-loop credits
-            in exact integer paise. Every movement is recorded immutably.
-          </Text>
-        </View>
+        {/* Closed-Loop Info (shown only when top-up card is active to avoid duplicate note) */}
+        {walletTopupEnabled ? (
+          <View style={styles.infoCard}>
+            <ShieldCheck size={16} color={COLORS.accent} />
+            <Text style={styles.infoText}>
+              Food Direct Credits hold instant refunds &amp; non-withdrawable
+              credits in exact integer paise. Every movement is recorded
+              immutably.
+            </Text>
+          </View>
+        ) : null}
 
         {error && (
           <View style={styles.errorBox}>
@@ -408,7 +426,7 @@ export default function CustomerWalletScreen() {
           <View style={styles.emptyCard}>
             <Text style={styles.emptyTitle}>No ledger entries yet</Text>
             <Text style={styles.mutedSmall}>
-              Wallet credits, order holds, releases, and debits will appear here
+              Refund credits, order holds, releases, and debits will appear here
               in chronological order.
             </Text>
           </View>
@@ -541,6 +559,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(13,148,136,0.25)",
     padding: 12,
+  },
+  infoTitle: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
   },
   infoText: {
     flex: 1,

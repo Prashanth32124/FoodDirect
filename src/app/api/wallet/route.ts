@@ -4,6 +4,7 @@ import {
   getPaymentMode,
   getPaymentProvider,
   isMockPaymentCompleteAllowed,
+  isWalletTopupEnabled,
 } from "@/lib/payments/provider";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { WalletLedgerRow } from "@/types/database";
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
         mock_mode: isMockPaymentCompleteAllowed(),
         payment_mode: getPaymentMode(),
         payment_provider: getPaymentProvider(),
+        wallet_topup_enabled: isWalletTopupEnabled(),
         ledger: [],
       });
     }
@@ -72,6 +74,7 @@ export async function GET(request: Request) {
       mock_mode: isMockPaymentCompleteAllowed(),
       payment_mode: getPaymentMode(),
       payment_provider: getPaymentProvider(),
+      wallet_topup_enabled: isWalletTopupEnabled(),
       ledger: (ledgerRows ?? []) as WalletLedgerRow[],
     });
   } catch (error) {

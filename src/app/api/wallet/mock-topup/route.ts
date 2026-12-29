@@ -11,7 +11,7 @@ const mockTopUpSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  if (!isMockPaymentCompleteAllowed()) {
+  if (!isMockPaymentCompleteAllowed() || process.env.NODE_ENV === "production") {
     return NextResponse.json(
       {
         error: "Mock wallet top-up is disabled in this environment.",

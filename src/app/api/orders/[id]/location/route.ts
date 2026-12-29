@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import { isAdminRole } from "@/lib/partner-access";
 import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/types/database";
@@ -56,7 +57,7 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    if (user.role !== "admin" && order.customer_id !== user.id) {
+    if (!isAdminRole(user.admin_role) && user.role !== "admin" && order.customer_id !== user.id) {
       return NextResponse.json(
         { error: "Not authorized to track this order.", code: "FORBIDDEN" },
         { status: 403 }

@@ -169,6 +169,8 @@ async function authHeader(user: typeof DRIVER | typeof CUSTOMER) {
     full_name: user.full_name,
     role: user.role,
     is_active: true,
+    driver_status: user.driver_status,
+    merchant_status: user.merchant_status,
   });
   return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 }

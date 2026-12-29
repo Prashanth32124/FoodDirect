@@ -233,7 +233,7 @@ export default function CheckoutScreen() {
               await refreshMe().catch(() => undefined);
               Alert.alert(
                 "Payment Failed",
-                "Your held Food Direct wallet credits (if any) have been released."
+                "Your held Food Direct credits (if any) have been released."
               );
             } else if (attempts >= 15) {
               stopPolling();
@@ -345,7 +345,7 @@ export default function CheckoutScreen() {
         Alert.alert(
           "Mock UPI Payment Failed",
           mockPayment.walletUsedPaise > 0
-            ? `Order cancelled. Held wallet credits (${formatINR(mockPayment.walletUsedPaise)}) were released back to your balance.`
+            ? `Order cancelled. Held Food Direct credits (${formatINR(mockPayment.walletUsedPaise)}) were released back to your balance.`
             : "Order cancelled cleanly. You can retry placing your order."
         );
       }
@@ -494,7 +494,7 @@ export default function CheckoutScreen() {
               </View>
               <View style={styles.flex}>
                 <Text style={styles.sectionTitle}>
-                  Apply Food Direct Wallet
+                  Apply Refund Credits
                 </Text>
                 <Text style={styles.mutedSmall}>
                   Available: {formatINR(availableWalletPaise)}
@@ -578,7 +578,7 @@ export default function CheckoutScreen() {
                 <>
                   <View style={styles.betweenRow}>
                     <Text style={styles.walletAppliedLabel}>
-                      Wallet Applied
+                      Credits Applied
                     </Text>
                     <Text style={styles.walletAppliedValue}>
                       -{formatINR(walletAppliedPaise)}
@@ -607,8 +607,8 @@ export default function CheckoutScreen() {
           <View style={styles.securityNote}>
             <ShieldCheck size={14} color={COLORS.accent} />
             <Text style={styles.securityNoteText}>
-              100% integer-paise calculation on Next.js backend. Escrow is
-              locked atomically with signed webhooks.
+              Verified dine-in prices calculated on the server with secure
+              payment confirmation.
             </Text>
           </View>
         </View>
@@ -672,7 +672,7 @@ export default function CheckoutScreen() {
                 ? "Calculating Total..."
                 : quote
                   ? remainingUpiPaise === 0 && effectiveUseWallet
-                    ? `Pay via Wallet • ${formatINR(quote.total_paise)}`
+                    ? `Pay with Credits • ${formatINR(quote.total_paise)}`
                     : `Pay & Place Order • ${formatINR(remainingUpiPaise)}`
                   : "Pay & Place Order"}
             </Text>
@@ -692,7 +692,7 @@ export default function CheckoutScreen() {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
-            <Text style={styles.modalBadge}>MOCK UPI ESCROW</Text>
+            <Text style={styles.modalBadge}>MOCK UPI PAYMENT</Text>
             <Text style={styles.modalTitle}>
               Order {mockPayment?.orderCode}
             </Text>
@@ -747,7 +747,7 @@ export default function CheckoutScreen() {
             <ActivityIndicator size="large" color={COLORS.accent} />
             <Text style={styles.modalTitle}>Waiting for UPI confirmation</Text>
             <Text style={styles.modalHint}>
-              Checking order escrow status automatically...
+              Checking order payment status automatically...
             </Text>
             <Pressable
               onPress={stopPolling}

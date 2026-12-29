@@ -15,16 +15,17 @@ import {
   Printer,
   QrCode,
   RefreshCw,
-  ShieldAlert,
+  ShoppingBag,
   Store,
   UtensilsCrossed,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
+import type { AdminRole, PartnerApprovalStatus } from "@/types/database";
 import { FoodImage } from "@/components/customer/FoodImage";
 import { VegNonVegIcon } from "@/components/customer/VegNonVegIcon";
 import { getDishVisualMeta } from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
-import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   playChimeBeep,
@@ -33,7 +34,18 @@ import {
 } from "@/lib/web-alert";
 
 interface MeState {
-  user: { id: string; phone: string; full_name: string | null; role: string };
+  user: {
+    id: string;
+    phone: string;
+    email?: string | null;
+    full_name: string | null;
+    role: string;
+    driver_status?: PartnerApprovalStatus;
+    driver_rejection_reason?: string | null;
+    merchant_status?: PartnerApprovalStatus;
+    merchant_rejection_reason?: string | null;
+    admin_role?: AdminRole | null;
+  };
 }
 
 interface MerchantOutlet {
@@ -294,7 +306,7 @@ export function MerchantWebApp({
   }, [loadMe]);
 
   useEffect(() => {
-    if (!me || me.user.role !== "merchant") return;
+    if (!me || me.user.merchant_status !== "APPROVED") return;
     void loadOrders();
 
     const pollId = setInterval(() => {
@@ -333,16 +345,20 @@ export function MerchantWebApp({
   }, [me, loadOrders]);
 
   useEffect(() => {
-    if (!selectedOutletId || me?.user.role !== "merchant") return;
+    if (!selectedOutletId || me?.user.merchant_status !== "APPROVED") return;
     // Load menu early so VegNonVegIcon accurately resolves on Live Orders too
     void loadMenu(selectedOutletId);
-  }, [selectedOutletId, me?.user.role, loadMenu]);
+  }, [selectedOutletId, me?.user.merchant_status, loadMenu]);
 
   useEffect(() => {
-    if (tab === "qr" && selectedOutletId && me?.user.role === "merchant") {
+    if (
+      tab === "qr" &&
+      selectedOutletId &&
+      me?.user.merchant_status === "APPROVED"
+    ) {
       void loadQr(selectedOutletId);
     }
-  }, [tab, selectedOutletId, me?.user.role, loadQr]);
+  }, [tab, selectedOutletId, me?.user.merchant_status, loadQr]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1_000);
@@ -561,61 +577,43 @@ export function MerchantWebApp({
     );
   }
 
-  if (!me || me.user.role !== "merchant") {
-    const portalPath = me
-      ? getPortalPathForRole(me.user.role)
-      : "/login?next=/merchant";
-    const portalLabel = me
-      ? getPortalLabelForRole(me.user.role)
-      : "Sign In as Merchant";
+  if (!me) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-white px-4 text-[#111827]">
         <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827]">
-            {me ? (
-              <ShieldAlert className="size-6" />
-            ) : (
-              <Store className="size-6 text-[#00A859]" />
-            )}
+            <Store className="size-6 text-[#00A859]" />
           </div>
           <h1 className="text-xl font-extrabold tracking-tight text-[#111827]">
             Food Direct Partner — Restaurant
           </h1>
           <p className="text-[13px] leading-relaxed text-[#686B78]">
-            {me ? (
-              <>
-                You are signed in as{" "}
-                <strong className="uppercase text-[#111827]">
-                  {me.user.role}
-                </strong>{" "}
-                ({me.user.phone}). This portal is restricted to partner
-                restaurants.
-              </>
-            ) : devBypassEnabled ? (
-              "Sign in with your partner kitchen phone number (+919000000004) to confirm live orders, toggle menu availability, and display your Counter QR."
-            ) : (
-              "Sign in with your registered partner kitchen mobile number to confirm live orders, toggle menu availability, and display your Counter QR."
-            )}
+            {devBypassEnabled
+              ? "Sign in with your partner kitchen phone number (+919000000004) to confirm live orders, toggle menu availability, and display your Counter QR."
+              : "Sign in with your registered partner kitchen account to apply or manage live orders."}
           </p>
           <Link
-            href={portalPath}
+            href="/login?next=/merchant"
             className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-sm font-bold text-white hover:bg-[#008F4C]"
           >
-            <span>{me ? `Open ${portalLabel}` : "Sign In as Merchant"}</span>
+            <span>Sign In as Merchant</span>
             <ArrowRight className="size-4" />
           </Link>
-          {me && (
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-sm font-semibold text-[#111827] hover:bg-[#F4F5F7]"
-            >
-              <LogOut className="size-4" />
-              <span>Sign Out / Switch Account</span>
-            </button>
-          )}
         </div>
       </div>
+    );
+  }
+
+  if (me.user.merchant_status !== "APPROVED") {
+    return (
+      <PartnerVerificationGate
+        partnerType="MERCHANT"
+        status={me.user.merchant_status ?? "NOT_APPLIED"}
+        rejectionReason={me.user.merchant_rejection_reason}
+        userLabel={me.user.full_name ?? me.user.email ?? me.user.phone}
+        onRefresh={loadMe}
+        onSignOut={handleSignOut}
+      />
     );
   }
 
@@ -666,6 +664,13 @@ export function MerchantWebApp({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <Link
+                href="/app"
+                className="hidden h-8 items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7] sm:inline-flex"
+              >
+                <ShoppingBag className="size-3.5 text-[#00A859]" />
+                <span>Customer</span>
+              </Link>
               {activeOutlet && (
                 <button
                   type="button"

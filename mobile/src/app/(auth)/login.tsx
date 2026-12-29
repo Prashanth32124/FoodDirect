@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Bike,
-  Eye,
-  EyeOff,
   MessageCircle,
   ShieldCheck,
   ShoppingBag,
@@ -25,7 +23,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { useAuth } from "@/context/AuthContext";
+import { useAuth, type AuthUser } from "@/context/AuthContext";
 import { apiPatch } from "@/lib/api";
 
 type DevRole = "customer" | "driver" | "merchant";
@@ -68,30 +66,39 @@ const DEV_ROLES: {
   },
 ];
 
-function routeForRole(role: string): "/(customer)" | "/(driver)" | "/(merchant)" {
-  if (role === "driver") return "/(driver)";
-  if (role === "merchant") return "/(merchant)";
+function resolvePostLoginRoute(
+  user: AuthUser,
+  nextParam?: string
+): "/(customer)" | "/(driver)" | "/(merchant)" {
+  if (nextParam === "/(driver)" || nextParam === "/driver") {
+    return "/(driver)";
+  }
+  if (nextParam === "/(merchant)" || nextParam === "/merchant") {
+    return "/(merchant)";
+  }
+  if (user.role === "driver" && user.driver_status === "APPROVED") {
+    return "/(driver)";
+  }
+  if (user.role === "merchant" && user.merchant_status === "APPROVED") {
+    return "/(merchant)";
+  }
   return "/(customer)";
 }
 
 export default function LoginScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ next?: string | string[] }>();
+  const nextParam = Array.isArray(params.next) ? params.next[0] : params.next;
+
   const {
     signInWithDevRole,
     signInWithGoogle,
-    signInWithPassword,
     refreshMe,
     error,
     clearError,
   } = useAuth();
 
   const [step, setStep] = useState<"auth" | "profile">("auth");
-  const [partnerMode, setPartnerMode] = useState(false);
-
-  const [identifier, setIdentifier] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-
   const [fullName, setFullName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -105,46 +112,26 @@ export default function LoginScreen() {
     setBusyKey("google");
     try {
       const authedUser = await signInWithGoogle();
-      if (authedUser.role === "customer" && !authedUser.full_name?.trim()) {
+      const hasPartnerNext =
+        nextParam === "/(driver)" ||
+        nextParam === "/driver" ||
+        nextParam === "/(merchant)" ||
+        nextParam === "/merchant";
+
+      if (
+        !hasPartnerNext &&
+        authedUser.role === "customer" &&
+        !authedUser.full_name?.trim()
+      ) {
         setStep("profile");
         return;
       }
-      router.replace(routeForRole(authedUser.role));
+      router.replace(resolvePostLoginRoute(authedUser, nextParam));
     } catch (err) {
       if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
         return;
       }
       // Other errors surfaced via AuthContext
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handlePasswordSignIn = async () => {
-    clearError();
-    setLocalError(null);
-    const trimmed = identifier.trim();
-    if (!trimmed) {
-      setLocalError("Enter your registered email or mobile number.");
-      return;
-    }
-    if (!password) {
-      setLocalError("Enter your password.");
-      return;
-    }
-    const isEmail = trimmed.includes("@");
-    const digits = trimmed.replace(/\D/g, "");
-    if (!isEmail && (digits.length < 10 || digits.length > 15)) {
-      setLocalError("Enter a valid email address or 10-digit mobile number.");
-      return;
-    }
-
-    setBusyKey("password");
-    try {
-      const authedUser = await signInWithPassword(trimmed, password);
-      router.replace(routeForRole(authedUser.role));
-    } catch {
-      // Surfaced via AuthContext
     } finally {
       setBusyKey(null);
     }
@@ -224,13 +211,11 @@ export default function LoginScreen() {
           <View style={styles.formSection}>
             {step === "auth" && (
               <View style={styles.headingBlock}>
-                <Text style={styles.heading}>
-                  {partnerMode ? "Partner & Rider Sign In" : "Log in or sign up"}
-                </Text>
+                <Text style={styles.heading}>Log in or sign up</Text>
                 <Text style={styles.subheading}>
-                  {partnerMode
-                    ? "Sign in with your registered Kitchen or Rider email or mobile number and password."
-                    : "Sign in with Google to order fresh food. Verify your WhatsApp number free in 1 tap before checkout."}
+                  Customers, Drivers, and Restaurant Partners all sign in here
+                  with Google. Partners can apply &amp; submit documents after
+                  signing in.
                 </Text>
               </View>
             )}
@@ -253,7 +238,7 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {step === "auth" && !partnerMode && (
+            {step === "auth" && (
               <View style={styles.fieldGroup}>
                 <Pressable
                   disabled={busyKey !== null}
@@ -287,71 +272,6 @@ export default function LoginScreen() {
                     your phone in 1 tap on WhatsApp after signing in (₹0 free).
                   </Text>
                 </View>
-              </View>
-            )}
-
-            {step === "auth" && partnerMode && (
-              <View style={styles.fieldGroup}>
-                <Text style={styles.label}>EMAIL OR MOBILE NUMBER</Text>
-                <TextInput
-                  value={identifier}
-                  onChangeText={(text) => {
-                    setIdentifier(text);
-                    setLocalError(null);
-                  }}
-                  placeholder="name@example.com or 9876543210"
-                  placeholderTextColor={BRAND.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={styles.textInput}
-                />
-
-                <Text style={styles.label}>PASSWORD</Text>
-                <View style={styles.passwordWrap}>
-                  <TextInput
-                    value={password}
-                    onChangeText={(text) => {
-                      setPassword(text);
-                      setLocalError(null);
-                    }}
-                    placeholder="Enter your password"
-                    placeholderTextColor={BRAND.muted}
-                    secureTextEntry={!showPassword}
-                    style={styles.passwordInput}
-                  />
-                  <Pressable
-                    onPress={() => setShowPassword((prev) => !prev)}
-                    hitSlop={8}
-                    accessibilityLabel={
-                      showPassword ? "Hide password" : "Show password"
-                    }
-                  >
-                    {showPassword ? (
-                      <EyeOff size={18} color={BRAND.muted} />
-                    ) : (
-                      <Eye size={18} color={BRAND.muted} />
-                    )}
-                  </Pressable>
-                </View>
-
-                <Pressable
-                  disabled={busyKey !== null || !identifier.trim() || !password}
-                  onPress={() => {
-                    void handlePasswordSignIn();
-                  }}
-                  style={({ pressed }) => [
-                    styles.primaryButton,
-                    (busyKey !== null || !identifier.trim() || !password) &&
-                      styles.disabledButton,
-                    pressed && styles.buttonPressed,
-                  ]}
-                >
-                  {busyKey === "password" ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.primaryButtonText}>Sign In</Text>
-                  )}
-                </Pressable>
               </View>
             )}
 
@@ -395,29 +315,6 @@ export default function LoginScreen() {
                   style={styles.skipBtn}
                 >
                   <Text style={styles.skipText}>Skip for now</Text>
-                </Pressable>
-              </View>
-            )}
-
-            {step === "auth" && (
-              <View style={styles.partnerToggleRow}>
-                <Pressable
-                  onPress={() => {
-                    setPartnerMode((p) => !p);
-                    setLocalError(null);
-                    clearError();
-                  }}
-                >
-                  {partnerMode ? (
-                    <Text style={styles.linkText}>
-                      Back to customer Continue with Google
-                    </Text>
-                  ) : (
-                    <Text style={styles.partnerPrompt}>
-                      Partner or Rider?{" "}
-                      <Text style={styles.linkText}>Sign in here</Text>
-                    </Text>
-                  )}
                 </Pressable>
               </View>
             )}
@@ -598,23 +495,6 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: BRAND.ink,
   },
-  passwordWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    height: 50,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    backgroundColor: BRAND.surface,
-    paddingHorizontal: 14,
-    gap: 10,
-  },
-  passwordInput: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: "600",
-    color: BRAND.ink,
-  },
   googleButton: {
     height: 52,
     borderRadius: 12,
@@ -682,10 +562,6 @@ const styles = StyleSheet.create({
   buttonPressed: {
     opacity: 0.88,
   },
-  linkText: {
-    fontWeight: "800",
-    color: BRAND.primary,
-  },
   skipBtn: {
     alignItems: "center",
     paddingVertical: 8,
@@ -694,17 +570,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: BRAND.muted,
-  },
-  partnerToggleRow: {
-    borderTopWidth: 1,
-    borderTopColor: BRAND.border,
-    paddingTop: 16,
-    alignItems: "center",
-  },
-  partnerPrompt: {
-    fontSize: 13,
-    color: BRAND.muted,
-    fontWeight: "600",
   },
   devPanel: {
     borderRadius: 14,

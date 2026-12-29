@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import { isAdminRole } from "@/lib/partner-access";
 import { computeCancelPolicy } from "@/lib/orders/cancel-policy";
 import { checkAndReassignStaleDriver } from "@/lib/orders/delay-protection";
 import {
@@ -71,7 +72,7 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    if (user.role !== "admin" && order.customer_id !== user.id) {
+    if (!isAdminRole(user.admin_role) && user.role !== "admin" && order.customer_id !== user.id) {
       return NextResponse.json(
         { error: "Order not found.", code: "NOT_FOUND" },
         { status: 404 }

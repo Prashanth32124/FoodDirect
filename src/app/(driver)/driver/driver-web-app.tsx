@@ -19,10 +19,12 @@ import {
   Phone,
   QrCode,
   RefreshCw,
-  ShieldAlert,
+  ShoppingBag,
   X,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
+import type { AdminRole, PartnerApprovalStatus } from "@/types/database";
 import {
   LiveCameraCapture,
   type CapturedPhotoPayload,
@@ -37,7 +39,6 @@ import {
   DEFAULT_ROAD_DISTANCE_FACTOR,
 } from "@/lib/orders/driver-dispatch";
 import { sanitizeTelHref } from "@/lib/orders/privacy";
-import { getPortalLabelForRole, getPortalPathForRole } from "@/lib/phone";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   ESCALATION_DESK_PHONE,
@@ -50,7 +51,18 @@ import {
 } from "@/lib/web-alert";
 
 interface MeState {
-  user: { id: string; phone: string; full_name: string | null; role: string };
+  user: {
+    id: string;
+    phone: string;
+    email?: string | null;
+    full_name: string | null;
+    role: string;
+    driver_status?: PartnerApprovalStatus;
+    driver_rejection_reason?: string | null;
+    merchant_status?: PartnerApprovalStatus;
+    merchant_rejection_reason?: string | null;
+    admin_role?: AdminRole | null;
+  };
 }
 
 interface DriverOrder {
@@ -403,7 +415,7 @@ export function DriverWebApp({
   }, [loadMe]);
 
   useEffect(() => {
-    if (!me || me.user.role !== "driver") return;
+    if (!me || me.user.driver_status !== "APPROVED") return;
     void loadJobs();
     void loadEarnings();
 
@@ -464,7 +476,7 @@ export function DriverWebApp({
       activeOrderId && activeOrderStatus && LIVE_STATUSES.has(activeOrderStatus)
     );
 
-    if (me?.user.role !== "driver" || (!isOnline && !hasActiveDelivery)) {
+    if (me?.user.driver_status !== "APPROVED" || (!isOnline && !hasActiveDelivery)) {
       setGpsShareStatus("idle");
       lastGpsSentAtRef.current = 0;
       lastGpsSentCoordsRef.current = null;
@@ -628,7 +640,7 @@ export function DriverWebApp({
         navigator.geolocation.clearWatch(watchId);
       }
     };
-  }, [me?.user.role, isOnline, activeOrderId, activeOrderStatus, gpsRetryTick, activeOrder, loadJobs]);
+  }, [me?.user.driver_status, isOnline, activeOrderId, activeOrderStatus, gpsRetryTick, activeOrder, loadJobs]);
 
   // Recompute job distances & accept-zone lock live as driver GPS updates
   const { actionableJobs, previewJobs } = useMemo(() => {
@@ -1488,61 +1500,43 @@ export function DriverWebApp({
     );
   }
 
-  if (!me || me.user.role !== "driver") {
-    const portalPath = me
-      ? getPortalPathForRole(me.user.role)
-      : "/login?next=/driver";
-    const portalLabel = me
-      ? getPortalLabelForRole(me.user.role)
-      : "Sign In as Driver";
+  if (!me) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-white px-4 text-[#111827]">
         <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-[#F4F5F7] text-[#111827]">
-            {me ? (
-              <ShieldAlert className="size-6" />
-            ) : (
-              <Bike className="size-6 text-[#00A859]" />
-            )}
+            <Bike className="size-6 text-[#00A859]" />
           </div>
           <h1 className="text-xl font-extrabold tracking-tight text-[#111827]">
             Food Direct Partner — Delivery
           </h1>
           <p className="text-[13px] leading-relaxed text-[#686B78]">
-            {me ? (
-              <>
-                You are signed in as{" "}
-                <strong className="uppercase text-[#111827]">
-                  {me.user.role}
-                </strong>{" "}
-                ({me.user.phone}). This portal is restricted to Food Direct
-                delivery partners.
-              </>
-            ) : devBypassEnabled ? (
-              "Sign in with your registered rider mobile number (+919000000003) to accept pickups and settle Counter QR payouts."
-            ) : (
-              "Sign in with your registered delivery partner mobile number to accept pickups and settle Counter QR payouts."
-            )}
+            {devBypassEnabled
+              ? "Sign in with your registered rider mobile number (+919000000003) to accept pickups and settle Counter QR payouts."
+              : "Sign in with your registered delivery partner account to apply or manage deliveries."}
           </p>
           <Link
-            href={portalPath}
+            href="/login?next=/driver"
             className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-sm font-bold text-white transition-colors hover:bg-[#008F4C]"
           >
-            <span>{me ? `Open ${portalLabel}` : "Sign In as Driver"}</span>
+            <span>Sign In as Driver</span>
             <ArrowRight className="size-4" />
           </Link>
-          {me && (
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-sm font-semibold text-[#111827] hover:bg-[#F4F5F7]"
-            >
-              <LogOut className="size-4" />
-              <span>Sign Out / Switch Account</span>
-            </button>
-          )}
         </div>
       </div>
+    );
+  }
+
+  if (me.user.driver_status !== "APPROVED") {
+    return (
+      <PartnerVerificationGate
+        partnerType="DRIVER"
+        status={me.user.driver_status ?? "NOT_APPLIED"}
+        rejectionReason={me.user.driver_rejection_reason}
+        userLabel={me.user.full_name ?? me.user.email ?? me.user.phone}
+        onRefresh={loadMe}
+        onSignOut={handleSignOut}
+      />
     );
   }
 
@@ -1566,6 +1560,13 @@ export function DriverWebApp({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href="/app"
+              className="hidden h-8 items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7] sm:inline-flex"
+            >
+              <ShoppingBag className="size-3.5 text-[#00A859]" />
+              <span>Customer</span>
+            </Link>
             {/* Online / Offline Toggle Pill */}
             <button
               type="button"

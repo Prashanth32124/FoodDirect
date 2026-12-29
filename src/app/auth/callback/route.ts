@@ -5,12 +5,30 @@ import {
   isSupabaseAdminConfigured,
 } from "@/lib/auth";
 import { DEV_SESSION_COOKIE } from "@/lib/dev-session";
+import { isAdminRole, isSupabaseEmailVerified } from "@/lib/partner-access";
 import { getPortalPathForRole } from "@/lib/phone";
+
+const OAUTH_NEXT_COOKIE = "fd_oauth_next";
 
 interface PendingCookie {
   name: string;
   value: string;
   options?: CookieOptions;
+}
+
+function resolveSafeNextPath(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let candidate = raw;
+  try {
+    candidate = decodeURIComponent(raw);
+  } catch {
+    candidate = raw;
+  }
+  const trimmed = candidate.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  return null;
 }
 
 function buildOriginRedirectUrl(
@@ -47,6 +65,7 @@ function redirectWithCookies(
   if (clearDevCookie) {
     res.cookies.delete(DEV_SESSION_COOKIE);
   }
+  res.cookies.delete(OAUTH_NEXT_COOKIE);
   return res;
 }
 
@@ -69,11 +88,11 @@ export async function GET(request: NextRequest) {
   const oauthError = searchParams.get("error");
   const oauthErrorCode = searchParams.get("error_code");
   const oauthErrorDescription = searchParams.get("error_description");
-  const rawNext = searchParams.get("next");
-  const nextPath =
-    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
-      ? rawNext
-      : "/app";
+  const rawNext =
+    searchParams.get("next") ?? request.cookies.get(OAUTH_NEXT_COOKIE)?.value;
+  const validatedNext = resolveSafeNextPath(rawNext);
+  const nextPath = validatedNext ?? "/app";
+  const hasExplicitNext = Boolean(validatedNext && validatedNext !== "/app");
 
   if (oauthError) {
     console.error("[auth/callback] oauth_provider_error", {
@@ -157,6 +176,7 @@ export async function GET(request: NextRequest) {
           id: user.id,
           phone: user.phone,
           email: user.email,
+          email_verified: isSupabaseEmailVerified(user),
           full_name: metaFullName,
         });
       } catch (profileErr) {
@@ -182,16 +202,38 @@ export async function GET(request: NextRequest) {
         );
       }
 
+      const isDriverNext =
+        nextPath === "/driver" || nextPath.startsWith("/driver/");
+      const isMerchantNext =
+        nextPath === "/merchant" || nextPath.startsWith("/merchant/");
+      const isAdminNext =
+        nextPath === "/admin" || nextPath.startsWith("/admin/");
+
+      if (isDriverNext || isMerchantNext) {
+        destination = nextPath;
+      } else if (isAdminNext) {
+        destination =
+          profile && isAdminRole(profile.admin_role) ? nextPath : "/app";
+      } else if (!hasExplicitNext && profile && isAdminRole(profile.admin_role)) {
+        destination = getPortalPathForRole("admin");
+      } else if (
+        !hasExplicitNext &&
+        profile &&
+        profile.role === "merchant" &&
+        profile.merchant_status === "APPROVED"
+      ) {
+        destination = getPortalPathForRole("merchant");
+      } else if (
+        !hasExplicitNext &&
+        profile &&
+        profile.role === "driver" &&
+        profile.driver_status === "APPROVED"
+      ) {
+        destination = getPortalPathForRole("driver");
+      }
+
       if (
         profile &&
-        (profile.role === "admin" ||
-          profile.role === "merchant" ||
-          profile.role === "driver")
-      ) {
-        destination = getPortalPathForRole(profile.role);
-      } else if (
-        profile &&
-        profile.role === "customer" &&
         !profile.phone_verified &&
         destination.startsWith("/app") &&
         !destination.includes("verify_phone=")

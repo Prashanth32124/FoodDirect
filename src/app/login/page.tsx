@@ -15,7 +15,6 @@ interface LoginPageProps {
     next?: string;
     error?: string;
     reason?: string;
-    mode?: string;
   }>;
 }
 
@@ -34,17 +33,6 @@ function getOAuthErrorMessage(reason?: string): string {
   }
 }
 
-function isPartnerPath(pathname: string): boolean {
-  return (
-    pathname === "/admin" ||
-    pathname.startsWith("/admin/") ||
-    pathname === "/driver" ||
-    pathname.startsWith("/driver/") ||
-    pathname === "/merchant" ||
-    pathname.startsWith("/merchant/")
-  );
-}
-
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
   const rawNext = params.next;
@@ -52,9 +40,6 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
       ? rawNext
       : "/app";
-
-  const initialPartnerMode =
-    params.mode === "partner" || isPartnerPath(nextPath);
 
   const initialError =
     params.error === "account_disabled"
@@ -187,7 +172,6 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             devBypassEnabled={devBypassEnabled}
             nextPath={nextPath}
             initialError={initialError}
-            initialPartnerMode={initialPartnerMode}
           />
         </main>
 

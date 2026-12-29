@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -8,14 +8,23 @@ import {
   IndianRupee,
   Menu,
   ReceiptText,
+  ShieldCheck,
   Store,
+  UserCheck,
   X,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import type { AdminRole } from "@/types/database";
 import { AdminSignOutButton } from "./sign-out-button";
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { href: "/admin", label: "Restaurants", icon: Store, exact: true },
+  {
+    href: "/admin/approvals",
+    label: "Partner Approvals",
+    icon: UserCheck,
+    exact: false,
+  },
   {
     href: "/admin/orders",
     label: "Live Orders",
@@ -30,8 +39,26 @@ const NAV_ITEMS = [
   },
 ];
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarContent({
+  adminRole,
+  onNavigate,
+}: {
+  adminRole: AdminRole | null;
+  onNavigate?: () => void;
+}) {
   const pathname = usePathname();
+  const navItems =
+    adminRole === "SUPER_ADMIN"
+      ? [
+          ...BASE_NAV_ITEMS,
+          {
+            href: "/admin/admins",
+            label: "Manage Admins",
+            icon: ShieldCheck,
+            exact: false,
+          },
+        ]
+      : BASE_NAV_ITEMS;
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -42,13 +69,13 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             Food Direct
           </p>
           <p className="text-[10px] font-bold tracking-wider text-[#686B78] uppercase">
-            Ops Console
+            {adminRole === "SUPER_ADMIN" ? "Super Admin" : "Ops Console"}
           </p>
         </div>
       </div>
 
       <nav className="flex-1 space-y-1 p-3" aria-label="Admin navigation">
-        {NAV_ITEMS.map(({ href, label, icon: Icon, exact }) => {
+        {navItems.map(({ href, label, icon: Icon, exact }) => {
           const active = exact
             ? pathname === href || pathname.startsWith("/admin/restaurants")
             : pathname.startsWith(href);
@@ -81,7 +108,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
       <div className="space-y-2 border-t border-[#EAECEF] p-3">
         <Link
-          href="/"
+          href="/app"
           onClick={onNavigate}
           className="flex items-center justify-between rounded-xl px-3 py-2 text-[12px] font-semibold text-[#686B78] hover:bg-[#F4F5F7] hover:text-[#111827]"
         >
@@ -94,17 +121,43 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-export function AdminShell({ children }: { children: React.ReactNode }) {
+export function AdminShell({
+  children,
+  initialAdminRole,
+}: {
+  children: React.ReactNode;
+  initialAdminRole?: AdminRole | null;
+}) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [adminRole, setAdminRole] = useState<AdminRole | null>(
+    initialAdminRole ?? null
+  );
+
+  useEffect(() => {
+    if (initialAdminRole !== undefined) {
+      setAdminRole(initialAdminRole);
+      return;
+    }
+    let cancelled = false;
+    void fetch("/api/me", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { admin_role?: AdminRole | null } | null) => {
+        if (!cancelled && data) {
+          setAdminRole(data.admin_role ?? null);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [initialAdminRole]);
 
   return (
     <div className="min-h-dvh bg-white text-[#111827]">
-      {/* Desktop Left Sidebar */}
       <aside className="hidden border-r border-[#EAECEF] bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col">
-        <SidebarContent />
+        <SidebarContent adminRole={adminRole} />
       </aside>
 
-      {/* Mobile Collapsible Top Header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#EAECEF] bg-white px-4 lg:hidden">
         <div className="flex items-center gap-2">
           <BrandLogo size={32} />
@@ -123,7 +176,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         </button>
       </header>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <button
@@ -141,12 +193,14 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             >
               <X className="size-4" />
             </button>
-            <SidebarContent onNavigate={() => setMobileOpen(false)} />
+            <SidebarContent
+              adminRole={adminRole}
+              onNavigate={() => setMobileOpen(false)}
+            />
           </div>
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="lg:pl-60">
         <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">{children}</main>
       </div>

@@ -1,5 +1,18 @@
 export type UserRole = "customer" | "driver" | "merchant" | "admin";
 
+export type PartnerApprovalStatus =
+  | "NOT_APPLIED"
+  | "PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "SUSPENDED";
+
+export type PartnerType = "DRIVER" | "MERCHANT";
+
+export type AdminRole = "ADMIN" | "SUPER_ADMIN";
+
+export type AdminInviteStatus = "PENDING" | "ACCEPTED" | "REVOKED";
+
 export type WalletEntryType =
   | "CREDIT"
   | "DEBIT"
@@ -104,12 +117,56 @@ export type PhoneVerificationStatus =
 export interface UserRow {
   id: string;
   phone: string;
+  email?: string | null;
   full_name: string | null;
   role: UserRole;
   is_active: boolean;
   phone_verified?: boolean;
   phone_verified_at?: string | null;
+  driver_status?: PartnerApprovalStatus;
+  driver_rejection_reason?: string | null;
+  merchant_status?: PartnerApprovalStatus;
+  merchant_rejection_reason?: string | null;
+  admin_role?: AdminRole | null;
   created_at: string;
+}
+
+export interface PartnerDocumentItem {
+  doc_type: string;
+  storage_ref: string;
+  file_name: string;
+  content_type: string;
+  uploaded_at: string;
+  signed_url?: string | null;
+}
+
+export interface PartnerApplicationRow {
+  id: string;
+  user_id: string;
+  partner_type: PartnerType;
+  status: PartnerApprovalStatus;
+  rejection_reason: string | null;
+  submitted_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  documents_json: PartnerDocumentItem[];
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminInviteRow {
+  id: string;
+  email: string;
+  admin_role: "ADMIN";
+  invited_by: string | null;
+  status: AdminInviteStatus;
+  accepted_user_id: string | null;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface PhoneVerificationChallengeRow {

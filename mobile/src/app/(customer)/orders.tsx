@@ -50,6 +50,10 @@ const ordersResponseSchema = z.object({
 
 type CustomerOrder = z.infer<typeof ordersResponseSchema>["orders"][number];
 
+function formatOrderStatusLabel(status: string): string {
+  return status === "PAID_ESCROW" ? "PAYMENT CONFIRMED" : status;
+}
+
 function getStatusColors(status: string): { bg: string; text: string } {
   if (
     status === "PAID_ESCROW" ||
@@ -133,8 +137,7 @@ export default function CustomerOrdersScreen() {
               </View>
               <Text style={styles.title}>No Orders Yet</Text>
               <Text style={styles.subtitle}>
-                Your live escrow-backed orders and exact dine-in receipts will
-                appear here.
+                Your live orders and exact dine-in receipts will appear here.
               </Text>
             </View>
 
@@ -202,7 +205,7 @@ export default function CustomerOrdersScreen() {
                   <Text style={styles.orderCode}>{order.order_code}</Text>
                   <View style={[styles.badge, { backgroundColor: colors.bg }]}>
                     <Text style={[styles.badgeText, { color: colors.text }]}>
-                      {order.status}
+                      {formatOrderStatusLabel(order.status)}
                     </Text>
                   </View>
                 </View>
@@ -230,7 +233,7 @@ export default function CustomerOrdersScreen() {
 
                 <View style={styles.betweenRow}>
                   <Text style={styles.splitText}>
-                    Wallet {formatINR(order.wallet_used_paise)} • UPI{" "}
+                    Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
                     {formatINR(order.upi_paid_paise)}
                   </Text>
                   <Text style={styles.totalText}>

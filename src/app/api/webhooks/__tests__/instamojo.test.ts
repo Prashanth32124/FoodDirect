@@ -277,6 +277,7 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "instamojo-test-dev-secret-12345678");
+    vi.stubEnv("ENABLE_WALLET_TOPUP", "true");
     vi.stubEnv("PAYMENT_MODE", "live");
     vi.stubEnv("PAYMENT_PROVIDER", "instamojo");
     vi.stubEnv("INSTAMOJO_API_KEY", "test_imojo_api_key");

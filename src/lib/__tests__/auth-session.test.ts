@@ -172,11 +172,18 @@ describe("getServerSessionUser & requireServerPageRole", () => {
       expect(resolved).toEqual({
         id: expected.id,
         phone: expected.phone,
+        email: null,
         full_name: expected.full_name,
         role: expected.role,
         is_active: true,
         phone_verified: false,
         phone_verified_at: null,
+        can_use_customer: true,
+        driver_status: "NOT_APPLIED",
+        driver_rejection_reason: null,
+        merchant_status: "NOT_APPLIED",
+        merchant_rejection_reason: null,
+        admin_role: expected.role === "admin" ? "ADMIN" : null,
         source: "supabase",
       });
       expect(wallets.has(expected.id)).toBe(true);
@@ -231,11 +238,18 @@ describe("getServerSessionUser & requireServerPageRole", () => {
     expect(resolved).toEqual({
       id: googleAuthId,
       phone: "arjun.rao@gmail.com",
+      email: null,
       full_name: "Arjun Rao",
       role: "customer",
       is_active: true,
       phone_verified: false,
       phone_verified_at: null,
+      can_use_customer: true,
+      driver_status: "NOT_APPLIED",
+      driver_rejection_reason: null,
+      merchant_status: "NOT_APPLIED",
+      merchant_rejection_reason: null,
+      admin_role: null,
       source: "supabase",
     });
     expect(users).toHaveLength(1);

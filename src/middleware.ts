@@ -6,8 +6,14 @@ import {
   isDevAuthBypassAllowed,
   verifyDevSessionToken,
 } from "@/lib/dev-session";
+import {
+  getInitialSuperAdminEmail,
+  isAdminRole,
+  isSupabaseEmailVerified,
+  normalizeEmail,
+} from "@/lib/partner-access";
 import { buildPhoneLookupCandidates } from "@/lib/phone";
-import type { UserRole } from "@/types/database";
+import type { AdminRole, UserRole } from "@/types/database";
 
 const ROLE_PRIORITY: Record<UserRole, number> = {
   admin: 4,
@@ -20,13 +26,16 @@ interface MiddlewareProfile {
   phone?: string;
   role: UserRole;
   is_active: boolean;
+  admin_role?: AdminRole | null;
 }
 
-function getRequiredRoleForPath(pathname: string): UserRole | null {
+function getRouteRequirement(pathname: string): "admin" | "auth" | null {
   if (pathname === "/admin" || pathname.startsWith("/admin/")) return "admin";
-  if (pathname === "/driver" || pathname.startsWith("/driver/")) return "driver";
+  // Driver & Merchant routes stay reachable for any active authenticated user
+  // so unapproved partners see the Verification Gate instead of bouncing to /login.
+  if (pathname === "/driver" || pathname.startsWith("/driver/")) return "auth";
   if (pathname === "/merchant" || pathname.startsWith("/merchant/")) {
-    return "merchant";
+    return "auth";
   }
   return null;
 }
@@ -36,6 +45,12 @@ function pickBestProfile(rows: MiddlewareProfile[]): MiddlewareProfile | null {
   const activeRows = rows.filter((r) => r.is_active);
   const pool = activeRows.length > 0 ? activeRows : rows;
   const sorted = [...pool].sort((a, b) => {
+    const aSuper = a.admin_role === "SUPER_ADMIN" ? 1 : 0;
+    const bSuper = b.admin_role === "SUPER_ADMIN" ? 1 : 0;
+    if (bSuper !== aSuper) return bSuper - aSuper;
+    const aAdmin = isAdminRole(a.admin_role) ? 1 : 0;
+    const bAdmin = isAdminRole(b.admin_role) ? 1 : 0;
+    if (bAdmin !== aAdmin) return bAdmin - aAdmin;
     const roleDiff = (ROLE_PRIORITY[b.role] ?? 0) - (ROLE_PRIORITY[a.role] ?? 0);
     if (roleDiff !== 0) return roleDiff;
     const aCanonical = a.phone?.startsWith("+") ? 1 : 0;
@@ -53,7 +68,7 @@ function copyCookies(source: NextResponse, target: NextResponse): NextResponse {
 }
 
 export async function middleware(request: NextRequest) {
-  const requiredRole = getRequiredRoleForPath(request.nextUrl.pathname);
+  const requirement = getRouteRequirement(request.nextUrl.pathname);
 
   let accountDisabled = false;
   let hasValidDevSession = false;
@@ -65,12 +80,16 @@ export async function middleware(request: NextRequest) {
       const payload = await verifyDevSessionToken(devCookie);
       if (payload) {
         hasValidDevSession = true;
-        if (!requiredRole) {
+        if (!requirement) {
           return NextResponse.next({ request });
         }
         if (!payload.is_active) {
           accountDisabled = true;
-        } else if (payload.role === requiredRole) {
+        } else if (
+          requirement === "auth" ||
+          isAdminRole(payload.admin_role) ||
+          payload.role === "admin"
+        ) {
           return NextResponse.next({ request });
         }
       }
@@ -104,7 +123,7 @@ export async function middleware(request: NextRequest) {
       data: { user },
     } = await supabase.auth.getUser();
 
-    if (!requiredRole) {
+    if (!requirement) {
       return response;
     }
 
@@ -118,14 +137,12 @@ export async function middleware(request: NextRequest) {
 
       let authoritative: MiddlewareProfile | null = null;
 
-      // Match canonical phone candidates first so seeded Phone OTP accounts
-      // (`919000000001` vs `+919000000001`) always resolve to their role.
       if (user.phone?.trim()) {
         const candidates = buildPhoneLookupCandidates(user.phone);
         if (candidates.length > 0) {
           const { data: phoneProfiles } = await lookupClient
             .from("users")
-            .select("phone, role, is_active")
+            .select("phone, role, is_active, admin_role")
             .in("phone", candidates);
 
           authoritative = pickBestProfile(
@@ -137,24 +154,45 @@ export async function middleware(request: NextRequest) {
       if (!authoritative) {
         const { data: profile } = await lookupClient
           .from("users")
-          .select("phone, role, is_active")
+          .select("phone, role, is_active, admin_role")
           .eq("id", user.id)
           .maybeSingle();
 
         authoritative = (profile as MiddlewareProfile | null) ?? null;
       }
 
-      if (authoritative) {
-        if (!authoritative.is_active) {
-          accountDisabled = true;
-        } else if (authoritative.role === requiredRole) {
+      if (authoritative && !authoritative.is_active) {
+        accountDisabled = true;
+      } else if (requirement === "auth") {
+        // Any active authenticated user may enter /driver or /merchant to see
+        // either the Verification Gate or the approved partner workspace.
+        return response;
+      } else if (
+        authoritative &&
+        (isAdminRole(authoritative.admin_role) || authoritative.role === "admin")
+      ) {
+        return response;
+      } else if (isSupabaseEmailVerified(user)) {
+        const verifiedEmail = normalizeEmail(user.email);
+        if (verifiedEmail && verifiedEmail === getInitialSuperAdminEmail()) {
           return response;
+        }
+        if (verifiedEmail && serviceRoleKey) {
+          const { data: pendingInvite } = await lookupClient
+            .from("admin_invites")
+            .select("id")
+            .eq("email", verifiedEmail)
+            .eq("status", "PENDING")
+            .maybeSingle();
+          if (pendingInvite) {
+            return response;
+          }
         }
       }
     }
   }
 
-  if (!requiredRole) {
+  if (!requirement) {
     return response;
   }
 
@@ -165,8 +203,6 @@ export async function middleware(request: NextRequest) {
     loginUrl.searchParams.set("error", "account_disabled");
   }
 
-  // Preserve the incoming request host/proto when behind a proxy so host-scoped
-  // auth cookies stay on the active origin.
   const hostHeader =
     request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
     request.headers.get("host")?.trim();

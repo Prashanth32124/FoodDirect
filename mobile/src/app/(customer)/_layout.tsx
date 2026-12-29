@@ -62,14 +62,14 @@ function CustomerHeader({
 
   useEffect(() => {
     if (
-      user?.role === "customer" &&
+      user &&
       !user.phone_verified &&
       autoPromptedUserRef.current !== user.id
     ) {
       autoPromptedUserRef.current = user.id;
       setVerifyOpen(true);
     }
-  }, [user?.id, user?.role, user?.phone_verified]);
+  }, [user?.id, user?.phone_verified]);
 
   const hideBanner =
     !activeOrder ||
@@ -148,13 +148,8 @@ export default function CustomerLayout() {
     return <Redirect href="/(auth)/login" />;
   }
 
-  if (user.role === "driver") {
-    return <Redirect href="/(driver)" />;
-  }
-
-  if (user.role === "merchant") {
-    return <Redirect href="/(merchant)" />;
-  }
+  // Customer mode is ALWAYS open immediately to every authenticated user
+  // (including PENDING / REJECTED / SUSPENDED / APPROVED partners & admins).
 
   return (
     <CartProvider>
@@ -224,8 +219,8 @@ export default function CustomerLayout() {
         <Tabs.Screen
           name="wallet"
           options={{
-            title: "Wallet",
-            headerTitle: "Escrow Wallet",
+            title: "Credits",
+            headerTitle: "Refund Credits",
             tabBarIcon: ({ color, size }) => (
               <Wallet color={color} size={size} />
             ),

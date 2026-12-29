@@ -194,7 +194,8 @@ function openDialer(phone: string | null | undefined) {
 
 export default function DriverHomeScreen() {
   const router = useRouter();
-  const { refreshMe } = useAuth();
+  const { user, refreshMe } = useAuth();
+  const isApprovedDriver = user?.driver_status === "APPROVED";
   const { setActiveOrderSummary } = useDriverActiveOrder();
   const [locationPermission, requestLocationPermission] =
     Location.useForegroundPermissions();
@@ -357,7 +358,12 @@ export default function DriverHomeScreen() {
       "OUT_FOR_DELIVERY",
     ]);
 
-    if (!activeOrderId || !activeOrderStatus || !LIVE_STATUSES.has(activeOrderStatus)) {
+    if (
+      !isApprovedDriver ||
+      !activeOrderId ||
+      !activeOrderStatus ||
+      !LIVE_STATUSES.has(activeOrderStatus)
+    ) {
       setGpsShareStatus("idle");
       void stopDriverLocationTracking();
       return;
@@ -395,11 +401,11 @@ export default function DriverHomeScreen() {
       cancelled = true;
       void stopDriverLocationTracking();
     };
-  }, [activeOrderId, activeOrderStatus, bgDisclosureDismissedOrderId]);
+  }, [isApprovedDriver, activeOrderId, activeOrderStatus, bgDisclosureDismissedOrderId]);
 
   // Watch live GPS while online with no active order so cards auto-unlock inside 2.5km
   useEffect(() => {
-    if (!isOnline || activeOrder || !locationPermission?.granted) {
+    if (!isApprovedDriver || !isOnline || activeOrder || !locationPermission?.granted) {
       return;
     }
 

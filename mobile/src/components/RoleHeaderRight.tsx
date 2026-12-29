@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useRouter } from "expo-router";
 import {
+  Bike,
   CheckCircle2,
   FileText,
   Headphones,
@@ -9,11 +10,22 @@ import {
   MessageCircle,
   Pencil,
   ShieldCheck,
+  ShoppingBag,
+  Store,
   Trash2,
   User,
   X,
 } from "lucide-react-native";
-import { Alert, Linking, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  Alert,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { DeleteAccountModal } from "@/components/DeleteAccountModal";
@@ -94,24 +106,11 @@ export function RoleHeaderRight({
                 <Text style={styles.sheetName} numberOfLines={1}>
                   {user?.full_name || "Food Direct Account"}
                 </Text>
-                {user ? (
-              <Pressable
-                onPress={() => {
-                  setMenuOpen(false);
-                  setEditProfileOpen(true);
-                }}
-                style={styles.menuItem}
-              >
-                <Pencil size={18} color={COLORS.primary} />
-                <Text style={styles.menuItemText}>Edit Profile</Text>
-              </Pressable>
-            ) : null}
-
-            {user?.role === "customer" && !user.phone_verified ? (
+                {user && !user.phone_verified ? (
                   <Text style={styles.unverifiedText}>Phone not verified</Text>
                 ) : (
                   <View style={styles.verifiedRow}>
-                    {user?.role === "customer" && user.phone_verified ? (
+                    {user?.phone_verified ? (
                       <CheckCircle2 size={12} color={COLORS.accent} />
                     ) : null}
                     <Text style={styles.sheetPhone}>
@@ -128,48 +127,91 @@ export function RoleHeaderRight({
               </Pressable>
             </View>
 
-            {user ? (
-              <Pressable
-                onPress={() => {
-                  setMenuOpen(false);
-                  setEditProfileOpen(true);
-                }}
-                style={styles.menuItem}
-              >
-                <Pencil size={18} color={COLORS.primary} />
-                <Text style={styles.menuItemText}>Edit Profile</Text>
-              </Pressable>
-            ) : null}
+            <ScrollView
+              contentContainerStyle={styles.sheetList}
+              showsVerticalScrollIndicator={false}
+            >
+              {/* Workspace Switcher — Customer access is ALWAYS visible & selectable */}
+              {user ? (
+                <View style={styles.workspaceBox}>
+                  <Text style={styles.workspaceLabel}>SWITCH WORKSPACE</Text>
+                  <Pressable
+                    onPress={() => {
+                      setMenuOpen(false);
+                      router.replace("/(customer)");
+                    }}
+                    style={[styles.menuItem, styles.customerItem]}
+                  >
+                    <ShoppingBag size={18} color={COLORS.accent} />
+                    <Text style={styles.customerItemText}>Customer Mode</Text>
+                    <Text style={styles.openPill}>OPEN</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setMenuOpen(false);
+                      router.replace("/(driver)");
+                    }}
+                    style={styles.menuItem}
+                  >
+                    <Bike size={18} color={COLORS.primary} />
+                    <Text style={styles.menuItemText}>Driver Partner</Text>
+                    <Text style={styles.statusPill}>{user.driver_status}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setMenuOpen(false);
+                      router.replace("/(merchant)");
+                    }}
+                    style={styles.menuItem}
+                  >
+                    <Store size={18} color={COLORS.primary} />
+                    <Text style={styles.menuItemText}>Restaurant Partner</Text>
+                    <Text style={styles.statusPill}>{user.merchant_status}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
-            {user?.role === "customer" && !user.phone_verified ? (
-              <Pressable
-                onPress={() => {
-                  setMenuOpen(false);
-                  setPhoneVerifyOpen(true);
-                }}
-                style={[styles.menuItem, styles.verifyItem]}
-              >
-                <MessageCircle size={18} color="#128C7E" />
-                <Text style={styles.verifyItemText}>
-                  Verify Phone on WhatsApp (Free)
-                </Text>
-              </Pressable>
-            ) : null}
+              {user ? (
+                <Pressable
+                  onPress={() => {
+                    setMenuOpen(false);
+                    setEditProfileOpen(true);
+                  }}
+                  style={styles.menuItem}
+                >
+                  <Pencil size={18} color={COLORS.primary} />
+                  <Text style={styles.menuItemText}>Edit Profile</Text>
+                </Pressable>
+              ) : null}
 
-            {onOpenHelp ? (
-              <Pressable
-                onPress={() => {
-                  setMenuOpen(false);
-                  onOpenHelp();
-                }}
-                style={styles.menuItem}
-              >
-                <Headphones size={18} color={COLORS.accent} />
-                <Text style={styles.menuItemText}>Help &amp; Support</Text>
-              </Pressable>
-            ) : null}
+              {user && !user.phone_verified ? (
+                <Pressable
+                  onPress={() => {
+                    setMenuOpen(false);
+                    setPhoneVerifyOpen(true);
+                  }}
+                  style={[styles.menuItem, styles.verifyItem]}
+                >
+                  <MessageCircle size={18} color="#128C7E" />
+                  <Text style={styles.verifyItemText}>
+                    Verify Phone on WhatsApp (Free)
+                  </Text>
+                </Pressable>
+              ) : null}
 
-            {user?.role === "customer" ? (
+              {onOpenHelp ? (
+                <Pressable
+                  onPress={() => {
+                    setMenuOpen(false);
+                    onOpenHelp();
+                  }}
+                  style={styles.menuItem}
+                >
+                  <Headphones size={18} color={COLORS.accent} />
+                  <Text style={styles.menuItemText}>Help &amp; Support</Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 onPress={() => {
                   setMenuOpen(false);
@@ -182,98 +224,76 @@ export function RoleHeaderRight({
                   Refund &amp; Cancellation Policy
                 </Text>
               </Pressable>
-            ) : null}
 
-            <Pressable
-              onPress={() => {
-                setMenuOpen(false);
-                void Linking.openURL("https://food-direct-rosy.vercel.app/privacy");
-              }}
-              style={styles.menuItem}
-            >
-              <ShieldCheck size={18} color={COLORS.accent} />
-              <Text style={styles.menuItemText}>Privacy Policy</Text>
-            </Pressable>
-
-            {user ? (
               <Pressable
                 onPress={() => {
-                  if (logoutBlockedReason) {
-                    setMenuOpen(false);
-                    Alert.alert(
-                      "Active Delivery",
-                      "Complete your active delivery before deleting your account."
-                    );
-                    return;
-                  }
                   setMenuOpen(false);
-                  setDeleteAccountOpen(true);
+                  void Linking.openURL(
+                    "https://food-direct-rosy.vercel.app/privacy"
+                  );
                 }}
                 style={styles.menuItem}
               >
-                <Trash2 size={18} color={COLORS.danger} />
-                <Text style={styles.deleteAccountText}>Delete Account</Text>
+                <ShieldCheck size={18} color={COLORS.accent} />
+                <Text style={styles.menuItemText}>Privacy Policy</Text>
               </Pressable>
-            ) : null}
 
-            {logoutBlockedReason ? (
-              <Text style={styles.lockHint}>{logoutBlockedReason}</Text>
-            ) : null}
+              {user ? (
+                <Pressable
+                  onPress={() => {
+                    if (user.admin_role === "SUPER_ADMIN") {
+                      setMenuOpen(false);
+                      Alert.alert(
+                        "Account Protected",
+                        "The Super Admin account cannot be self-deleted."
+                      );
+                      return;
+                    }
+                    if (logoutBlockedReason) {
+                      setMenuOpen(false);
+                      Alert.alert(
+                        "Active Delivery",
+                        "Complete your active delivery before deleting your account."
+                      );
+                      return;
+                    }
+                    setMenuOpen(false);
+                    setDeleteAccountOpen(true);
+                  }}
+                  style={styles.menuItem}
+                >
+                  <Trash2 size={18} color={COLORS.danger} />
+                  <Text style={styles.deleteAccountText}>Delete Account</Text>
+                </Pressable>
+              ) : null}
 
-            <Pressable
-              onPress={() => {
-                void handleSignOut();
-              }}
-              style={[
-                styles.menuItem,
-                logoutBlockedReason ? styles.lockedItem : styles.signOutItem,
-              ]}
-            >
-              <Pressable
-              onPress={() => {
-                setMenuOpen(false);
-                void Linking.openURL("https://food-direct-rosy.vercel.app/privacy");
-              }}
-              style={styles.menuItem}
-            >
-              <ShieldCheck size={18} color={COLORS.accent} />
-              <Text style={styles.menuItemText}>Privacy Policy</Text>
-            </Pressable>
+              {logoutBlockedReason ? (
+                <Text style={styles.lockHint}>{logoutBlockedReason}</Text>
+              ) : null}
 
-            {user ? (
               <Pressable
                 onPress={() => {
-                  if (logoutBlockedReason) {
-                    setMenuOpen(false);
-                    Alert.alert(
-                      "Active Delivery",
-                      "Complete your active delivery before deleting your account."
-                    );
-                    return;
-                  }
-                  setMenuOpen(false);
-                  setDeleteAccountOpen(true);
+                  void handleSignOut();
                 }}
-                style={styles.menuItem}
+                style={[
+                  styles.menuItem,
+                  logoutBlockedReason ? styles.lockedItem : styles.signOutItem,
+                ]}
               >
-                <Trash2 size={18} color={COLORS.danger} />
-                <Text style={styles.deleteAccountText}>Delete Account</Text>
+                {logoutBlockedReason ? (
+                  <Lock size={18} color={COLORS.warning} />
+                ) : (
+                  <LogOut size={18} color={COLORS.danger} />
+                )}
+                <Text
+                  style={
+                    logoutBlockedReason ? styles.lockedText : styles.signOutText
+                  }
+                >
+                  {logoutBlockedReason ? "Sign Out (Locked)" : "Sign Out"}
+                </Text>
               </Pressable>
-            ) : null}
-
-            {logoutBlockedReason ? (
-                <Lock size={18} color={COLORS.warning} />
-              ) : (
-                <LogOut size={18} color={COLORS.danger} />
-              )}
-              <Text
-                style={
-                  logoutBlockedReason ? styles.lockedText : styles.signOutText
-                }
-              >
-                {logoutBlockedReason ? "Sign Out (Locked)" : "Sign Out"}
-              </Text>
-            </Pressable>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -337,6 +357,9 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 18,
+    maxHeight: "82%",
+  },
+  sheetList: {
     gap: 8,
   },
   sheetHeader: {
@@ -346,13 +369,54 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
-    marginBottom: 4,
+    marginBottom: 10,
   },
   sheetIdentity: { flex: 1, gap: 2 },
   sheetName: { color: COLORS.primary, fontSize: 15, fontWeight: "800" },
   sheetPhone: { color: COLORS.textMuted, fontSize: 12 },
   verifiedRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   unverifiedText: { color: "#B45309", fontSize: 12, fontWeight: "700" },
+  workspaceBox: {
+    gap: 6,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    marginBottom: 2,
+  },
+  workspaceLabel: {
+    color: COLORS.textMuted,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.6,
+    paddingHorizontal: 4,
+  },
+  customerItem: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  customerItemText: {
+    flex: 1,
+    color: COLORS.accent,
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  openPill: {
+    fontSize: 9,
+    fontWeight: "800",
+    color: COLORS.accent,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  statusPill: {
+    fontSize: 9,
+    fontWeight: "800",
+    color: COLORS.textMuted,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
   verifyItem: { backgroundColor: "rgba(37,211,102,0.12)" },
   verifyItemText: { color: "#128C7E", fontSize: 14, fontWeight: "800" },
   closeBtn: {
@@ -372,7 +436,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: COLORS.surfaceMuted,
   },
-  menuItemText: { color: COLORS.primary, fontSize: 14, fontWeight: "700" },
+  menuItemText: { flex: 1, color: COLORS.primary, fontSize: 14, fontWeight: "700" },
   deleteAccountText: { color: COLORS.danger, fontSize: 14, fontWeight: "700" },
   signOutItem: {
     backgroundColor: COLORS.dangerSoft,
