@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isNullIsland } from "@/lib/delivery-address";
 import {
-  suggestNearbyAddresses,
+  suggestNearbyAddressesWithMeta,
   type AddressSuggestField,
 } from "@/lib/geocoding";
 import {
@@ -60,19 +60,19 @@ export async function GET(request: Request) {
 
   // Min 3 chars when actively searching; empty query returns nearby quick chips.
   if (rawQuery.length > 0 && rawQuery.length < 3) {
-    return NextResponse.json({ suggestions: [] }, { status: 200 });
+    return NextResponse.json({ suggestions: [], provider: "none" }, { status: 200 });
   }
 
   try {
-    const suggestions = await suggestNearbyAddresses({
+    const { suggestions, provider } = await suggestNearbyAddressesWithMeta({
       query: rawQuery,
       lat,
       lng,
       field,
     });
-    return NextResponse.json({ suggestions }, { status: 200 });
+    return NextResponse.json({ suggestions, provider }, { status: 200 });
   } catch {
     // Gracefully return empty list so users are never blocked from typing
-    return NextResponse.json({ suggestions: [] }, { status: 200 });
+    return NextResponse.json({ suggestions: [], provider: "none" }, { status: 200 });
   }
 }

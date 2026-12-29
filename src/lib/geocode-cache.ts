@@ -1,3 +1,11 @@
+export type GeocodeProviderTag =
+  | "google"
+  | "mappls"
+  | "ola_maps"
+  | "nominatim"
+  | "bigdatacloud"
+  | "none";
+
 export interface CachedGeocodeResult {
   house_number: string;
   building: string;
@@ -12,6 +20,7 @@ export interface CachedGeocodeResult {
   pincode: string;
   lat: number;
   lng: number;
+  provider?: GeocodeProviderTag;
 }
 
 export interface CachedForwardGeocodeResult {
@@ -34,6 +43,11 @@ export interface CachedAddressSuggestion {
   distance_m: number | null;
 }
 
+export interface CachedSuggestEnvelope {
+  suggestions: CachedAddressSuggestion[];
+  provider: GeocodeProviderTag;
+}
+
 const GEOCODE_CACHE_TTL_MS = 5 * 60_000;
 const SUGGEST_CACHE_TTL_MS = 3 * 60_000;
 const GEOCODE_CACHE_MAX_ENTRIES = 500;
@@ -50,7 +64,7 @@ const forwardCache = new Map<
 
 const suggestCache = new Map<
   string,
-  { data: CachedAddressSuggestion[]; expiresAt: number }
+  { data: CachedSuggestEnvelope; expiresAt: number }
 >();
 
 export function buildGeocodeCacheKey(lat: number, lng: number): string {
@@ -69,7 +83,6 @@ export function buildSuggestCacheKey(
 ): string {
   const normQ = query.trim().toLowerCase().replace(/\s+/g, " ");
   const normField = field.trim().toLowerCase() || "any";
-  // ~110m rounding so nearby searches share cache cleanly
   return `${lat.toFixed(3)},${lng.toFixed(3)}|${normField}|${normQ}`;
 }
 
@@ -145,7 +158,7 @@ export function getCachedSuggestions(
   lng: number,
   query: string,
   field: string
-): CachedAddressSuggestion[] | null {
+): CachedSuggestEnvelope | null {
   const key = buildSuggestCacheKey(lat, lng, query, field);
   const entry = suggestCache.get(key);
   if (!entry) return null;
@@ -161,7 +174,7 @@ export function setCachedSuggestions(
   lng: number,
   query: string,
   field: string,
-  data: CachedAddressSuggestion[]
+  data: CachedSuggestEnvelope
 ): void {
   const key = buildSuggestCacheKey(lat, lng, query, field);
   pruneCache(suggestCache);

@@ -244,20 +244,26 @@ export function DeliveryAddressForm({
     item: AddressSuggestionItem,
     targetField: SuggestField | "chip"
   ) => {
+    const isBareCity = (v: string | undefined) => {
+      const c = (v ?? "").trim().toLowerCase();
+      return !c || c === "vijayawada" || c === (item.city ?? "").trim().toLowerCase();
+    };
+    const safeStreet = isBareCity(item.building_street) ? "" : item.building_street;
+    const safeLandmark = isBareCity(item.landmark) ? "" : item.landmark;
     const next: StructuredAddressDraft = { ...value };
 
     if (targetField === "building_street") {
-      next.building_street = item.building_street || item.label;
+      if (safeStreet) next.building_street = safeStreet;
     } else if (targetField === "landmark") {
-      next.landmark = item.landmark || item.building_street || item.label;
+      next.landmark = safeLandmark || safeStreet || item.label;
     } else if (targetField === "area_locality") {
       next.area_locality = item.area_locality || item.label;
     } else {
-      // Quick chip: fill building_street if empty, otherwise landmark if empty
-      if (!next.building_street.trim() && item.building_street) {
-        next.building_street = item.building_street;
-      } else if (!next.landmark.trim() && item.landmark) {
-        next.landmark = item.landmark;
+      // Quick chip: fill building_street if empty and distinct from city, otherwise landmark
+      if (!next.building_street.trim() && safeStreet) {
+        next.building_street = safeStreet;
+      } else if (!next.landmark.trim() && safeLandmark) {
+        next.landmark = safeLandmark;
       }
     }
 

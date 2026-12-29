@@ -71,6 +71,7 @@ describe("GET /api/geocode/reverse", () => {
       pincode: "520010",
       lat: 16.5062,
       lng: 80.648,
+      provider: "nominatim",
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -120,6 +121,7 @@ describe("GET /api/geocode/reverse", () => {
       pincode: "520010",
       lat: 16.5018,
       lng: 80.6485,
+      provider: "bigdatacloud",
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);

@@ -256,18 +256,24 @@ export default function CheckoutScreen() {
     item: (typeof quickChips)[number],
     targetField: "building_street" | "landmark" | "area_locality" | "chip"
   ) => {
+    const isBareCity = (v: string | undefined) => {
+      const c = (v ?? "").trim().toLowerCase();
+      return !c || c === "vijayawada" || c === (item.city ?? "").trim().toLowerCase();
+    };
+    const safeStreet = isBareCity(item.building_street) ? "" : item.building_street;
+    const safeLandmark = isBareCity(item.landmark) ? "" : item.landmark;
     const patch: Record<string, string> = {};
     if (targetField === "building_street") {
-      patch.building_street = item.building_street || item.label;
+      if (safeStreet) patch.building_street = safeStreet;
     } else if (targetField === "landmark") {
-      patch.landmark = item.landmark || item.building_street || item.label;
+      patch.landmark = safeLandmark || safeStreet || item.label;
     } else if (targetField === "area_locality") {
       patch.area_locality = item.area_locality || item.label;
     } else {
-      if (!deliveryLocation.building_street.trim() && item.building_street) {
-        patch.building_street = item.building_street;
-      } else if (!deliveryLocation.landmark.trim() && item.landmark) {
-        patch.landmark = item.landmark;
+      if (!deliveryLocation.building_street.trim() && safeStreet) {
+        patch.building_street = safeStreet;
+      } else if (!deliveryLocation.landmark.trim() && safeLandmark) {
+        patch.landmark = safeLandmark;
       }
     }
     // Only fill other fields if currently empty — never overwrite user input

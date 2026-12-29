@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
   badge: {
     position: "absolute",
     top: 8,
-    left: 8,
+    right: 8,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,

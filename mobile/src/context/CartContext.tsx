@@ -148,6 +148,14 @@ interface CartContextValue {
 
 const CartContext = createContext<CartContextValue | null>(null);
 
+function isBareCityName(val: string | undefined | null, city?: string | null): boolean {
+  const clean = stripZoneLabels(val).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (!clean) return false;
+  const cleanCity = stripZoneLabels(city).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (cleanCity && clean === cleanCity) return true;
+  return clean === "vijayawada" || clean === "hyderabad" || clean === "chennai" || clean === "bengaluru" || clean === "bangalore" || clean === "guntur";
+}
+
 async function fetchReverseGeocode(
   lat: number,
   lng: number
@@ -310,14 +318,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const rev = await fetchReverseGeocode(lat, lng);
       if (!rev) return;
 
-      const buildingStreet = stripZoneLabels(
-        [rev.building, rev.road].filter(Boolean).join(", ")
-      );
-      const areaLocality = stripZoneLabels(rev.neighbourhood || rev.area);
       const rawCity = stripZoneLabels(rev.city);
       const city = rawCity.toLowerCase().includes("vijayawada")
         ? "Vijayawada"
         : rawCity;
+      const safeBuilding = isBareCityName(rev.building, city)
+        ? ""
+        : stripZoneLabels(rev.building);
+      const safeRoad = isBareCityName(rev.road, city)
+        ? ""
+        : stripZoneLabels(rev.road);
+      const buildingStreet = stripZoneLabels(
+        [safeBuilding, safeRoad].filter(Boolean).join(", ")
+      );
+      const rawArea = stripZoneLabels(rev.neighbourhood || rev.area);
+      const areaLocality = isBareCityName(rawArea, city) ? "" : rawArea;
       const pincode = stripZoneLabels(rev.pincode || rev.postcode);
 
       setDeliveryLocationState((prev) => ({
@@ -362,16 +377,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
         pos.coords.latitude,
         pos.coords.longitude
       );
-      const buildingStreet = rev
-        ? stripZoneLabels([rev.building, rev.road].filter(Boolean).join(", "))
-        : "";
-      const areaLocality = rev
-        ? stripZoneLabels(rev.neighbourhood || rev.area)
-        : "";
       const rawCity = rev ? stripZoneLabels(rev.city) : "";
       const city = rawCity.toLowerCase().includes("vijayawada")
         ? "Vijayawada"
         : rawCity;
+      const safeBuilding = rev && !isBareCityName(rev.building, city)
+        ? stripZoneLabels(rev.building)
+        : "";
+      const safeRoad = rev && !isBareCityName(rev.road, city)
+        ? stripZoneLabels(rev.road)
+        : "";
+      const buildingStreet = rev
+        ? stripZoneLabels([safeBuilding, safeRoad].filter(Boolean).join(", "))
+        : "";
+      const rawArea = rev
+        ? stripZoneLabels(rev.neighbourhood || rev.area)
+        : "";
+      const areaLocality = isBareCityName(rawArea, city) ? "" : rawArea;
       const pincode = rev ? stripZoneLabels(rev.pincode || rev.postcode) : "";
       const houseFlatNo = rev?.house_number
         ? stripZoneLabels(rev.house_number)

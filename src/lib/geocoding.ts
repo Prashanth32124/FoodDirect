@@ -9,7 +9,10 @@ import {
   type CachedAddressSuggestion,
   type CachedForwardGeocodeResult,
   type CachedGeocodeResult,
+  type GeocodeProviderTag,
 } from "@/lib/geocode-cache";
+
+export type { GeocodeProviderTag };
 
 export type StructuredGeocodeResult = CachedGeocodeResult;
 export type ForwardGeocodeResult = CachedForwardGeocodeResult;
@@ -156,16 +159,14 @@ function mapPlacesV1ToSuggestion(
     .replace(/\D/g, "")
     .slice(0, 6);
 
-  const buildingStreet = dedupeJoin([
-    displayName || premise || poi,
-    subpremise,
-    streetNumber,
-    route,
-  ]);
+  const buildingStreet =
+    displayName ||
+    dedupeJoin([premise || poi, subpremise, streetNumber, route]);
   const landmark = displayName || poi || premise || route || area;
   const areaLocality =
-    input.field === "area_locality" ? area || displayName : area || city;
+    input.field === "area_locality" ? area || displayName : area;
   const label =
+    displayName ||
     stripZoneLabels(place.shortFormattedAddress) ||
     stripZoneLabels(place.formattedAddress) ||
     dedupeJoin([buildingStreet, areaLocality, city, pincode]);
@@ -185,6 +186,15 @@ function mapPlacesV1ToSuggestion(
   };
 }
 
+function isBareCityName(value: string | undefined | null, city?: string | null): boolean {
+  const clean = stripZoneLabels(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (!clean) return false;
+  const cleanCity = stripZoneLabels(city).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (cleanCity && clean === cleanCity) return true;
+  // Common bare city names returned by OSM road/polygon tags
+  return clean === "vijayawada" || clean === "hyderabad" || clean === "chennai" || clean === "bengaluru" || clean === "bangalore" || clean === "guntur";
+}
+
 function dedupeAndRankSuggestions(
   items: AddressSuggestion[],
   originLat: number,
@@ -194,16 +204,29 @@ function dedupeAndRankSuggestions(
   const out: AddressSuggestion[] = [];
 
   for (const raw of items) {
-    const label = stripZoneLabels(raw.label);
-    const building_street = stripZoneLabels(raw.building_street);
-    const landmark = stripZoneLabels(raw.landmark);
-    const area_locality = stripZoneLabels(raw.area_locality);
     const city = stripZoneLabels(raw.city);
+    const area_locality = isBareCityName(raw.area_locality, city)
+      ? ""
+      : stripZoneLabels(raw.area_locality);
+    const building_street = isBareCityName(raw.building_street, city)
+      ? ""
+      : stripZoneLabels(raw.building_street);
+    const landmark = isBareCityName(raw.landmark, city)
+      ? ""
+      : stripZoneLabels(raw.landmark);
+    const rawLabel = stripZoneLabels(raw.label);
     const pincode = stripZoneLabels(raw.pincode).replace(/\D/g, "").slice(0, 6);
 
-    if (!label && !building_street && !landmark && !area_locality) continue;
+    // Skip city-only entries when building, street, landmark, and area are all empty
+    if (!building_street && !landmark && !area_locality) continue;
+    if (isBareCityName(rawLabel, city)) continue;
+
+    // Prefer building/place/road name first in chip labels (never "Vijayawada • 2.0km")
     const effectiveLabel =
-      label || dedupeJoin([building_street || landmark, area_locality, city]);
+      (rawLabel && !isBareCityName(rawLabel.split(",")[0], city) ? rawLabel : "") ||
+      dedupeJoin([building_street || landmark, area_locality, city]);
+    if (!effectiveLabel || isBareCityName(effectiveLabel, city)) continue;
+
     const key = effectiveLabel.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -399,7 +422,10 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
         signal: AbortSignal.timeout(4500),
         cache: "no-store",
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        console.warn("[geocode][google:searchNearby] HTTP", res.status);
+        return [];
+      }
       const data = (await res.json()) as { places?: PlacesV1Place[] };
       if (!Array.isArray(data.places)) return [];
       return data.places
@@ -426,7 +452,10 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
       signal: AbortSignal.timeout(4500),
       cache: "no-store",
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      console.warn("[geocode][google:searchText] HTTP", res.status);
+      return [];
+    }
     const data = (await res.json()) as { places?: PlacesV1Place[] };
     if (!Array.isArray(data.places)) return [];
     return data.places
@@ -526,13 +555,18 @@ function mapNominatimPlaceToSuggestion(
   const addr = item.address;
   const named = stripZoneLabels(item.namedetails?.name || item.name);
   const houseNumber = stripZoneLabels(addr?.house_number);
-  const building = stripZoneLabels(
+  const rawCity = stripZoneLabels(
+    addr?.city || addr?.town || addr?.village || addr?.state_district || addr?.county
+  );
+  const buildingRaw = stripZoneLabels(
     addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office || named
   );
-  const road = stripZoneLabels(
+  const building = isBareCityName(buildingRaw, rawCity) ? "" : buildingRaw;
+  const roadRaw = stripZoneLabels(
     addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
   );
-  const area = stripZoneLabels(
+  const road = isBareCityName(roadRaw, rawCity) ? "" : roadRaw;
+  const areaRaw = stripZoneLabels(
     addr?.neighbourhood ||
       addr?.suburb ||
       addr?.quarter ||
@@ -541,9 +575,8 @@ function mapNominatimPlaceToSuggestion(
       addr?.village ||
       addr?.town
   );
-  const city = stripZoneLabels(
-    addr?.city || addr?.town || addr?.village || addr?.state_district || addr?.county
-  );
+  const area = isBareCityName(areaRaw, rawCity) ? "" : areaRaw;
+  const city = rawCity;
   const pincode = stripZoneLabels(addr?.postcode).replace(/\D/g, "").slice(0, 6);
   const buildingStreet = dedupeJoin([houseNumber, building, road]);
   const landmark = building || road || area;
@@ -551,12 +584,10 @@ function mapNominatimPlaceToSuggestion(
   const lng = Number(item.lon);
 
   return {
-    label:
-      dedupeJoin([buildingStreet || named, area, city, pincode]) ||
-      stripZoneLabels(item.display_name),
-    building_street: buildingStreet || named || area,
-    landmark: landmark || named,
-    area_locality: area || city,
+    label: dedupeJoin([buildingStreet || (isBareCityName(named, city) ? "" : named), area, city, pincode]),
+    building_street: buildingStreet,
+    landmark,
+    area_locality: area,
     city,
     pincode,
     lat: Number.isFinite(lat) ? lat : fallbackLat,
@@ -575,7 +606,7 @@ class NominatimGeocodingProvider implements GeocodingProvider {
   async reverseGeocode(lat: number, lng: number): Promise<StructuredGeocodeResult | null> {
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
       String(lat)
-    )}&lon=${encodeURIComponent(String(lng))}&zoom=18&addressdetails=1`;
+    )}&lon=${encodeURIComponent(String(lng))}&zoom=18&addressdetails=1&extratags=1&namedetails=1`;
 
     const res = await fetch(url, {
       headers: NOMINATIM_HEADERS,
@@ -593,20 +624,6 @@ class NominatimGeocodingProvider implements GeocodingProvider {
     const addr = data.address;
     if (!addr && !data.display_name) return null;
 
-    const house_number = stripZoneLabels(addr?.house_number);
-    const building = stripZoneLabels(
-      addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office
-    );
-    const road = stripZoneLabels(
-      addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
-    );
-    const neighbourhood = stripZoneLabels(
-      addr?.neighbourhood ||
-        addr?.suburb ||
-        addr?.quarter ||
-        addr?.city_district ||
-        addr?.hamlet
-    );
     const city = stripZoneLabels(
       addr?.city ||
         addr?.town ||
@@ -614,6 +631,26 @@ class NominatimGeocodingProvider implements GeocodingProvider {
         addr?.state_district ||
         addr?.county
     );
+    const house_number = stripZoneLabels(addr?.house_number);
+    const buildingRaw = stripZoneLabels(
+      addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office
+    );
+    const building = isBareCityName(buildingRaw, city) ? "" : buildingRaw;
+    const roadRaw = stripZoneLabels(
+      addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
+    );
+    // OSM occasionally labels unnamed regional polygons with the bare city name ("road": "Vijayawada").
+    const road = isBareCityName(roadRaw, city) ? "" : roadRaw;
+    const neighbourhoodRaw = stripZoneLabels(
+      addr?.neighbourhood ||
+        addr?.suburb ||
+        addr?.quarter ||
+        addr?.city_district ||
+        addr?.hamlet
+    );
+    const neighbourhood = isBareCityName(neighbourhoodRaw, city)
+      ? ""
+      : neighbourhoodRaw;
     const state = stripZoneLabels(addr?.state);
     const postcode = stripZoneLabels(addr?.postcode);
     const street = [house_number, building, road].filter(Boolean).join(" ").trim();
@@ -707,7 +744,7 @@ class NominatimGeocodingProvider implements GeocodingProvider {
       `&q=${encodeURIComponent(trimmed)}` +
       `&countrycodes=in` +
       `&viewbox=${encodeURIComponent(`${left},${top},${right},${bottom}`)}` +
-      `&bounded=0&addressdetails=1&namedetails=1&limit=${MAX_SUGGESTIONS}`;
+      `&bounded=0&addressdetails=1&extratags=1&namedetails=1&limit=${MAX_SUGGESTIONS}`;
 
     const res = await fetch(url, {
       headers: NOMINATIM_HEADERS,
@@ -795,6 +832,15 @@ export function getGeocodingProviders(): GeocodingProvider[] {
   ];
 }
 
+function toProviderTag(name: string): GeocodeProviderTag {
+  if (name === "google_maps") return "google";
+  if (name === "mappls") return "mappls";
+  if (name === "ola_maps") return "ola_maps";
+  if (name === "nominatim") return "nominatim";
+  if (name === "bigdatacloud") return "bigdatacloud";
+  return "none";
+}
+
 export async function reverseGeocodeCoords(
   lat: number,
   lng: number
@@ -807,8 +853,12 @@ export async function reverseGeocodeCoords(
     try {
       const result = await provider.reverseGeocode(lat, lng);
       if (result) {
-        setCachedGeocode(lat, lng, result);
-        return result;
+        const tagged: StructuredGeocodeResult = {
+          ...result,
+          provider: toProviderTag(provider.name),
+        };
+        setCachedGeocode(lat, lng, tagged);
+        return tagged;
       }
     } catch {
       // Try next provider in chain
@@ -855,16 +905,19 @@ function buildQuickChipsFromReverse(
   if (!rev) return [];
   const chips: AddressSuggestion[] = [];
   const city = stripZoneLabels(rev.city);
-  const area = stripZoneLabels(rev.neighbourhood || rev.area);
+  const rawArea = stripZoneLabels(rev.neighbourhood || rev.area);
+  const area = isBareCityName(rawArea, city) ? "" : rawArea;
+  const building = isBareCityName(rev.building, city) ? "" : stripZoneLabels(rev.building);
+  const road = isBareCityName(rev.road, city) ? "" : stripZoneLabels(rev.road);
   const pincode = stripZoneLabels(rev.pincode || rev.postcode)
     .replace(/\D/g, "")
     .slice(0, 6);
 
-  if (rev.building) {
+  if (building) {
     chips.push({
-      label: dedupeJoin([rev.building, area]),
-      building_street: dedupeJoin([rev.building, rev.road]),
-      landmark: stripZoneLabels(rev.building),
+      label: dedupeJoin([building, area]),
+      building_street: dedupeJoin([building, road]),
+      landmark: building,
       area_locality: area,
       city,
       pincode,
@@ -873,11 +926,11 @@ function buildQuickChipsFromReverse(
       distance_m: 0,
     });
   }
-  if (rev.road) {
+  if (road) {
     chips.push({
-      label: dedupeJoin([rev.road, area]),
-      building_street: stripZoneLabels(rev.road),
-      landmark: stripZoneLabels(rev.road),
+      label: dedupeJoin([road, area]),
+      building_street: road,
+      landmark: road,
       area_locality: area,
       city,
       pincode,
@@ -889,7 +942,7 @@ function buildQuickChipsFromReverse(
   if (area) {
     chips.push({
       label: dedupeJoin([area, city]),
-      building_street: dedupeJoin([rev.road, area]),
+      building_street: "",
       landmark: area,
       area_locality: area,
       city,
@@ -904,11 +957,11 @@ function buildQuickChipsFromReverse(
 
 /**
  * Returns up to 6 deduplicated, location-biased address/landmark suggestions
- * around `(lat, lng)`. Never throws on upstream timeout or rate-limit.
+ * around `(lat, lng)` along with the non-secret provider name that answered.
  */
-export async function suggestNearbyAddresses(
+export async function suggestNearbyAddressesWithMeta(
   input: SuggestNearbyInput
-): Promise<AddressSuggestion[]> {
+): Promise<{ suggestions: AddressSuggestion[]; provider: GeocodeProviderTag }> {
   const field: AddressSuggestField = input.field ?? "any";
   const cleanedQuery = stripZoneLabels(input.query);
 
@@ -916,14 +969,14 @@ export async function suggestNearbyAddresses(
   if (cached) return cached;
 
   const collected: AddressSuggestion[] = [];
+  let activeProvider: GeocodeProviderTag = "none";
 
   if (!cleanedQuery) {
-    // Empty query: derive quick one-tap chips from reverse-geocode + nearby provider lookup
     try {
       const rev = await reverseGeocodeCoords(input.lat, input.lng);
-      collected.push(...buildQuickChipsFromReverse(rev, input.lat, input.lng));
+      if (rev?.provider) activeProvider = rev.provider;
 
-      // Also ask configured providers with empty query (e.g. Google Nearby Search)
+      // Ask configured providers with empty query first (e.g. Google Places v1 Nearby Search)
       for (const provider of getGeocodingProviders()) {
         if (!provider.isConfigured()) continue;
         try {
@@ -935,6 +988,7 @@ export async function suggestNearbyAddresses(
           });
           if (items.length > 0) {
             collected.push(...items);
+            activeProvider = toProviderTag(provider.name);
             break;
           }
         } catch {
@@ -942,9 +996,13 @@ export async function suggestNearbyAddresses(
         }
       }
 
-      // If we still only have a few chips and have a road/area, run a lightweight Nominatim bias search
-      if (collected.length < 3 && (rev?.road || rev?.area)) {
-        const seedQuery = dedupeJoin([rev.road || rev.area, rev.city]);
+      collected.push(...buildQuickChipsFromReverse(rev, input.lat, input.lng));
+
+      // If we still only have a few chips and have a REAL road/area (never bare city!), seed Nominatim
+      const revRoad = rev && !isBareCityName(rev.road, rev.city) ? rev.road : "";
+      const revArea = rev && !isBareCityName(rev.area, rev.city) ? rev.area : "";
+      if (collected.length < 3 && (revRoad || revArea)) {
+        const seedQuery = dedupeJoin([revRoad || revArea, rev?.city]);
         if (seedQuery.length >= 3) {
           const nom = new NominatimGeocodingProvider();
           try {
@@ -954,6 +1012,9 @@ export async function suggestNearbyAddresses(
               lng: input.lng,
               field,
             });
+            if (extra.length > 0 && activeProvider === "none") {
+              activeProvider = "nominatim";
+            }
             collected.push(...extra);
           } catch {
             // Ignore upstream failure gracefully
@@ -975,6 +1036,7 @@ export async function suggestNearbyAddresses(
         });
         if (items.length > 0) {
           collected.push(...items);
+          activeProvider = toProviderTag(provider.name);
           break;
         }
       } catch {
@@ -983,7 +1045,25 @@ export async function suggestNearbyAddresses(
     }
   }
 
-  const ranked = dedupeAndRankSuggestions(collected, input.lat, input.lng);
-  setCachedSuggestions(input.lat, input.lng, cleanedQuery, field, ranked);
-  return ranked;
+const NOMINATIM_MAX_DISTANCE_METERS = 25_000;
+
+  let ranked = dedupeAndRankSuggestions(collected, input.lat, input.lng);
+  if (activeProvider === "nominatim") {
+    ranked = ranked.filter(
+      (s) => s.distance_m === null || s.distance_m <= NOMINATIM_MAX_DISTANCE_METERS
+    );
+  }
+  const envelope = {
+    suggestions: ranked,
+    provider: activeProvider,
+  };
+  setCachedSuggestions(input.lat, input.lng, cleanedQuery, field, envelope);
+  return envelope;
+}
+
+export async function suggestNearbyAddresses(
+  input: SuggestNearbyInput
+): Promise<AddressSuggestion[]> {
+  const { suggestions } = await suggestNearbyAddressesWithMeta(input);
+  return suggestions;
 }

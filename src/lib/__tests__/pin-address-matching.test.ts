@@ -235,5 +235,89 @@ describe("non-blocking address entry & location-biased suggestions", () => {
       "places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.addressComponents,places.location"
     );
     expect(headers["X-Goog-FieldMask"]).not.toMatch(/rating|reviews|photos|openingHours|websiteUri/);
+    expect((body as { provider?: string }).provider).toBe("google");
+  });
+
+  it("filters out bare city names when Nominatim returns road='Vijayawada' (Kasturibaipet regression)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "Vijayawada, Patamata Lanka, Andhra Pradesh, 520013",
+            address: {
+              road: "Vijayawada",
+              neighbourhood: "Patamata Lanka",
+              city: "Vijayawada",
+              state: "Andhra Pradesh",
+              postcode: "520013",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            lat: "16.5191",
+            lon: "80.6238",
+            name: "Vijayawada",
+            display_name: "Vijayawada, 520001",
+            address: { city: "Vijayawada", postcode: "520001" },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    const res = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.5029&lng=80.6462")
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      provider: string;
+      suggestions: Array<{ label: string; building_street: string }>;
+    };
+    expect(json.provider).toBe("nominatim");
+    expect(json.suggestions.every((s) => s.label.toLowerCase() !== "vijayawada")).toBe(true);
+    expect(json.suggestions.every((s) => s.label.toLowerCase() !== "vijayawada, 520001")).toBe(true);
+    expect(json.suggestions.every((s) => s.building_street.toLowerCase() !== "vijayawada")).toBe(true);
+  });
+
+  it("filters out distant Nominatim results (> 25 km away) so local misses never show Hyderabad/Chennai", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          {
+            lat: "17.4599",
+            lon: "78.5609",
+            name: "Kasturibai Hyderabad",
+            display_name: "Kasturibai, APHB Colony, Hyderabad, 500040",
+            address: { suburb: "APHB Colony", city: "Hyderabad", postcode: "500040" },
+          },
+          {
+            lat: "16.5040",
+            lon: "80.6480",
+            name: "Kasturibaipet Local",
+            display_name: "Kasturibaipet, MG Road, Vijayawada, 520010",
+            address: { road: "MG Road", suburb: "Kasturibaipet", city: "Vijayawada", postcode: "520010" },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const res = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.5029&lng=80.6462&q=kasturibai")
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      provider: string;
+      suggestions: Array<{ label: string; distance_m: number }>;
+    };
+    expect(json.provider).toBe("nominatim");
+    expect(json.suggestions.length).toBe(1);
+    expect(json.suggestions[0].label).toContain("Kasturibaipet");
+    expect(json.suggestions[0].distance_m).toBeLessThanOrEqual(25_000);
   });
 });
