@@ -1,20 +1,35 @@
+import { haversineDistanceMeters } from "@/lib/geo";
 import {
   getCachedForwardGeocode,
   getCachedGeocode,
+  getCachedSuggestions,
   setCachedForwardGeocode,
   setCachedGeocode,
+  setCachedSuggestions,
+  type CachedAddressSuggestion,
   type CachedForwardGeocodeResult,
   type CachedGeocodeResult,
 } from "@/lib/geocode-cache";
 
 export type StructuredGeocodeResult = CachedGeocodeResult;
 export type ForwardGeocodeResult = CachedForwardGeocodeResult;
+export type AddressSuggestion = CachedAddressSuggestion;
+
+export type AddressSuggestField = "building_street" | "landmark" | "area_locality" | "any";
+
+export interface SuggestNearbyInput {
+  query: string;
+  lat: number;
+  lng: number;
+  field?: AddressSuggestField;
+}
 
 export interface GeocodingProvider {
   readonly name: string;
   isConfigured(): boolean;
   reverseGeocode(lat: number, lng: number): Promise<StructuredGeocodeResult | null>;
   forwardGeocode(query: string): Promise<ForwardGeocodeResult | null>;
+  suggestNearby(input: SuggestNearbyInput): Promise<AddressSuggestion[]>;
 }
 
 const NOMINATIM_HEADERS = {
@@ -22,6 +37,11 @@ const NOMINATIM_HEADERS = {
   "Accept-Language": "en",
   Accept: "application/json",
 };
+
+const MAX_SUGGESTIONS = 6;
+// ~2.5 km viewbox bias around user's pin
+const VIEWBOX_LAT_DELTA = 0.025;
+const VIEWBOX_LNG_DELTA = 0.025;
 
 /**
  * Strips administrative zone suffixes such as "(Urban)", "(Rural)",
@@ -64,6 +84,61 @@ function pickGoogleComponent(
     }
   }
   return "";
+}
+
+function dedupeAndRankSuggestions(
+  items: AddressSuggestion[],
+  originLat: number,
+  originLng: number
+): AddressSuggestion[] {
+  const seen = new Set<string>();
+  const out: AddressSuggestion[] = [];
+
+  for (const raw of items) {
+    const label = stripZoneLabels(raw.label);
+    const building_street = stripZoneLabels(raw.building_street);
+    const landmark = stripZoneLabels(raw.landmark);
+    const area_locality = stripZoneLabels(raw.area_locality);
+    const city = stripZoneLabels(raw.city);
+    const pincode = stripZoneLabels(raw.pincode).replace(/\D/g, "").slice(0, 6);
+
+    if (!label && !building_street && !landmark && !area_locality) continue;
+    const effectiveLabel =
+      label || dedupeJoin([building_street || landmark, area_locality, city]);
+    const key = effectiveLabel.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const hasCoords =
+      Number.isFinite(raw.lat) &&
+      Number.isFinite(raw.lng) &&
+      (Math.abs(raw.lat) > 1e-6 || Math.abs(raw.lng) > 1e-6);
+
+    const distance_m = hasCoords
+      ? Math.round(haversineDistanceMeters(originLat, originLng, raw.lat, raw.lng))
+      : null;
+
+    out.push({
+      label: effectiveLabel,
+      building_street,
+      landmark,
+      area_locality,
+      city,
+      pincode,
+      lat: hasCoords ? raw.lat : originLat,
+      lng: hasCoords ? raw.lng : originLng,
+      distance_m,
+    });
+  }
+
+  // Sort closer results first when distances are available
+  out.sort((a, b) => {
+    const da = a.distance_m ?? Number.MAX_SAFE_INTEGER;
+    const db = b.distance_m ?? Number.MAX_SAFE_INTEGER;
+    return da - db;
+  });
+
+  return out.slice(0, MAX_SUGGESTIONS);
 }
 
 class GoogleMapsGeocodingProvider implements GeocodingProvider {
@@ -181,10 +256,96 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
       pincode: pickGoogleComponent(first.address_components, ["postal_code"]),
     };
   }
+
+  async suggestNearby(input: SuggestNearbyInput): Promise<AddressSuggestion[]> {
+    const key = this.getApiKey();
+    if (!key) return [];
+
+    const trimmedQuery = input.query.trim();
+    if (!trimmedQuery) {
+      // Nearby Places search around user's pin for quick one-tap chips
+      const url = `https://maps.googleapis.com/maps/api/place/nearbysearch/json?location=${encodeURIComponent(
+        `${input.lat},${input.lng}`
+      )}&rankby=distance&key=${encodeURIComponent(key)}`;
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(4000),
+        cache: "no-store",
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        status?: string;
+        results?: Array<{
+          name?: string;
+          vicinity?: string;
+          geometry?: { location?: { lat?: number; lng?: number } };
+        }>;
+      };
+      if (data.status !== "OK" || !Array.isArray(data.results)) return [];
+      return data.results.slice(0, MAX_SUGGESTIONS).map((p) => {
+        const name = stripZoneLabels(p.name);
+        const vicinity = stripZoneLabels(p.vicinity);
+        const pLat = p.geometry?.location?.lat ?? input.lat;
+        const pLng = p.geometry?.location?.lng ?? input.lng;
+        return {
+          label: dedupeJoin([name, vicinity]),
+          building_street: name,
+          landmark: name,
+          area_locality: vicinity.split(",")[0]?.trim() ?? "",
+          city: "",
+          pincode: "",
+          lat: pLat,
+          lng: pLng,
+          distance_m: null,
+        };
+      });
+    }
+
+    // Location-biased Google Places Autocomplete
+    const url = `https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${encodeURIComponent(
+      trimmedQuery
+    )}&location=${encodeURIComponent(
+      `${input.lat},${input.lng}`
+    )}&radius=5000&components=country:in&language=en&key=${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      status?: string;
+      predictions?: Array<{
+        description?: string;
+        structured_formatting?: {
+          main_text?: string;
+          secondary_text?: string;
+        };
+      }>;
+    };
+    if (data.status !== "OK" || !Array.isArray(data.predictions)) return [];
+
+    return data.predictions.slice(0, MAX_SUGGESTIONS).map((pred) => {
+      const main = stripZoneLabels(pred.structured_formatting?.main_text);
+      const secondary = stripZoneLabels(pred.structured_formatting?.secondary_text);
+      const parts = secondary.split(",").map((s) => stripZoneLabels(s)).filter(Boolean);
+      const area = parts[0] ?? "";
+      const city = parts[1] ?? "";
+      return {
+        label: stripZoneLabels(pred.description) || dedupeJoin([main, secondary]),
+        building_street: main,
+        landmark: main,
+        area_locality: input.field === "area_locality" ? main : area,
+        city,
+        pincode: "",
+        lat: input.lat,
+        lng: input.lng,
+        distance_m: null,
+      };
+    });
+  }
 }
 
 /**
- * Adapter slot for Mappls (MapmyIndia) Geocoding API.
+ * Adapter slot for Mappls (MapmyIndia) Geocoding & Autosuggest API.
  * Configure MAPPLS_API_KEY in server env to activate once provisioned.
  */
 class MapplsGeocodingProvider implements GeocodingProvider {
@@ -201,10 +362,14 @@ class MapplsGeocodingProvider implements GeocodingProvider {
   async forwardGeocode(): Promise<ForwardGeocodeResult | null> {
     return null;
   }
+
+  async suggestNearby(): Promise<AddressSuggestion[]> {
+    return [];
+  }
 }
 
 /**
- * Adapter slot for Ola Maps Geocoding API.
+ * Adapter slot for Ola Maps Geocoding & Autocomplete API.
  * Configure OLA_MAPS_API_KEY in server env to activate once provisioned.
  */
 class OlaMapsGeocodingProvider implements GeocodingProvider {
@@ -221,6 +386,92 @@ class OlaMapsGeocodingProvider implements GeocodingProvider {
   async forwardGeocode(): Promise<ForwardGeocodeResult | null> {
     return null;
   }
+
+  async suggestNearby(): Promise<AddressSuggestion[]> {
+    return [];
+  }
+}
+
+interface NominatimAddress {
+  house_number?: string;
+  building?: string;
+  house_name?: string;
+  amenity?: string;
+  shop?: string;
+  office?: string;
+  road?: string;
+  pedestrian?: string;
+  footway?: string;
+  residential?: string;
+  path?: string;
+  suburb?: string;
+  neighbourhood?: string;
+  quarter?: string;
+  city_district?: string;
+  village?: string;
+  town?: string;
+  hamlet?: string;
+  city?: string;
+  state_district?: string;
+  county?: string;
+  state?: string;
+  postcode?: string;
+}
+
+interface NominatimPlaceItem {
+  lat?: string;
+  lon?: string;
+  name?: string;
+  display_name?: string;
+  namedetails?: { name?: string };
+  address?: NominatimAddress;
+}
+
+function mapNominatimPlaceToSuggestion(
+  item: NominatimPlaceItem,
+  fallbackLat: number,
+  fallbackLng: number
+): AddressSuggestion {
+  const addr = item.address;
+  const named = stripZoneLabels(item.namedetails?.name || item.name);
+  const houseNumber = stripZoneLabels(addr?.house_number);
+  const building = stripZoneLabels(
+    addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office || named
+  );
+  const road = stripZoneLabels(
+    addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
+  );
+  const area = stripZoneLabels(
+    addr?.neighbourhood ||
+      addr?.suburb ||
+      addr?.quarter ||
+      addr?.city_district ||
+      addr?.hamlet ||
+      addr?.village ||
+      addr?.town
+  );
+  const city = stripZoneLabels(
+    addr?.city || addr?.town || addr?.village || addr?.state_district || addr?.county
+  );
+  const pincode = stripZoneLabels(addr?.postcode).replace(/\D/g, "").slice(0, 6);
+  const buildingStreet = dedupeJoin([houseNumber, building, road]);
+  const landmark = building || road || area;
+  const lat = Number(item.lat);
+  const lng = Number(item.lon);
+
+  return {
+    label:
+      dedupeJoin([buildingStreet || named, area, city, pincode]) ||
+      stripZoneLabels(item.display_name),
+    building_street: buildingStreet || named || area,
+    landmark: landmark || named,
+    area_locality: area || city,
+    city,
+    pincode,
+    lat: Number.isFinite(lat) ? lat : fallbackLat,
+    lng: Number.isFinite(lng) ? lng : fallbackLng,
+    distance_m: null,
+  };
 }
 
 class NominatimGeocodingProvider implements GeocodingProvider {
@@ -245,31 +496,7 @@ class NominatimGeocodingProvider implements GeocodingProvider {
 
     const data = (await res.json()) as {
       display_name?: string;
-      address?: {
-        house_number?: string;
-        building?: string;
-        house_name?: string;
-        amenity?: string;
-        shop?: string;
-        office?: string;
-        road?: string;
-        pedestrian?: string;
-        footway?: string;
-        residential?: string;
-        path?: string;
-        suburb?: string;
-        neighbourhood?: string;
-        quarter?: string;
-        city_district?: string;
-        village?: string;
-        town?: string;
-        hamlet?: string;
-        city?: string;
-        state_district?: string;
-        county?: string;
-        state?: string;
-        postcode?: string;
-      };
+      address?: NominatimAddress;
     };
 
     const addr = data.address;
@@ -373,6 +600,36 @@ class NominatimGeocodingProvider implements GeocodingProvider {
       pincode: stripZoneLabels(first.address?.postcode),
     };
   }
+
+  async suggestNearby(input: SuggestNearbyInput): Promise<AddressSuggestion[]> {
+    const trimmed = stripZoneLabels(input.query);
+    if (!trimmed) return [];
+
+    // Biased viewbox around the customer's GPS / map pin with bounded=0 so results stay India-wide if needed
+    const left = (input.lng - VIEWBOX_LNG_DELTA).toFixed(5);
+    const top = (input.lat + VIEWBOX_LAT_DELTA).toFixed(5);
+    const right = (input.lng + VIEWBOX_LNG_DELTA).toFixed(5);
+    const bottom = (input.lat - VIEWBOX_LAT_DELTA).toFixed(5);
+
+    const url =
+      `https://nominatim.openstreetmap.org/search?format=jsonv2` +
+      `&q=${encodeURIComponent(trimmed)}` +
+      `&countrycodes=in` +
+      `&viewbox=${encodeURIComponent(`${left},${top},${right},${bottom}`)}` +
+      `&bounded=0&addressdetails=1&namedetails=1&limit=${MAX_SUGGESTIONS}`;
+
+    const res = await fetch(url, {
+      headers: NOMINATIM_HEADERS,
+      signal: AbortSignal.timeout(4500),
+      cache: "no-store",
+    });
+
+    if (!res.ok) return [];
+    const list = (await res.json()) as NominatimPlaceItem[];
+    if (!Array.isArray(list)) return [];
+
+    return list.map((item) => mapNominatimPlaceToSuggestion(item, input.lat, input.lng));
+  }
 }
 
 class BigDataCloudReverseProvider implements GeocodingProvider {
@@ -430,6 +687,10 @@ class BigDataCloudReverseProvider implements GeocodingProvider {
 
   async forwardGeocode(): Promise<ForwardGeocodeResult | null> {
     return null;
+  }
+
+  async suggestNearby(): Promise<AddressSuggestion[]> {
+    return [];
   }
 }
 
@@ -489,4 +750,149 @@ export async function forwardGeocodeAddress(
   }
 
   return null;
+}
+
+/**
+ * Builds quick one-tap chips from the pin's reverse-geocode components
+ * (plus nearby provider suggestions when available).
+ */
+function buildQuickChipsFromReverse(
+  rev: StructuredGeocodeResult | null,
+  lat: number,
+  lng: number
+): AddressSuggestion[] {
+  if (!rev) return [];
+  const chips: AddressSuggestion[] = [];
+  const city = stripZoneLabels(rev.city);
+  const area = stripZoneLabels(rev.neighbourhood || rev.area);
+  const pincode = stripZoneLabels(rev.pincode || rev.postcode)
+    .replace(/\D/g, "")
+    .slice(0, 6);
+
+  if (rev.building) {
+    chips.push({
+      label: dedupeJoin([rev.building, area]),
+      building_street: dedupeJoin([rev.building, rev.road]),
+      landmark: stripZoneLabels(rev.building),
+      area_locality: area,
+      city,
+      pincode,
+      lat,
+      lng,
+      distance_m: 0,
+    });
+  }
+  if (rev.road) {
+    chips.push({
+      label: dedupeJoin([rev.road, area]),
+      building_street: stripZoneLabels(rev.road),
+      landmark: stripZoneLabels(rev.road),
+      area_locality: area,
+      city,
+      pincode,
+      lat,
+      lng,
+      distance_m: 0,
+    });
+  }
+  if (area) {
+    chips.push({
+      label: dedupeJoin([area, city]),
+      building_street: dedupeJoin([rev.road, area]),
+      landmark: area,
+      area_locality: area,
+      city,
+      pincode,
+      lat,
+      lng,
+      distance_m: 0,
+    });
+  }
+  return chips;
+}
+
+/**
+ * Returns up to 6 deduplicated, location-biased address/landmark suggestions
+ * around `(lat, lng)`. Never throws on upstream timeout or rate-limit.
+ */
+export async function suggestNearbyAddresses(
+  input: SuggestNearbyInput
+): Promise<AddressSuggestion[]> {
+  const field: AddressSuggestField = input.field ?? "any";
+  const cleanedQuery = stripZoneLabels(input.query);
+
+  const cached = getCachedSuggestions(input.lat, input.lng, cleanedQuery, field);
+  if (cached) return cached;
+
+  const collected: AddressSuggestion[] = [];
+
+  if (!cleanedQuery) {
+    // Empty query: derive quick one-tap chips from reverse-geocode + nearby provider lookup
+    try {
+      const rev = await reverseGeocodeCoords(input.lat, input.lng);
+      collected.push(...buildQuickChipsFromReverse(rev, input.lat, input.lng));
+
+      // Also ask configured providers with empty query (e.g. Google Nearby Search)
+      for (const provider of getGeocodingProviders()) {
+        if (!provider.isConfigured()) continue;
+        try {
+          const items = await provider.suggestNearby({
+            query: "",
+            lat: input.lat,
+            lng: input.lng,
+            field,
+          });
+          if (items.length > 0) {
+            collected.push(...items);
+            break;
+          }
+        } catch {
+          // Try next provider gracefully
+        }
+      }
+
+      // If we still only have a few chips and have a road/area, run a lightweight Nominatim bias search
+      if (collected.length < 3 && (rev?.road || rev?.area)) {
+        const seedQuery = dedupeJoin([rev.road || rev.area, rev.city]);
+        if (seedQuery.length >= 3) {
+          const nom = new NominatimGeocodingProvider();
+          try {
+            const extra = await nom.suggestNearby({
+              query: seedQuery,
+              lat: input.lat,
+              lng: input.lng,
+              field,
+            });
+            collected.push(...extra);
+          } catch {
+            // Ignore upstream failure gracefully
+          }
+        }
+      }
+    } catch {
+      // Never block user on suggestion lookup failure
+    }
+  } else if (cleanedQuery.length >= 3) {
+    for (const provider of getGeocodingProviders()) {
+      if (!provider.isConfigured()) continue;
+      try {
+        const items = await provider.suggestNearby({
+          query: cleanedQuery,
+          lat: input.lat,
+          lng: input.lng,
+          field,
+        });
+        if (items.length > 0) {
+          collected.push(...items);
+          break;
+        }
+      } catch {
+        // Try next provider gracefully
+      }
+    }
+  }
+
+  const ranked = dedupeAndRankSuggestions(collected, input.lat, input.lng);
+  setCachedSuggestions(input.lat, input.lng, cleanedQuery, field, ranked);
+  return ranked;
 }

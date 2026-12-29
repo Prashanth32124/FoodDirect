@@ -22,7 +22,20 @@ export interface CachedForwardGeocodeResult {
   pincode: string;
 }
 
+export interface CachedAddressSuggestion {
+  label: string;
+  building_street: string;
+  landmark: string;
+  area_locality: string;
+  city: string;
+  pincode: string;
+  lat: number;
+  lng: number;
+  distance_m: number | null;
+}
+
 const GEOCODE_CACHE_TTL_MS = 5 * 60_000;
+const SUGGEST_CACHE_TTL_MS = 3 * 60_000;
 const GEOCODE_CACHE_MAX_ENTRIES = 500;
 
 const cache = new Map<
@@ -35,12 +48,29 @@ const forwardCache = new Map<
   { data: CachedForwardGeocodeResult; expiresAt: number }
 >();
 
+const suggestCache = new Map<
+  string,
+  { data: CachedAddressSuggestion[]; expiresAt: number }
+>();
+
 export function buildGeocodeCacheKey(lat: number, lng: number): string {
   return `${lat.toFixed(4)},${lng.toFixed(4)}`;
 }
 
 export function buildForwardGeocodeCacheKey(query: string): string {
   return query.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function buildSuggestCacheKey(
+  lat: number,
+  lng: number,
+  query: string,
+  field: string
+): string {
+  const normQ = query.trim().toLowerCase().replace(/\s+/g, " ");
+  const normField = field.trim().toLowerCase() || "any";
+  // ~110m rounding so nearby searches share cache cleanly
+  return `${lat.toFixed(3)},${lng.toFixed(3)}|${normField}|${normQ}`;
 }
 
 function pruneCache<T>(map: Map<string, { data: T; expiresAt: number }>): void {
@@ -110,7 +140,39 @@ export function setCachedForwardGeocode(
   });
 }
 
+export function getCachedSuggestions(
+  lat: number,
+  lng: number,
+  query: string,
+  field: string
+): CachedAddressSuggestion[] | null {
+  const key = buildSuggestCacheKey(lat, lng, query, field);
+  const entry = suggestCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    suggestCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+export function setCachedSuggestions(
+  lat: number,
+  lng: number,
+  query: string,
+  field: string,
+  data: CachedAddressSuggestion[]
+): void {
+  const key = buildSuggestCacheKey(lat, lng, query, field);
+  pruneCache(suggestCache);
+  suggestCache.set(key, {
+    data,
+    expiresAt: Date.now() + SUGGEST_CACHE_TTL_MS,
+  });
+}
+
 export function resetGeocodeCache(): void {
   cache.clear();
   forwardCache.clear();
+  suggestCache.clear();
 }

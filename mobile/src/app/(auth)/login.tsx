@@ -220,15 +220,18 @@ export default function LoginScreen() {
           {/* Appetizing Light Food Direct Header */}
           <View style={styles.heroBanner}>
             <View style={styles.heroTopRow}>
-              <View style={styles.brandRow}>
+              <Text style={styles.brandName}>Food Direct</Text>
+              <View style={styles.markupPill}>
+                <Text style={styles.markupPillText}>0% MARKUP</Text>
+              </View>
+            </View>
+            <View style={styles.heroLogoCenter}>
+              <View style={styles.logoFrame}>
                 <Image
                   source={require("../../../assets/images/logo-mark.png")}
                   style={styles.logoImage}
+                  resizeMode="contain"
                 />
-                <Text style={styles.brandName}>Food Direct</Text>
-              </View>
-              <View style={styles.markupPill}>
-                <Text style={styles.markupPillText}>0% MARKUP</Text>
               </View>
             </View>
             <Text style={styles.heroTitle}>
@@ -434,15 +437,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
+  heroLogoCenter: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 10,
+  },
+  logoFrame: {
+    width: 68,
+    height: 68,
+    borderRadius: 16,
+    overflow: "hidden",
+    backgroundColor: BRAND.primary,
+    alignSelf: "center",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   logoImage: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
+    width: 68,
+    height: 68,
   },
   brandName: {
     color: "#FFFFFF",
     fontSize: 18,
     fontWeight: "800",
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   markupPill: {
     backgroundColor: BRAND.accentPill,
@@ -455,18 +474,22 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 0.4,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   heroTitle: {
     color: "#FFFFFF",
     fontSize: 22,
     fontWeight: "800",
     lineHeight: 28,
-    marginTop: 4,
+    textAlign: "center",
+    marginTop: 2,
   },
   heroSubtitle: {
     color: "rgba(255,255,255,0.8)",
     fontSize: 12,
     fontWeight: "600",
+    textAlign: "center",
   },
   formSection: {
     padding: 20,

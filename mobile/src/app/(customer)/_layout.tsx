@@ -83,10 +83,13 @@ function CustomerHeader({
           {showBack ? (
             <HeaderBackButton />
           ) : (
-            <Image
-              source={require("../../../assets/images/logo-mark.png")}
-              style={styles.headerLogo}
-            />
+            <View style={styles.headerLogoWrap}>
+              <Image
+                source={require("../../../assets/images/logo-mark.png")}
+                style={styles.headerLogo}
+                resizeMode="contain"
+              />
+            </View>
           )}
           <Text style={styles.headerTitle} numberOfLines={1}>
             {title}
@@ -296,15 +299,25 @@ const styles = StyleSheet.create({
     gap: 10,
     flex: 1,
   },
-  headerLogo: {
+  headerLogoWrap: {
     width: 30,
     height: 30,
     borderRadius: 7,
+    overflow: "hidden",
+    backgroundColor: COLORS.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerLogo: {
+    width: 30,
+    height: 30,
   },
   headerTitle: {
     color: COLORS.primary,
     fontSize: 16,
     fontWeight: "800",
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   headerRightGroup: {
     flexDirection: "row",
@@ -324,6 +337,8 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 11,
     fontWeight: "800",
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   backBtn: {
     padding: 4,

@@ -133,18 +133,26 @@ export default function CheckoutScreen() {
   } = useCart();
 
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
-  const [addressVerification, setAddressVerification] = useState<{
-    status:
-      | "IDLE"
-      | "CHECKING"
-      | "VERIFIED"
-      | "CONFIRM_REQUIRED"
-      | "MISMATCH_BLOCKED"
-      | "PARTIAL_VERIFIED"
-      | "GEOCODER_UNAVAILABLE";
-    message: string | null;
-    fieldErrors: Record<string, string>;
-  }>({ status: "IDLE", message: null, fieldErrors: {} });
+  const [quickChips, setQuickChips] = useState<
+    Array<{
+      label: string;
+      building_street: string;
+      landmark: string;
+      area_locality: string;
+      city: string;
+      pincode: string;
+      lat: number;
+      lng: number;
+      distance_m: number | null;
+    }>
+  >([]);
+  const [loadingChips, setLoadingChips] = useState(false);
+  const [activeSuggestField, setActiveSuggestField] = useState<
+    "building_street" | "landmark" | "area_locality" | null
+  >(null);
+  const [suggestItems, setSuggestItems] = useState<typeof quickChips>([]);
+  const [loadingSuggest, setLoadingSuggest] = useState(false);
+  const lastChipKeyRef = useRef("");
 
   const addressValidation = useMemo(
     () =>
@@ -159,127 +167,127 @@ export default function CheckoutScreen() {
         delivery_lng: deliveryLocation.lng,
         delivery_accuracy_m: deliveryLocation.accuracy_m,
         location_source: deliveryLocation.location_source,
-        pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
+        pin_mismatch_confirmed: false,
       }),
     [deliveryLocation]
   );
 
-  // Debounced server-side pin-to-address check
+  // Fetch nearby quick chips whenever pin coordinates change (~11m rounding)
+  useEffect(() => {
+    if (isNullIsland(deliveryLocation.lat, deliveryLocation.lng)) {
+      setQuickChips([]);
+      return;
+    }
+    const coordKey = `${deliveryLocation.lat.toFixed(4)},${deliveryLocation.lng.toFixed(4)}`;
+    if (lastChipKeyRef.current === coordKey) return;
+    lastChipKeyRef.current = coordKey;
+
+    let cancelled = false;
+    setLoadingChips(true);
+    void apiGet<{ suggestions?: typeof quickChips }>(
+      `/api/geocode/suggest?lat=${encodeURIComponent(String(deliveryLocation.lat))}&lng=${encodeURIComponent(String(deliveryLocation.lng))}`
+    )
+      .then((res) => {
+        if (!cancelled) {
+          setQuickChips(Array.isArray(res.suggestions) ? res.suggestions : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setQuickChips([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChips(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deliveryLocation.lat, deliveryLocation.lng]);
+
+  // Debounced location-biased autocomplete while typing (min 3 chars)
   useEffect(() => {
     if (
-      !addressValidation.valid ||
+      !activeSuggestField ||
       isNullIsland(deliveryLocation.lat, deliveryLocation.lng)
     ) {
-      setAddressVerification({ status: "IDLE", message: null, fieldErrors: {} });
+      setSuggestItems([]);
+      return;
+    }
+    const q = deliveryLocation[activeSuggestField].trim();
+    if (q.length < 3) {
+      setSuggestItems([]);
+      setLoadingSuggest(false);
       return;
     }
 
     let cancelled = false;
-    setAddressVerification({
-      status: "CHECKING",
-      message: "Checking that your map pin matches this address...",
-      fieldErrors: {},
-    });
-
+    setLoadingSuggest(true);
     const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const res = await apiPost<{
-            valid: boolean;
-            verification?: {
-              match_status:
-                | "VERIFIED"
-                | "CONFIRM_REQUIRED"
-                | "MISMATCH_BLOCKED"
-                | "PARTIAL_VERIFIED"
-                | "GEOCODER_UNAVAILABLE";
-              message: string;
-              field_errors?: Record<string, string>;
-            };
-          }>("/api/addresses/validate", {
-            house_flat_no: deliveryLocation.house_flat_no,
-            building_street: deliveryLocation.building_street,
-            landmark: deliveryLocation.landmark,
-            area_locality: deliveryLocation.area_locality,
-            city: deliveryLocation.city,
-            pincode: deliveryLocation.pincode,
-            delivery_lat: deliveryLocation.lat,
-            delivery_lng: deliveryLocation.lng,
-            delivery_accuracy_m: deliveryLocation.accuracy_m,
-            location_source: deliveryLocation.location_source,
-            pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
-          });
-          if (cancelled) return;
-          if (res.verification) {
-            setAddressVerification({
-              status: res.verification.match_status,
-              message: res.verification.message,
-              fieldErrors: res.verification.field_errors ?? {},
-            });
+      void apiGet<{ suggestions?: typeof quickChips }>(
+        `/api/geocode/suggest?lat=${encodeURIComponent(String(deliveryLocation.lat))}&lng=${encodeURIComponent(String(deliveryLocation.lng))}&field=${encodeURIComponent(activeSuggestField)}&q=${encodeURIComponent(q)}`
+      )
+        .then((res) => {
+          if (!cancelled) {
+            setSuggestItems(Array.isArray(res.suggestions) ? res.suggestions : []);
           }
-        } catch (err) {
-          if (cancelled) return;
-          if (err instanceof ApiError && err.status === 400) {
-            const details = err.details as
-              | {
-                  error?: string;
-                  field_errors?: Record<string, string>;
-                  verification?: {
-                    match_status?: "MISMATCH_BLOCKED";
-                    message?: string;
-                    field_errors?: Record<string, string>;
-                  };
-                }
-              | undefined;
-            setAddressVerification({
-              status: details?.verification?.match_status ?? "MISMATCH_BLOCKED",
-              message:
-                details?.verification?.message ??
-                details?.error ??
-                err.message,
-              fieldErrors:
-                details?.verification?.field_errors ??
-                details?.field_errors ??
-                {},
-            });
-          } else {
-            setAddressVerification({
-              status: "GEOCODER_UNAVAILABLE",
-              message:
-                "Map address cross-check is temporarily unavailable. Double-check your pin placement.",
-              fieldErrors: {},
-            });
-          }
-        }
-      })();
-    }, 550);
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestItems([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingSuggest(false);
+        });
+    }, 420);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
   }, [
-    addressValidation.valid,
-    deliveryLocation.house_flat_no,
+    activeSuggestField,
+    deliveryLocation.lat,
+    deliveryLocation.lng,
     deliveryLocation.building_street,
     deliveryLocation.landmark,
     deliveryLocation.area_locality,
-    deliveryLocation.city,
-    deliveryLocation.pincode,
-    deliveryLocation.lat,
-    deliveryLocation.lng,
-    deliveryLocation.accuracy_m,
-    deliveryLocation.location_source,
-    deliveryLocation.pin_mismatch_confirmed,
   ]);
+
+  const applySuggestion = (
+    item: (typeof quickChips)[number],
+    targetField: "building_street" | "landmark" | "area_locality" | "chip"
+  ) => {
+    const patch: Record<string, string> = {};
+    if (targetField === "building_street") {
+      patch.building_street = item.building_street || item.label;
+    } else if (targetField === "landmark") {
+      patch.landmark = item.landmark || item.building_street || item.label;
+    } else if (targetField === "area_locality") {
+      patch.area_locality = item.area_locality || item.label;
+    } else {
+      if (!deliveryLocation.building_street.trim() && item.building_street) {
+        patch.building_street = item.building_street;
+      } else if (!deliveryLocation.landmark.trim() && item.landmark) {
+        patch.landmark = item.landmark;
+      }
+    }
+    // Only fill other fields if currently empty — never overwrite user input
+    if (!deliveryLocation.area_locality.trim() && item.area_locality) {
+      patch.area_locality = item.area_locality;
+    }
+    if (!deliveryLocation.city.trim() && item.city) {
+      patch.city = item.city;
+    }
+    if (!deliveryLocation.pincode.trim() && item.pincode) {
+      patch.pincode = item.pincode;
+    }
+    updateStructuredAddress(patch);
+    setActiveSuggestField(null);
+    setSuggestItems([]);
+  };
 
   const isAddressBlocked =
     !addressValidation.valid ||
-    isNullIsland(deliveryLocation.lat, deliveryLocation.lng) ||
-    addressVerification.status === "MISMATCH_BLOCKED" ||
-    addressVerification.status === "CHECKING" ||
-    (addressVerification.status === "CONFIRM_REQUIRED" &&
-      !deliveryLocation.pin_mismatch_confirmed);
+    isNullIsland(deliveryLocation.lat, deliveryLocation.lng);
 
   const [quote, setQuote] = useState<AuthoritativeQuote | null>(null);
   const [quoting, setQuoting] = useState(false);
@@ -431,26 +439,6 @@ export default function CheckoutScreen() {
         pincode: true,
       });
       Alert.alert("Complete Delivery Address", addressValidation.message);
-      return;
-    }
-
-    if (addressVerification.status === "MISMATCH_BLOCKED") {
-      Alert.alert(
-        "Pin & Address Mismatch",
-        addressVerification.message ??
-          "Move the map pin to match your typed doorstep address."
-      );
-      return;
-    }
-
-    if (
-      addressVerification.status === "CONFIRM_REQUIRED" &&
-      !deliveryLocation.pin_mismatch_confirmed
-    ) {
-      Alert.alert(
-        "Confirm Map Pin",
-        "Tick the confirmation checkbox to confirm the pin is placed at your building gate."
-      );
       return;
     }
 
@@ -701,71 +689,141 @@ export default function CheckoutScreen() {
             }}
           />
 
+          {/* Nearby Quick Chips after GPS / Pin Capture */}
+          {(loadingChips || quickChips.length > 0) && (
+            <View style={{ gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <MapPin size={13} color={COLORS.accent} />
+                <Text style={{ fontSize: 11, fontWeight: "700", color: COLORS.textMuted }}>
+                  Nearby suggestions (tap to fill)
+                </Text>
+                {loadingChips ? (
+                  <ActivityIndicator size="small" color={COLORS.accent} />
+                ) : null}
+              </View>
+              {quickChips.length > 0 ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {quickChips.map((chip, idx) => (
+                    <Pressable
+                      key={`${chip.label}-${idx}`}
+                      onPress={() => applySuggestion(chip, "chip")}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                        backgroundColor: COLORS.surfaceSubtle,
+                        borderWidth: 1,
+                        borderColor: COLORS.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: "700",
+                          color: COLORS.text,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {chip.building_street || chip.landmark || chip.label}
+                        {typeof chip.distance_m === "number" && chip.distance_m > 0
+                          ? ` • ${chip.distance_m < 1000 ? `${chip.distance_m}m` : `${(chip.distance_m / 1000).toFixed(1)}km`}`
+                          : ""}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          )}
+
           {(
             [
               {
                 key: "house_flat_no",
-                label: "House / Flat / Door No. *",
+                label: "House / Flat / Door No.",
                 placeholder: "Flat 302 / H.No 12-4",
                 keyboardType: "default" as const,
-                maxLength: 60,
+                maxLength: 120,
+                suggest: false,
               },
               {
                 key: "building_street",
                 label: "Building / Apartment / Street *",
                 placeholder: "Apartment name, street or lane",
                 keyboardType: "default" as const,
-                maxLength: 120,
+                maxLength: 200,
+                suggest: true,
               },
               {
                 key: "landmark",
-                label: "Nearby Landmark *",
+                label: "Nearby Landmark (Optional)",
                 placeholder: "Opposite / near shop, temple, or junction",
                 keyboardType: "default" as const,
-                maxLength: 120,
+                maxLength: 200,
+                suggest: true,
               },
               {
                 key: "area_locality",
-                label: "Area / Locality *",
+                label: "Area / Locality (Optional)",
                 placeholder: "Colony or neighbourhood",
                 keyboardType: "default" as const,
-                maxLength: 80,
+                maxLength: 120,
+                suggest: true,
               },
               {
                 key: "city",
-                label: "City *",
+                label: "City (Optional)",
                 placeholder: "Vijayawada",
                 keyboardType: "default" as const,
-                maxLength: 60,
+                maxLength: 80,
+                suggest: false,
               },
               {
                 key: "pincode",
-                label: "PIN Code *",
-                placeholder: "6-digit PIN code",
+                label: "PIN Code (Optional)",
+                placeholder: "e.g. 520010",
                 keyboardType: "number-pad" as const,
-                maxLength: 6,
+                maxLength: 12,
+                suggest: false,
               },
             ] as const
           ).map((field) => {
             const val = deliveryLocation[field.key];
-            const serverErr = addressVerification.fieldErrors[field.key];
-            const localErr =
-              !addressValidation.valid && (touchedFields[field.key] || val)
-                ? addressValidation.fieldErrors[field.key]
-                : undefined;
-            const errMsg = serverErr || localErr;
+            const isSuggestActive =
+              field.suggest && activeSuggestField === field.key;
+            const showBasicErr =
+              !addressValidation.valid &&
+              (touchedFields.house_flat_no || touchedFields.building_street) &&
+              (field.key === "house_flat_no" || field.key === "building_street") &&
+              !deliveryLocation.house_flat_no.trim() &&
+              !deliveryLocation.building_street.trim();
+
             return (
               <View key={field.key} style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>{field.label}</Text>
                 <TextInput
                   value={val}
+                  onFocus={() => {
+                    if (field.suggest) {
+                      setActiveSuggestField(
+                        field.key as
+                          | "building_street"
+                          | "landmark"
+                          | "area_locality"
+                      );
+                    }
+                  }}
                   onChangeText={(text) => {
                     setTouchedFields((prev) => ({ ...prev, [field.key]: true }));
-                    const nextText =
-                      field.key === "pincode"
-                        ? text.replace(/\D/g, "").slice(0, 6)
-                        : text;
-                    updateStructuredAddress({ [field.key]: nextText });
+                    updateStructuredAddress({ [field.key]: text });
+                    if (field.suggest) {
+                      setActiveSuggestField(
+                        field.key as
+                          | "building_street"
+                          | "landmark"
+                          | "area_locality"
+                      );
+                    }
                   }}
                   onBlur={() =>
                     setTouchedFields((prev) => ({ ...prev, [field.key]: true }))
@@ -776,81 +834,100 @@ export default function CheckoutScreen() {
                   maxLength={field.maxLength}
                   style={styles.fieldInput}
                 />
-                {errMsg ? (
-                  <Text style={styles.fieldErrorText}>{errMsg}</Text>
+                {isSuggestActive && (loadingSuggest || suggestItems.length > 0) ? (
+                  <View
+                    style={{
+                      marginTop: 4,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: COLORS.border,
+                      backgroundColor: COLORS.white,
+                      overflow: "hidden",
+                    }}
+                  >
+                    {loadingSuggest && suggestItems.length === 0 ? (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          padding: 10,
+                        }}
+                      >
+                        <ActivityIndicator size="small" color={COLORS.accent} />
+                        <Text style={{ fontSize: 11, color: COLORS.textMuted }}>
+                          Finding nearby places...
+                        </Text>
+                      </View>
+                    ) : (
+                      suggestItems.map((item, idx) => (
+                        <Pressable
+                          key={`${item.label}-${idx}`}
+                          onPress={() =>
+                            applySuggestion(
+                              item,
+                              field.key as
+                                | "building_street"
+                                | "landmark"
+                                | "area_locality"
+                            )
+                          }
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 9,
+                            borderTopWidth: idx > 0 ? 1 : 0,
+                            borderTopColor: COLORS.border,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 12,
+                              fontWeight: "600",
+                              color: COLORS.text,
+                            }}
+                            numberOfLines={2}
+                          >
+                            {item.label}
+                          </Text>
+                          {typeof item.distance_m === "number" &&
+                          item.distance_m > 0 ? (
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "800",
+                                color: COLORS.accent,
+                              }}
+                            >
+                              {item.distance_m < 1000
+                                ? `${item.distance_m}m`
+                                : `${(item.distance_m / 1000).toFixed(1)}km`}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+                      ))
+                    )}
+                  </View>
+                ) : null}
+                {showBasicErr ? (
+                  <Text style={styles.fieldErrorText}>
+                    Enter your flat/house number or building/street name so your rider can find you.
+                  </Text>
                 ) : null}
               </View>
             );
           })}
 
-          {addressVerification.status === "CHECKING" && (
-            <View style={styles.verifyNeutralBox}>
-              <ActivityIndicator size="small" color={COLORS.accent} />
-              <Text style={styles.verifyNeutralText}>
-                {addressVerification.message}
-              </Text>
-            </View>
-          )}
-          {addressVerification.status === "VERIFIED" && (
-            <View style={styles.verifyOkBox}>
-              <CheckCircle2 size={14} color="#0F8A65" />
-              <Text style={styles.verifyOkText}>
-                {addressVerification.message}
-              </Text>
-            </View>
-          )}
-          {(addressVerification.status === "PARTIAL_VERIFIED" ||
-            addressVerification.status === "GEOCODER_UNAVAILABLE") &&
-            addressVerification.message && (
-              <View style={styles.verifyWarnBox}>
-                <AlertTriangle size={14} color="#B45309" />
-                <Text style={styles.verifyWarnText}>
-                  {addressVerification.message}
-                </Text>
-              </View>
-            )}
-          {addressVerification.status === "CONFIRM_REQUIRED" && (
-            <View style={styles.verifyWarnBoxCol}>
-              <View style={styles.row}>
-                <AlertTriangle size={14} color="#B45309" />
-                <Text style={styles.verifyWarnText}>
-                  {addressVerification.message}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() =>
-                  updateStructuredAddress({
-                    pin_mismatch_confirmed:
-                      !deliveryLocation.pin_mismatch_confirmed,
-                  })
-                }
-                style={styles.confirmCheckRow}
-              >
-                <View
-                  style={[
-                    styles.confirmCheckbox,
-                    deliveryLocation.pin_mismatch_confirmed &&
-                      styles.confirmCheckboxChecked,
-                  ]}
-                >
-                  {deliveryLocation.pin_mismatch_confirmed ? (
-                    <Check size={12} color={COLORS.white} />
-                  ) : null}
-                </View>
-                <Text style={styles.confirmCheckLabel}>
-                  I confirm the map pin is placed at my exact building gate.
-                </Text>
-              </Pressable>
-            </View>
-          )}
-          {addressVerification.status === "MISMATCH_BLOCKED" && (
-            <View style={styles.verifyBlockBox}>
-              <XCircle size={14} color={COLORS.danger} />
-              <Text style={styles.verifyBlockText}>
-                {addressVerification.message}
-              </Text>
-            </View>
-          )}
+          <View style={styles.verifyOkBox}>
+            <CheckCircle2 size={14} color="#0F8A65" />
+            <Text style={styles.verifyOkText}>
+              Suggestions are optional — you can type your exact building/flat details manually.
+            </Text>
+          </View>
         </View>
 
         {/* Itemized Cart */}
@@ -1076,17 +1153,12 @@ export default function CheckoutScreen() {
               {quoting
                 ? "Calculating Total..."
                 : !addressValidation.valid
-                  ? "Complete Doorstep Address"
-                  : addressVerification.status === "MISMATCH_BLOCKED"
-                    ? "Fix Pin / Address Mismatch"
-                    : addressVerification.status === "CONFIRM_REQUIRED" &&
-                        !deliveryLocation.pin_mismatch_confirmed
-                      ? "Confirm Map Pin to Continue"
-                      : quote
-                        ? remainingUpiPaise === 0 && effectiveUseWallet
-                          ? `Pay with Credits • ${formatINR(quote.total_paise)}`
-                          : `Pay & Place Order • ${formatINR(remainingUpiPaise)}`
-                        : "Pay & Place Order"}
+                  ? "Enter Doorstep Details"
+                  : quote
+                    ? remainingUpiPaise === 0 && effectiveUseWallet
+                      ? `Pay with Credits • ${formatINR(quote.total_paise)}`
+                      : `Pay & Place Order • ${formatINR(remainingUpiPaise)}`
+                    : "Pay & Place Order"}
             </Text>
           )}
         </Pressable>

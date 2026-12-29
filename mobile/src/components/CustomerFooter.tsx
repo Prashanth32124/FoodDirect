@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import { Headphones, MessageCircle, PhoneCall, ShieldAlert } from "lucide-react-native";
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useAuth } from "@/context/AuthContext";
 import { apiGet } from "@/lib/api";
@@ -160,6 +160,16 @@ export function CustomerFooter({ onOpenHelp }: { onOpenHelp?: () => void }) {
       </View>
 
       <View style={styles.complianceBox}>
+        <View style={styles.footerBrandRow}>
+          <View style={styles.footerLogoWrap}>
+            <Image
+              source={require("../../assets/images/logo-mark.png")}
+              style={styles.footerLogo}
+              resizeMode="contain"
+            />
+          </View>
+          <Text style={styles.footerBrandText}>Food Direct</Text>
+        </View>
         <Text style={styles.fssaiText} selectable>
           FSSAI Reg. No.: {FSSAI_REG_NO}
         </Text>
@@ -268,8 +278,35 @@ const styles = StyleSheet.create({
   dot: { fontSize: 11, color: COLORS.textSubtle },
   complianceBox: {
     alignItems: "center",
-    gap: 3,
+    gap: 4,
     paddingBottom: 6,
+  },
+  footerBrandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    marginBottom: 2,
+  },
+  footerLogoWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    overflow: "hidden",
+    backgroundColor: COLORS.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  footerLogo: {
+    width: 24,
+    height: 24,
+  },
+  footerBrandText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: COLORS.primary,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   fssaiText: {
     fontSize: 11,

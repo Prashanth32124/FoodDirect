@@ -3,72 +3,17 @@ import { z } from "zod";
 export const LAUNCH_CITY = "Vijayawada";
 export const PINCODE_REGEX = /^[1-9][0-9]{5}$/;
 export const COARSE_GPS_ACCURACY_METERS = 150;
-export const PIN_MATCH_VERIFIED_MAX_METERS = 500;
-export const PIN_MATCH_CONFIRM_MAX_METERS = 1500;
-
-export const DUMMY_ADDRESS_TOKENS = new Set([
-  "na",
-  "n/a",
-  "nil",
-  "none",
-  "null",
-  "undefined",
-  "test",
-  "testing",
-  "abc",
-  "abcd",
-  "xyz",
-  "xxx",
-  "xxxx",
-  "asdf",
-  "qwerty",
-  "dummy",
-  "sample",
-  "temp",
-  "flat",
-  "house",
-  "door",
-  "landmark",
-  "street",
-  "road",
-  "area",
-  "locality",
-  "city",
-  "home",
-  "office",
-  "building",
-  "no",
-  "nothing",
-  "same",
-  "ok",
-  "idk",
-]);
-
-const PLACEHOLDER_PHRASES = [
-  "flat 302, near sai baba temple",
-  "flat/house no., street, landmark",
-  "house / street / landmark",
-  "enter house",
-  "enter flat",
-  "enter landmark",
-  "enter street",
-  "enter building",
-  "enter area",
-  "gps pin",
-  "current location",
-  "your address",
-  "delivery address",
-];
 
 export type LocationSource = "GPS" | "MAP_PIN";
 
 export interface StructuredDeliveryAddressInput {
-  house_flat_no: string;
-  building_street: string;
-  landmark: string;
-  area_locality: string;
-  city: string;
-  pincode: string;
+  house_flat_no?: string;
+  building_street?: string;
+  landmark?: string;
+  area_locality?: string;
+  city?: string;
+  pincode?: string;
+  delivery_address?: string;
   delivery_lat: number;
   delivery_lng: number;
   delivery_accuracy_m?: number | null;
@@ -78,6 +23,12 @@ export interface StructuredDeliveryAddressInput {
 
 export function isNullIsland(lat: number, lng: number): boolean {
   return Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6;
+}
+
+export function normalizeDbPincode(raw: string | null | undefined): string | null {
+  const cleaned = (raw ?? "").trim();
+  if (!cleaned) return null;
+  return PINCODE_REGEX.test(cleaned) ? cleaned : null;
 }
 
 export function stripZoneLabels(value: string | undefined | null): string {
@@ -91,138 +42,15 @@ export function stripZoneLabels(value: string | undefined | null): string {
     .trim();
 }
 
-export function isJunkOrDummyAddressValue(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return "This field is required.";
-  }
-
-  const lower = trimmed.toLowerCase();
-
-  if (/^(?:e\.?\s?g\.?|example)\b/i.test(lower)) {
-    return "Please enter your real address, not example text.";
-  }
-  if (PLACEHOLDER_PHRASES.some((phrase) => lower.includes(phrase))) {
-    return "Please replace placeholder text with your real doorstep details.";
-  }
-
-  const alnum = lower.replace(/[^a-z0-9]/g, "");
-  if (alnum.length < 2) {
-    return "Please enter valid letters or numbers.";
-  }
-
-  if (new Set(alnum.split("")).size === 1 && alnum.length >= 2) {
-    return "Please enter a real address (repeated characters are not allowed).";
-  }
-  if (/([^0-9\s])\1{3,}/i.test(lower)) {
-    return "Please enter a real address (repeated characters are not allowed).";
-  }
-
-  if (DUMMY_ADDRESS_TOKENS.has(lower)) {
-    return "Please enter specific doorstep details instead of dummy text.";
-  }
-
-  const tokens = lower
-    .split(/[\s,.;:#()'-]+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
-  if (tokens.length > 0 && tokens.every((t) => DUMMY_ADDRESS_TOKENS.has(t))) {
-    return "Please provide real, specific doorstep details.";
-  }
-
-  return null;
-}
-
-const houseFlatSchema = z
-  .string()
-  .trim()
-  .min(2, "Enter house/flat/door number (min 2 characters).")
-  .max(60, "House/flat number is too long (max 60 characters).")
-  .regex(
-    /^[A-Za-z0-9\s/.,#&()'-]+$/,
-    "Use only letters, numbers, and common address symbols."
-  )
-  .superRefine((val, ctx) => {
-    const alnumCount = (val.match(/[A-Za-z0-9]/g) ?? []).length;
-    if (alnumCount < 2) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "House/flat number must include at least 2 letters or numbers.",
-      });
-      return;
-    }
-    const junk = isJunkOrDummyAddressValue(val);
-    if (junk) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: junk });
-    }
-  });
-
-const buildingStreetSchema = z
-  .string()
-  .trim()
-  .min(4, "Enter apartment/building/street name (min 4 characters).")
-  .max(120, "Building/street name is too long (max 120 characters).")
-  .superRefine((val, ctx) => {
-    const junk = isJunkOrDummyAddressValue(val);
-    if (junk) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: junk });
-    }
-  });
-
-const landmarkSchema = z
-  .string()
-  .trim()
-  .min(4, "Enter a clear nearby landmark (min 4 characters).")
-  .max(120, "Landmark is too long (max 120 characters).")
-  .superRefine((val, ctx) => {
-    const junk = isJunkOrDummyAddressValue(val);
-    if (junk) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: junk });
-    }
-  });
-
-const areaLocalitySchema = z
-  .string()
-  .trim()
-  .min(3, "Enter area or locality (min 3 characters).")
-  .max(80, "Area/locality is too long (max 80 characters).")
-  .superRefine((val, ctx) => {
-    const letterCount = (val.match(/[A-Za-z]/g) ?? []).length;
-    if (letterCount < 2) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Area/locality must contain at least 2 letters.",
-      });
-      return;
-    }
-    const junk = isJunkOrDummyAddressValue(val);
-    if (junk) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: junk });
-    }
-  });
-
-const citySchema = z
-  .string()
-  .trim()
-  .min(3, "City is required.")
-  .max(60, "City name is too long.")
-  .refine((val) => val.toLowerCase() === LAUNCH_CITY.toLowerCase(), {
-    message: `Delivery is currently available only in ${LAUNCH_CITY}.`,
-  });
-
-const pincodeSchema = z
-  .string()
-  .trim()
-  .regex(PINCODE_REGEX, "Enter a valid 6-digit Indian PIN code.");
-
 export const structuredDeliveryAddressSchema = z
   .object({
-    house_flat_no: houseFlatSchema,
-    building_street: buildingStreetSchema,
-    landmark: landmarkSchema,
-    area_locality: areaLocalitySchema,
-    city: citySchema,
-    pincode: pincodeSchema,
+    house_flat_no: z.string().trim().max(120).optional().default(""),
+    building_street: z.string().trim().max(200).optional().default(""),
+    landmark: z.string().trim().max(200).optional().default(""),
+    area_locality: z.string().trim().max(120).optional().default(""),
+    city: z.string().trim().max(80).optional().default(""),
+    pincode: z.string().trim().max(20).optional().default(""),
+    delivery_address: z.string().trim().max(400).optional().default(""),
     delivery_lat: z.number().finite().min(-90).max(90),
     delivery_lng: z.number().finite().min(-180).max(180),
     delivery_accuracy_m: z
@@ -248,6 +76,24 @@ export const structuredDeliveryAddressSchema = z
         message: "Please pin your real delivery location on the map (cannot be 0, 0).",
       });
     }
+
+    const hasBasicText = Boolean(
+      data.house_flat_no.trim() ||
+        data.building_street.trim() ||
+        data.delivery_address.trim()
+    );
+    if (!hasBasicText) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["house_flat_no"],
+        message: "Enter your flat/house number or building/street name so your rider can find you.",
+      });
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["building_street"],
+        message: "Enter your flat/house number or building/street name so your rider can find you.",
+      });
+    }
   });
 
 export type ValidatedDeliveryAddress = z.infer<
@@ -263,18 +109,26 @@ export function formatStructuredDeliveryAddress(
     | "area_locality"
     | "city"
     | "pincode"
+    | "delivery_address"
   >
 ): string {
-  const parts = [
-    stripZoneLabels(addr.house_flat_no),
-    stripZoneLabels(addr.building_street),
-    addr.landmark?.trim()
-      ? `Near ${stripZoneLabels(addr.landmark).replace(/^near\s+/i, "")}`
-      : "",
-    stripZoneLabels(addr.area_locality),
-    `${stripZoneLabels(addr.city)} - ${addr.pincode.trim()}`,
-  ].filter(Boolean);
-  return parts.join(", ");
+  const house = stripZoneLabels(addr.house_flat_no);
+  const street = stripZoneLabels(addr.building_street);
+  const rawLandmark = stripZoneLabels(addr.landmark);
+  const landmark = rawLandmark
+    ? `Near ${rawLandmark.replace(/^near\s+/i, "")}`
+    : "";
+  const area = stripZoneLabels(addr.area_locality);
+  const city = stripZoneLabels(addr.city);
+  const pincode = (addr.pincode ?? "").trim();
+
+  const cityPin = [city, pincode].filter(Boolean).join(" - ");
+  const parts = [house, street, landmark, area, cityPin].filter(Boolean);
+
+  if (parts.length > 0) {
+    return parts.join(", ");
+  }
+  return stripZoneLabels(addr.delivery_address);
 }
 
 export function validateStructuredDeliveryAddress(input: unknown):
@@ -282,6 +136,7 @@ export function validateStructuredDeliveryAddress(input: unknown):
       valid: true;
       data: ValidatedDeliveryAddress;
       formattedAddress: string;
+      dbPincode: string | null;
     }
   | {
       valid: false;
@@ -299,20 +154,15 @@ export function validateStructuredDeliveryAddress(input: unknown):
     }
     const firstMessage =
       Object.values(fieldErrors)[0] ??
-      "Please complete all required delivery address fields.";
+      "Please drop a valid map pin and enter your flat/house or building details.";
     return { valid: false, fieldErrors, message: firstMessage };
   }
 
   return {
     valid: true,
-    data: {
-      ...parsed.data,
-      city: LAUNCH_CITY,
-    },
-    formattedAddress: formatStructuredDeliveryAddress({
-      ...parsed.data,
-      city: LAUNCH_CITY,
-    }),
+    data: parsed.data,
+    formattedAddress: formatStructuredDeliveryAddress(parsed.data),
+    dbPincode: normalizeDbPincode(parsed.data.pincode),
   };
 }
 

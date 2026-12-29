@@ -112,17 +112,6 @@ export async function POST(request: Request) {
       }
 
       addressVerification = await verifyPinMatchesAddress(validation.data);
-      if (addressVerification.match_status === "MISMATCH_BLOCKED") {
-        return NextResponse.json(
-          {
-            error: addressVerification.message,
-            code: addressVerification.code ?? "PIN_ADDRESS_MISMATCH",
-            field_errors: addressVerification.field_errors,
-            verification: addressVerification,
-          },
-          { status: 400 }
-        );
-      }
     }
 
     const quote = await buildAuthoritativeQuote({

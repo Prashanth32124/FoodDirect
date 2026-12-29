@@ -57,7 +57,7 @@ export default function DriverLayout() {
         screenOptions={{
           headerStyle: { backgroundColor: COLORS.white },
           headerTintColor: COLORS.primary,
-          headerTitleStyle: { fontWeight: "800", fontSize: 16, color: COLORS.primary },
+          headerTitleStyle: { fontWeight: "800", fontSize: 16, color: COLORS.primary, includeFontPadding: false },
           headerShadowVisible: true,
           headerRight: () => <DriverHeaderRight />,
           tabBarActiveTintColor: COLORS.accent,

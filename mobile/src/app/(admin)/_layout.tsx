@@ -49,6 +49,7 @@ export default function AdminLayout() {
           fontWeight: "800",
           fontSize: 16,
           color: COLORS.primary,
+          includeFontPadding: false,
         },
         headerShadowVisible: true,
         headerRight: () => <RoleHeaderRight variant="light" />,

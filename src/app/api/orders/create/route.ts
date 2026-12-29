@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { verifyPinMatchesAddress } from "@/lib/address-verification";
 import { authErrorResponse, requireRole } from "@/lib/auth";
 import {
   formatStructuredDeliveryAddress,
   structuredDeliveryAddressSchema,
+  toNullableOrderAddressColumns,
   validateStructuredDeliveryAddress,
 } from "@/lib/delivery-address";
 import { dispatchMerchantNewOrderAlert } from "@/lib/notifications";
@@ -249,34 +249,9 @@ export async function POST(request: Request) {
       }
     }
 
-    // Strict pin-to-address verification runs after auth/phone/hours/idempotency
-    // and strictly before quote calculation, wallet holds, or order inserts.
-    const pinVerification = await verifyPinMatchesAddress(validatedAddress.data);
-    if (pinVerification.match_status === "MISMATCH_BLOCKED") {
-      return NextResponse.json(
-        {
-          error: pinVerification.message,
-          code: pinVerification.code ?? "PIN_ADDRESS_MISMATCH",
-          field_errors: pinVerification.field_errors,
-          verification: pinVerification,
-        },
-        { status: 400 }
-      );
-    }
-    if (
-      pinVerification.match_status === "CONFIRM_REQUIRED" &&
-      !validatedAddress.data.pin_mismatch_confirmed
-    ) {
-      return NextResponse.json(
-        {
-          error: pinVerification.message,
-          code: "PIN_CONFIRMATION_REQUIRED",
-          field_errors: pinVerification.field_errors,
-          verification: pinVerification,
-        },
-        { status: 400 }
-      );
-    }
+    // Free manual entry: never block checkout on external geocoder mismatch.
+    // Valid GPS/map pin + basic non-empty delivery text were already verified above.
+    const orderAddressCols = toNullableOrderAddressColumns(validatedAddress.data);
 
     // Re-compute authoritative pricing strictly from DB (zero client trust)
     const quote = await buildAuthoritativeQuote({
@@ -341,14 +316,7 @@ export async function POST(request: Request) {
         delivery_address: canonicalDeliveryAddress,
         delivery_lat: validatedAddress.data.delivery_lat,
         delivery_lng: validatedAddress.data.delivery_lng,
-        house_flat_no: validatedAddress.data.house_flat_no,
-        building_street: validatedAddress.data.building_street,
-        landmark: validatedAddress.data.landmark,
-        area_locality: validatedAddress.data.area_locality,
-        city: validatedAddress.data.city,
-        pincode: validatedAddress.data.pincode,
-        delivery_accuracy_m: validatedAddress.data.delivery_accuracy_m ?? null,
-        location_source: validatedAddress.data.location_source ?? "MAP_PIN",
+        ...orderAddressCols,
         distance_meters: quote.distance_meters,
         food_base_paise: quote.food_base_paise,
         food_gst_paise: quote.food_gst_paise,

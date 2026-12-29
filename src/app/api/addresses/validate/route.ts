@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   const limit = checkRateLimit(`address-validate:${getClientIp(request)}`, {
-    maxRequests: 30,
+    maxRequests: 40,
     windowMs: 60_000,
   });
   if (!limit.allowed) {
@@ -42,23 +42,12 @@ export async function POST(request: Request) {
 
   const verification = await verifyPinMatchesAddress(validation.data);
 
-  if (verification.match_status === "MISMATCH_BLOCKED") {
-    return NextResponse.json(
-      {
-        error: verification.message,
-        code: verification.code ?? "PIN_ADDRESS_MISMATCH",
-        field_errors: verification.field_errors,
-        verification,
-      },
-      { status: 400 }
-    );
-  }
-
   return NextResponse.json(
     {
-      valid: verification.ok,
+      valid: true,
       formatted_address: validation.formattedAddress,
       address: validation.data,
+      db_pincode: validation.dbPincode,
       verification,
     },
     { status: 200 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as validateAddress } from "@/app/api/addresses/validate/route";
+import { GET as suggestAddress } from "@/app/api/geocode/suggest/route";
 import { resetGeocodeCache } from "@/lib/geocode-cache";
 import { resetRateLimitStore } from "@/lib/rate-limit";
 
@@ -16,197 +17,177 @@ const BASE_ADDRESS = {
   location_source: "GPS" as const,
 };
 
-function mockGeocoder(opts: {
-  revCity?: string;
-  revPostcode?: string;
-  revStatus?: number;
-  fwdLat?: number;
-  fwdLng?: number;
-  fwdStatus?: number;
-}) {
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
-    if (url.includes("nominatim.openstreetmap.org/reverse")) {
-      if (opts.revStatus && opts.revStatus >= 400) {
-        return new Response("error", { status: opts.revStatus });
-      }
-      return new Response(
-        JSON.stringify({
-          display_name: `MG Road, Benz Circle, ${opts.revCity ?? "Vijayawada"}, Andhra Pradesh, ${opts.revPostcode ?? "520010"}`,
-          address: {
-            road: "MG Road",
-            neighbourhood: "Benz Circle",
-            city: opts.revCity ?? "Vijayawada",
-            state: "Andhra Pradesh",
-            postcode: opts.revPostcode ?? "520010",
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
-    if (url.includes("nominatim.openstreetmap.org/search")) {
-      if (opts.fwdStatus && opts.fwdStatus >= 400) {
-        return new Response("error", { status: opts.fwdStatus });
-      }
-      if (opts.fwdLat === undefined || opts.fwdLng === undefined) {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response(
-        JSON.stringify([
-          {
-            lat: String(opts.fwdLat),
-            lon: String(opts.fwdLng),
-            display_name: "MG Road, Benz Circle, Vijayawada, 520010",
-            address: { city: "Vijayawada", postcode: "520010" },
-          },
-        ]),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
-    return new Response("fallback down", { status: 503 });
-  });
-}
-
-describe("strict pin-to-address matching", () => {
+describe("non-blocking address entry & location-biased suggestions", () => {
   beforeEach(() => {
     resetRateLimitStore();
     resetGeocodeCache();
     delete process.env.GOOGLE_MAPS_API_KEY;
+    delete process.env.MAPPLS_API_KEY;
+    delete process.env.OLA_MAPS_API_KEY;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("blocks with 400 PIN_CITY_MISMATCH when reverse-geocoded pin is outside Vijayawada", async () => {
-    mockGeocoder({ revCity: "Hyderabad", revPostcode: "500001" });
+  it("never blocks checkout validation when typed city, PIN code, or street differs from pin coordinates", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
     const res = await validateAddress(
       new Request("http://localhost/api/addresses/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(BASE_ADDRESS),
+        body: JSON.stringify({
+          ...BASE_ADDRESS,
+          city: "Hyderabad",
+          pincode: "500001",
+          building_street: "Totally Custom Apartment Name",
+          pin_mismatch_confirmed: false,
+        }),
       })
     );
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
-    expect(body.code).toBe("PIN_CITY_MISMATCH");
-  });
 
-  it("blocks with 400 PIN_PINCODE_MISMATCH when typed PIN code differs from reverse-geocoded pin", async () => {
-    mockGeocoder({ revCity: "Vijayawada", revPostcode: "520001" });
-    const res = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(BASE_ADDRESS),
-      })
-    );
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
-    expect(body.code).toBe("PIN_PINCODE_MISMATCH");
-  });
-
-  it("blocks with 400 PIN_ADDRESS_MISMATCH when forward-geocoded address is > 1.5 km from pin", async () => {
-    // ~2.2 km north of pin
-    mockGeocoder({
-      revCity: "Vijayawada",
-      revPostcode: "520010",
-      fwdLat: 16.5175,
-      fwdLng: 80.656,
-    });
-    const res = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(BASE_ADDRESS),
-      })
-    );
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
-    expect(body.code).toBe("PIN_ADDRESS_MISMATCH");
-  });
-
-  it("requires explicit pin confirmation between 500 m and 1.5 km", async () => {
-    // ~0.9 km north of pin
-    mockGeocoder({
-      revCity: "Vijayawada",
-      revPostcode: "520010",
-      fwdLat: 16.5055,
-      fwdLng: 80.656,
-    });
-    const unconfirmed = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...BASE_ADDRESS, pin_mismatch_confirmed: false }),
-      })
-    );
-    expect(unconfirmed.status).toBe(200);
-    const uJson = (await unconfirmed.json()) as {
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
       valid: boolean;
-      verification: { match_status: string };
+      db_pincode: string | null;
+      verification: { match_status: string; requires_confirmation: boolean };
     };
-    expect(uJson.valid).toBe(false);
-    expect(uJson.verification.match_status).toBe("CONFIRM_REQUIRED");
-
-    const confirmed = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...BASE_ADDRESS, pin_mismatch_confirmed: true }),
-      })
-    );
-    expect(confirmed.status).toBe(200);
-    const cJson = (await confirmed.json()) as {
-      valid: boolean;
-      verification: { match_status: string };
-    };
-    expect(cJson.valid).toBe(true);
-    expect(cJson.verification.match_status).toBe("CONFIRM_REQUIRED");
+    expect(body.valid).toBe(true);
+    expect(body.db_pincode).toBe("500001");
+    expect(body.verification.match_status).toBe("FREE_ENTRY");
+    expect(body.verification.requires_confirmation).toBe(false);
+    // Validation must be instant with zero blocking external geocoder calls
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("returns VERIFIED match when pin is within 500 m of typed address", async () => {
-    mockGeocoder({
-      revCity: "Vijayawada",
-      revPostcode: "520010",
-      fwdLat: 16.4985,
-      fwdLng: 80.6565,
-    });
-    const res = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(BASE_ADDRESS),
-      })
+  it("returns location-biased, deduplicated suggestions from Nominatim and strips Urban/Rural", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            lat: "16.4980",
+            lon: "80.6562",
+            name: "Sri Sai Towers",
+            display_name: "Sri Sai Towers, MG Road, Vijayawada (Urban), 520010",
+            address: {
+              building: "Sri Sai Towers",
+              road: "MG Road",
+              neighbourhood: "Benz Circle",
+              city: "Vijayawada (Urban)",
+              postcode: "520010",
+            },
+          },
+          // Duplicate label entry should be deduplicated
+          {
+            lat: "16.4980",
+            lon: "80.6562",
+            name: "Sri Sai Towers",
+            display_name: "Sri Sai Towers, MG Road, Vijayawada Rural, 520010",
+            address: {
+              building: "Sri Sai Towers",
+              road: "MG Road",
+              neighbourhood: "Benz Circle",
+              city: "Vijayawada Rural",
+              postcode: "520010",
+            },
+          },
+          {
+            lat: "16.5120",
+            lon: "80.6700",
+            name: "Sri Sai Enclave",
+            display_name: "Sri Sai Enclave, Patamata, Vijayawada, 520010",
+            address: {
+              building: "Sri Sai Enclave",
+              road: "Bandar Road",
+              neighbourhood: "Patamata",
+              city: "Vijayawada",
+              postcode: "520010",
+            },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
     );
+
+    const res = await suggestAddress(
+      new Request(
+        "http://localhost/api/geocode/suggest?lat=16.4975&lng=80.6560&q=Sri%20Sai&field=building_street"
+      )
+    );
+
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
-      valid: boolean;
-      verification: { match_status: string; distance_meters: number };
+      suggestions: Array<{
+        label: string;
+        city: string;
+        distance_m: number | null;
+      }>;
     };
-    expect(json.valid).toBe(true);
-    expect(json.verification.match_status).toBe("VERIFIED");
-    expect(json.verification.distance_meters).toBeLessThanOrEqual(500);
+    expect(json.suggestions.length).toBe(2);
+    expect(json.suggestions[0].label).toContain("Sri Sai Towers");
+    expect(json.suggestions[0].city).toBe("Vijayawada");
+    expect(json.suggestions[0].label.toLowerCase()).not.toContain("urban");
+    expect(json.suggestions[0].label.toLowerCase()).not.toContain("rural");
+    // Sorted closer-first
+    expect((json.suggestions[0].distance_m ?? 0)).toBeLessThan(
+      json.suggestions[1].distance_m ?? Infinity
+    );
   });
 
-  it("gracefully warns GEOCODER_UNAVAILABLE when external geocoder fails without bypassing validation", async () => {
-    mockGeocoder({ revStatus: 503, fwdStatus: 503 });
-    const res = await validateAddress(
-      new Request("http://localhost/api/addresses/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(BASE_ADDRESS),
-      })
+  it("returns empty suggestions gracefully when query is 1-2 chars or upstream fails", async () => {
+    const shortRes = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.4975&lng=80.6560&q=ab")
     );
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as {
-      valid: boolean;
-      verification: { match_status: string };
+    expect(shortRes.status).toBe(200);
+    expect(((await shortRes.json()) as { suggestions: unknown[] }).suggestions).toEqual([]);
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("timeout"));
+    const failRes = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.4975&lng=80.6560&q=MG%20Road")
+    );
+    expect(failRes.status).toBe(200);
+    expect(((await failRes.json()) as { suggestions: unknown[] }).suggestions).toEqual([]);
+  });
+
+  it("returns nearby quick chips for empty query using reverse geocode and rejects (0, 0)", async () => {
+    const badRes = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=0&lng=0")
+    );
+    expect(badRes.status).toBe(400);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+            address: {
+              building: "Trends Mall",
+              road: "MG Road",
+              neighbourhood: "Benz Circle",
+              city: "Vijayawada Urban",
+              postcode: "520010",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const chipRes = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.4975&lng=80.6560")
+    );
+    expect(chipRes.status).toBe(200);
+    const body = (await chipRes.json()) as {
+      suggestions: Array<{ label: string; city: string }>;
     };
-    expect(json.valid).toBe(true);
-    expect(json.verification.match_status).toBe("GEOCODER_UNAVAILABLE");
+    expect(body.suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(body.suggestions.some((s) => s.label.includes("Trends Mall"))).toBe(true);
+    expect(body.suggestions.every((s) => !s.city.toLowerCase().includes("urban"))).toBe(true);
   });
 });

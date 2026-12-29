@@ -1093,11 +1093,7 @@ export function CustomerWebApp({
     !addressValidationResult.valid ||
     activeDeliveryLat === null ||
     activeDeliveryLng === null ||
-    isNullIsland(activeDeliveryLat, activeDeliveryLng) ||
-    addressVerification.status === "MISMATCH_BLOCKED" ||
-    addressVerification.status === "CHECKING" ||
-    (addressVerification.status === "CONFIRM_REQUIRED" &&
-      !addressDraft.pin_mismatch_confirmed);
+    isNullIsland(activeDeliveryLat, activeDeliveryLng);
 
   useEffect(() => {
     void loadRestaurants(activeBrowseLat, activeBrowseLng);
@@ -1693,22 +1689,6 @@ export function CustomerWebApp({
       );
       return;
     }
-    if (addressVerification.status === "MISMATCH_BLOCKED") {
-      setQuoteError(
-        addressVerification.message ??
-          "Your map pin does not match the typed delivery address."
-      );
-      return;
-    }
-    if (
-      addressVerification.status === "CONFIRM_REQUIRED" &&
-      !addressDraft.pin_mismatch_confirmed
-    ) {
-      setQuoteError(
-        "Please confirm that the map pin is placed at your exact building gate."
-      );
-      return;
-    }
 
     placingRef.current = true;
     setPlacingOrder(true);
@@ -2288,22 +2268,6 @@ export function CustomerWebApp({
     }
     if (!addressValidationResult.valid) {
       setGpsError(addressValidationResult.message);
-      return;
-    }
-    if (addressVerification.status === "MISMATCH_BLOCKED") {
-      setGpsError(
-        addressVerification.message ??
-          "Move the map pin to match your typed doorstep address."
-      );
-      return;
-    }
-    if (
-      addressVerification.status === "CONFIRM_REQUIRED" &&
-      !addressDraft.pin_mismatch_confirmed
-    ) {
-      setGpsError(
-        "Please tick the confirmation checkbox to confirm your building gate pin."
-      );
       return;
     }
     persistDraftLocation(addressDraft, addressDraft.location_source === "GPS");
@@ -3685,12 +3649,7 @@ export function CustomerWebApp({
                         isNullIsland(activeDeliveryLat, activeDeliveryLng) ? (
                         "Pin Delivery Location to Continue"
                       ) : !addressValidationResult.valid ? (
-                        "Complete Doorstep Address to Continue"
-                      ) : addressVerification.status === "MISMATCH_BLOCKED" ? (
-                        "Fix Pin / Address Mismatch to Continue"
-                      ) : addressVerification.status === "CONFIRM_REQUIRED" &&
-                        !addressDraft.pin_mismatch_confirmed ? (
-                        "Confirm Map Pin Above to Continue"
+                        "Enter Doorstep Details to Continue"
                       ) : shouldUseWallet &&
                         remainingUpiPaise === 0 &&
                         quote ? (

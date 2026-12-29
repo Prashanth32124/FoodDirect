@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   CheckCircle2,
   Loader2,
+  MapPin,
   Navigation,
-  XCircle,
 } from "lucide-react";
 import { AddressPinMap } from "@/components/customer/AddressPinMap";
 import {
@@ -34,15 +33,26 @@ export interface AddressVerificationState {
     | "IDLE"
     | "CHECKING"
     | "VERIFIED"
-    | "CONFIRM_REQUIRED"
-    | "MISMATCH_BLOCKED"
-    | "PARTIAL_VERIFIED"
-    | "GEOCODER_UNAVAILABLE"
+    | "FREE_ENTRY"
     | "INVALID_LOCAL";
   message: string | null;
   distanceMeters: number | null;
   fieldErrors: Record<string, string>;
 }
+
+interface AddressSuggestionItem {
+  label: string;
+  building_street: string;
+  landmark: string;
+  area_locality: string;
+  city: string;
+  pincode: string;
+  lat: number;
+  lng: number;
+  distance_m: number | null;
+}
+
+type SuggestField = "building_street" | "landmark" | "area_locality";
 
 interface DeliveryAddressFormProps {
   value: StructuredAddressDraft;
@@ -53,6 +63,14 @@ interface DeliveryAddressFormProps {
   onPinDragEnd: (lat: number, lng: number) => void;
   onVerificationChange?: (state: AddressVerificationState) => void;
   compactMap?: boolean;
+}
+
+function formatDistanceBadge(distanceM: number | null): string | null {
+  if (typeof distanceM !== "number" || !Number.isFinite(distanceM) || distanceM <= 0) {
+    return null;
+  }
+  if (distanceM < 1000) return `${distanceM}m`;
+  return `${(distanceM / 1000).toFixed(1)}km`;
 }
 
 export function DeliveryAddressForm({
@@ -66,12 +84,21 @@ export function DeliveryAddressForm({
   compactMap = false,
 }: DeliveryAddressFormProps) {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const [verification, setVerification] = useState<AddressVerificationState>({
-    status: "IDLE",
-    message: null,
-    distanceMeters: null,
-    fieldErrors: {},
-  });
+  const [quickChips, setQuickChips] = useState<AddressSuggestionItem[]>([]);
+  const [loadingChips, setLoadingChips] = useState(false);
+
+  const [activeSuggestField, setActiveSuggestField] =
+    useState<SuggestField | null>(null);
+  const [dropdownItems, setDropdownItems] = useState<AddressSuggestionItem[]>([]);
+  const [loadingDropdown, setLoadingDropdown] = useState(false);
+  const lastChipCoordsRef = useRef<string>("");
+
+  const hasValidPin =
+    typeof value.lat === "number" &&
+    typeof value.lng === "number" &&
+    Number.isFinite(value.lat) &&
+    Number.isFinite(value.lng) &&
+    !isNullIsland(value.lat, value.lng);
 
   const localValidation = validateStructuredDeliveryAddress({
     house_flat_no: value.house_flat_no,
@@ -84,112 +111,119 @@ export function DeliveryAddressForm({
     delivery_lng: value.lng ?? 0,
     delivery_accuracy_m: value.accuracy_m,
     location_source: value.location_source,
-    pin_mismatch_confirmed: value.pin_mismatch_confirmed,
+    pin_mismatch_confirmed: false,
   });
 
-  const hasValidPin =
-    typeof value.lat === "number" &&
-    typeof value.lng === "number" &&
-    Number.isFinite(value.lat) &&
-    Number.isFinite(value.lng) &&
-    !isNullIsland(value.lat, value.lng);
+  const validationErrorMsg = localValidation.valid ? "" : localValidation.message;
 
-  // Debounced server-side pin-to-address verification
+  // Notify parent of free-entry validation status (never blocks on mismatch)
   useEffect(() => {
-    if (!hasValidPin || !localValidation.valid) {
-      const nextState: AddressVerificationState = {
-        status: !hasValidPin ? "IDLE" : "INVALID_LOCAL",
+    if (!onVerificationChange) return;
+    if (!hasValidPin) {
+      onVerificationChange({
+        status: "IDLE",
         message: null,
         distanceMeters: null,
-        fieldErrors: !localValidation.valid ? localValidation.fieldErrors : {},
-      };
-      setVerification(nextState);
-      onVerificationChange?.(nextState);
+        fieldErrors: {},
+      });
+      return;
+    }
+    if (!localValidation.valid) {
+      onVerificationChange({
+        status: "INVALID_LOCAL",
+        message: localValidation.message,
+        distanceMeters: null,
+        fieldErrors: localValidation.fieldErrors,
+      });
+      return;
+    }
+    onVerificationChange({
+      status: "FREE_ENTRY",
+      message:
+        "Your rider will navigate to the exact map pin and follow your doorstep notes.",
+      distanceMeters: null,
+      fieldErrors: {},
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasValidPin, localValidation.valid, validationErrorMsg]);
+
+  // Fetch nearby quick chips whenever pin coordinates change significantly (~11m)
+  useEffect(() => {
+    if (!hasValidPin || value.lat === null || value.lng === null) {
+      setQuickChips([]);
+      return;
+    }
+    const coordKey = `${value.lat.toFixed(4)},${value.lng.toFixed(4)}`;
+    if (lastChipCoordsRef.current === coordKey) return;
+    lastChipCoordsRef.current = coordKey;
+
+    let cancelled = false;
+    setLoadingChips(true);
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/geocode/suggest?lat=${encodeURIComponent(String(value.lat))}&lng=${encodeURIComponent(String(value.lng))}`
+        );
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          suggestions?: AddressSuggestionItem[];
+        };
+        if (!cancelled) {
+          setQuickChips(Array.isArray(json.suggestions) ? json.suggestions : []);
+        }
+      } catch {
+        if (!cancelled) setQuickChips([]);
+      } finally {
+        if (!cancelled) setLoadingChips(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasValidPin, value.lat, value.lng]);
+
+  // Debounced autocomplete suggestions for active typed field (min 3 chars)
+  useEffect(() => {
+    if (!activeSuggestField || !hasValidPin || value.lat === null || value.lng === null) {
+      setDropdownItems([]);
+      return;
+    }
+    const query = value[activeSuggestField].trim();
+    if (query.length < 3) {
+      setDropdownItems([]);
+      setLoadingDropdown(false);
       return;
     }
 
     let cancelled = false;
-    const checking: AddressVerificationState = {
-      status: "CHECKING",
-      message: "Checking that your map pin matches this address...",
-      distanceMeters: null,
-      fieldErrors: {},
-    };
-    setVerification(checking);
-    onVerificationChange?.(checking);
-
+    setLoadingDropdown(true);
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const res = await fetch("/api/addresses/validate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              house_flat_no: value.house_flat_no,
-              building_street: value.building_street,
-              landmark: value.landmark,
-              area_locality: value.area_locality,
-              city: value.city,
-              pincode: value.pincode,
-              delivery_lat: value.lat,
-              delivery_lng: value.lng,
-              delivery_accuracy_m: value.accuracy_m,
-              location_source: value.location_source,
-              pin_mismatch_confirmed: value.pin_mismatch_confirmed,
-            }),
-          });
-          if (cancelled) return;
-          const json = (await res.json()) as {
-            error?: string;
-            field_errors?: Record<string, string>;
-            verification?: {
-              match_status: AddressVerificationState["status"];
-              message: string;
-              distance_meters: number | null;
-              field_errors?: Record<string, string>;
-            };
-          };
-
-          if (!res.ok) {
-            const nextState: AddressVerificationState = {
-              status: json.verification?.match_status ?? "MISMATCH_BLOCKED",
-              message:
-                json.verification?.message ??
-                json.error ??
-                "Selected pin does not match the typed address.",
-              distanceMeters: json.verification?.distance_meters ?? null,
-              fieldErrors:
-                json.verification?.field_errors ?? json.field_errors ?? {},
-            };
-            setVerification(nextState);
-            onVerificationChange?.(nextState);
+          const url =
+            `/api/geocode/suggest?lat=${encodeURIComponent(String(value.lat))}` +
+            `&lng=${encodeURIComponent(String(value.lng))}` +
+            `&field=${encodeURIComponent(activeSuggestField)}` +
+            `&q=${encodeURIComponent(query)}`;
+          const res = await fetch(url);
+          if (!res.ok || cancelled) {
+            if (!cancelled) setDropdownItems([]);
             return;
           }
-
-          if (json.verification) {
-            const nextState: AddressVerificationState = {
-              status: json.verification.match_status,
-              message: json.verification.message,
-              distanceMeters: json.verification.distance_meters,
-              fieldErrors: json.verification.field_errors ?? {},
-            };
-            setVerification(nextState);
-            onVerificationChange?.(nextState);
+          const json = (await res.json()) as {
+            suggestions?: AddressSuggestionItem[];
+          };
+          if (!cancelled) {
+            setDropdownItems(Array.isArray(json.suggestions) ? json.suggestions : []);
           }
         } catch {
-          if (cancelled) return;
-          const fallback: AddressVerificationState = {
-            status: "GEOCODER_UNAVAILABLE",
-            message:
-              "Map address cross-check is temporarily unavailable. Double-check your pin placement.",
-            distanceMeters: null,
-            fieldErrors: {},
-          };
-          setVerification(fallback);
-          onVerificationChange?.(fallback);
+          if (!cancelled) setDropdownItems([]);
+        } finally {
+          if (!cancelled) setLoadingDropdown(false);
         }
       })();
-    }, 550);
+    }, 420);
 
     return () => {
       cancelled = true;
@@ -197,27 +231,50 @@ export function DeliveryAddressForm({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    activeSuggestField,
     hasValidPin,
-    localValidation.valid,
-    value.house_flat_no,
+    value.lat,
+    value.lng,
     value.building_street,
     value.landmark,
     value.area_locality,
-    value.city,
-    value.pincode,
-    value.lat,
-    value.lng,
-    value.pin_mismatch_confirmed,
   ]);
 
-  const fieldError = (key: keyof StructuredAddressDraft): string | null => {
-    const serverErr = verification.fieldErrors[key];
-    if (serverErr) return serverErr;
-    if (!touched[key] && !value[key]) return null;
-    if (!localValidation.valid) {
-      return localValidation.fieldErrors[key] ?? null;
+  const applySuggestion = (
+    item: AddressSuggestionItem,
+    targetField: SuggestField | "chip"
+  ) => {
+    const next: StructuredAddressDraft = { ...value };
+
+    if (targetField === "building_street") {
+      next.building_street = item.building_street || item.label;
+    } else if (targetField === "landmark") {
+      next.landmark = item.landmark || item.building_street || item.label;
+    } else if (targetField === "area_locality") {
+      next.area_locality = item.area_locality || item.label;
+    } else {
+      // Quick chip: fill building_street if empty, otherwise landmark if empty
+      if (!next.building_street.trim() && item.building_street) {
+        next.building_street = item.building_street;
+      } else if (!next.landmark.trim() && item.landmark) {
+        next.landmark = item.landmark;
+      }
     }
-    return null;
+
+    // Only fill OTHER fields when currently empty — never overwrite user input
+    if (!next.area_locality.trim() && item.area_locality) {
+      next.area_locality = item.area_locality;
+    }
+    if (!next.city.trim() && item.city) {
+      next.city = item.city;
+    }
+    if (!next.pincode.trim() && item.pincode) {
+      next.pincode = item.pincode;
+    }
+
+    onChange(next);
+    setActiveSuggestField(null);
+    setDropdownItems([]);
   };
 
   const setField = (key: keyof StructuredAddressDraft, nextVal: string) => {
@@ -225,12 +282,13 @@ export function DeliveryAddressForm({
     onChange({
       ...value,
       [key]: nextVal,
-      pin_mismatch_confirmed:
-        key === "building_street" || key === "area_locality" || key === "pincode"
-          ? false
-          : value.pin_mismatch_confirmed,
     });
   };
+
+  const basicTextMissing =
+    (touched.house_flat_no || touched.building_street) &&
+    !value.house_flat_no.trim() &&
+    !value.building_street.trim();
 
   return (
     <div className="space-y-3">
@@ -270,10 +328,45 @@ export function DeliveryAddressForm({
         />
       )}
 
+      {/* Nearby Quick Chips after GPS / Pin Capture */}
+      {hasValidPin && (loadingChips || quickChips.length > 0) && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#686B78]">
+            <MapPin className="size-3.5 text-[#00A859]" />
+            <span>Nearby suggestions (tap to fill)</span>
+            {loadingChips && <Loader2 className="size-3 animate-spin text-[#00A859]" />}
+          </div>
+          {quickChips.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {quickChips.map((chip, idx) => {
+                const dist = formatDistanceBadge(chip.distance_m);
+                return (
+                  <button
+                    key={`${chip.label}-${idx}`}
+                    type="button"
+                    onClick={() => applySuggestion(chip, "chip")}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-1 text-[11px] font-semibold text-[#111827] transition-colors hover:border-[#00A859] hover:bg-[#00A859]/10 hover:text-[#008F4C]"
+                  >
+                    <span className="truncate max-w-[200px]">
+                      {chip.building_street || chip.landmark || chip.label}
+                    </span>
+                    {dist && (
+                      <span className="shrink-0 text-[10px] text-[#686B78]">
+                        {dist}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div className="space-y-1">
           <label className="block text-[11px] font-bold text-[#111827]">
-            House / Flat / Door No. *
+            House / Flat / Door No.
           </label>
           <input
             value={value.house_flat_no}
@@ -282,165 +375,208 @@ export function DeliveryAddressForm({
             placeholder="Flat 302 / H.No 12-4"
             className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
           />
-          {fieldError("house_flat_no") && (
-            <p className="text-[11px] font-medium text-[#D32F2F]">
-              {fieldError("house_flat_no")}
-            </p>
-          )}
         </div>
 
         <div className="space-y-1">
           <label className="block text-[11px] font-bold text-[#111827]">
-            PIN Code *
+            PIN Code (Optional)
           </label>
           <input
             value={value.pincode}
             onChange={(e) =>
-              setField("pincode", e.target.value.replace(/\D/g, "").slice(0, 6))
+              setField("pincode", e.target.value.slice(0, 12))
             }
             onBlur={() => setTouched((p) => ({ ...p, pincode: true }))}
             inputMode="numeric"
-            maxLength={6}
-            placeholder="6-digit PIN code"
+            maxLength={12}
+            placeholder="e.g. 520010"
             className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] tabular-nums placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
           />
-          {fieldError("pincode") && (
-            <p className="text-[11px] font-medium text-[#D32F2F]">
-              {fieldError("pincode")}
-            </p>
-          )}
         </div>
       </div>
 
-      <div className="space-y-1">
+      {/* Building / Apartment / Street with Debounced Autocomplete */}
+      <div className="relative space-y-1">
         <label className="block text-[11px] font-bold text-[#111827]">
           Building / Apartment / Street *
         </label>
         <input
           value={value.building_street}
-          onChange={(e) => setField("building_street", e.target.value)}
-          onBlur={() => setTouched((p) => ({ ...p, building_street: true }))}
+          onFocus={() => setActiveSuggestField("building_street")}
+          onChange={(e) => {
+            setField("building_street", e.target.value);
+            setActiveSuggestField("building_street");
+          }}
+          onBlur={() => {
+            setTouched((p) => ({ ...p, building_street: true }));
+            window.setTimeout(() => {
+              setActiveSuggestField((curr) =>
+                curr === "building_street" ? null : curr
+              );
+            }, 180);
+          }}
           placeholder="Apartment name, street or lane"
           className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
         />
-        {fieldError("building_street") && (
-          <p className="text-[11px] font-medium text-[#D32F2F]">
-            {fieldError("building_street")}
-          </p>
-        )}
+        {activeSuggestField === "building_street" &&
+          (loadingDropdown || dropdownItems.length > 0) && (
+            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-xl border border-[#EAECEF] bg-white p-1 shadow-[0_8px_24px_rgba(17,24,39,0.12)]">
+              {loadingDropdown && dropdownItems.length === 0 ? (
+                <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-[#686B78]">
+                  <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                  <span>Finding nearby places...</span>
+                </div>
+              ) : (
+                dropdownItems.map((item, idx) => {
+                  const dist = formatDistanceBadge(item.distance_m);
+                  return (
+                    <button
+                      key={`${item.label}-${idx}`}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applySuggestion(item, "building_street")}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] hover:bg-[#F4F5F7]"
+                    >
+                      <span className="font-semibold text-[#111827]">
+                        {item.label}
+                      </span>
+                      {dist && (
+                        <span className="shrink-0 text-[10px] font-bold text-[#00A859]">
+                          {dist}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
       </div>
 
-      <div className="space-y-1">
+      {/* Nearby Landmark with Debounced Autocomplete */}
+      <div className="relative space-y-1">
         <label className="block text-[11px] font-bold text-[#111827]">
-          Nearby Landmark *
+          Nearby Landmark (Optional)
         </label>
         <input
           value={value.landmark}
-          onChange={(e) => setField("landmark", e.target.value)}
-          onBlur={() => setTouched((p) => ({ ...p, landmark: true }))}
+          onFocus={() => setActiveSuggestField("landmark")}
+          onChange={(e) => {
+            setField("landmark", e.target.value);
+            setActiveSuggestField("landmark");
+          }}
+          onBlur={() => {
+            window.setTimeout(() => {
+              setActiveSuggestField((curr) =>
+                curr === "landmark" ? null : curr
+              );
+            }, 180);
+          }}
           placeholder="Opposite / near shop, temple, or junction"
           className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
         />
-        {fieldError("landmark") && (
-          <p className="text-[11px] font-medium text-[#D32F2F]">
-            {fieldError("landmark")}
-          </p>
-        )}
+        {activeSuggestField === "landmark" &&
+          (loadingDropdown || dropdownItems.length > 0) && (
+            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-xl border border-[#EAECEF] bg-white p-1 shadow-[0_8px_24px_rgba(17,24,39,0.12)]">
+              {loadingDropdown && dropdownItems.length === 0 ? (
+                <div className="flex items-center gap-2 px-3 py-2 text-[11px] text-[#686B78]">
+                  <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                  <span>Finding nearby landmarks...</span>
+                </div>
+              ) : (
+                dropdownItems.map((item, idx) => {
+                  const dist = formatDistanceBadge(item.distance_m);
+                  return (
+                    <button
+                      key={`${item.label}-${idx}`}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applySuggestion(item, "landmark")}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] hover:bg-[#F4F5F7]"
+                    >
+                      <span className="font-semibold text-[#111827]">
+                        {item.label}
+                      </span>
+                      {dist && (
+                        <span className="shrink-0 text-[10px] font-bold text-[#00A859]">
+                          {dist}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <div className="space-y-1">
+        <div className="relative space-y-1">
           <label className="block text-[11px] font-bold text-[#111827]">
-            Area / Locality *
+            Area / Locality (Optional)
           </label>
           <input
             value={value.area_locality}
-            onChange={(e) => setField("area_locality", e.target.value)}
-            onBlur={() => setTouched((p) => ({ ...p, area_locality: true }))}
+            onFocus={() => setActiveSuggestField("area_locality")}
+            onChange={(e) => {
+              setField("area_locality", e.target.value);
+              setActiveSuggestField("area_locality");
+            }}
+            onBlur={() => {
+              window.setTimeout(() => {
+                setActiveSuggestField((curr) =>
+                  curr === "area_locality" ? null : curr
+                );
+              }, 180);
+            }}
             placeholder="Colony or neighbourhood"
             className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
           />
-          {fieldError("area_locality") && (
-            <p className="text-[11px] font-medium text-[#D32F2F]">
-              {fieldError("area_locality")}
-            </p>
-          )}
+          {activeSuggestField === "area_locality" &&
+            (loadingDropdown || dropdownItems.length > 0) && (
+              <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-xl border border-[#EAECEF] bg-white p-1 shadow-[0_8px_24px_rgba(17,24,39,0.12)]">
+                {dropdownItems.map((item, idx) => (
+                  <button
+                    key={`${item.label}-${idx}`}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applySuggestion(item, "area_locality")}
+                    className="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] hover:bg-[#F4F5F7]"
+                  >
+                    <span className="font-semibold text-[#111827]">
+                      {item.area_locality || item.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
         </div>
 
         <div className="space-y-1">
           <label className="block text-[11px] font-bold text-[#111827]">
-            City *
+            City (Optional)
           </label>
           <input
             value={value.city}
             onChange={(e) => setField("city", e.target.value)}
-            onBlur={() => setTouched((p) => ({ ...p, city: true }))}
             placeholder="Vijayawada"
             className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#00A859] focus:outline-none"
           />
-          {fieldError("city") && (
-            <p className="text-[11px] font-medium text-[#D32F2F]">
-              {fieldError("city")}
-            </p>
-          )}
         </div>
       </div>
 
-      {/* Pin-to-address verification badge */}
-      {verification.status === "CHECKING" && (
-        <div className="flex items-center gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3 py-2 text-[11px] font-medium text-[#686B78]">
-          <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
-          <span>{verification.message}</span>
-        </div>
+      {basicTextMissing && (
+        <p className="text-[11px] font-medium text-[#D32F2F]">
+          Enter your flat/house number or building/street name so your rider can find you.
+        </p>
       )}
 
-      {verification.status === "VERIFIED" && (
-        <div className="flex items-center gap-2 rounded-xl border border-[#1BA672]/30 bg-[#1BA672]/10 px-3 py-2 text-[11px] font-bold text-[#0F8A65]">
-          <CheckCircle2 className="size-3.5 shrink-0" />
-          <span>{verification.message}</span>
-        </div>
-      )}
-
-      {(verification.status === "PARTIAL_VERIFIED" ||
-        verification.status === "GEOCODER_UNAVAILABLE") &&
-        verification.message && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-700" />
-            <span>{verification.message}</span>
-          </div>
-        )}
-
-      {verification.status === "CONFIRM_REQUIRED" && (
-        <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-950">
-          <div className="flex items-start gap-2 font-semibold">
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-700" />
-            <span>{verification.message}</span>
-          </div>
-          <label className="flex cursor-pointer items-start gap-2 font-bold">
-            <input
-              type="checkbox"
-              checked={value.pin_mismatch_confirmed}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  pin_mismatch_confirmed: e.target.checked,
-                })
-              }
-              className="mt-0.5 accent-[#00A859]"
-            />
-            <span>
-              I confirm the map pin is placed at my exact building gate.
-            </span>
-          </label>
-        </div>
-      )}
-
-      {verification.status === "MISMATCH_BLOCKED" && (
-        <div className="flex items-start gap-2 rounded-xl border border-[#D32F2F]/30 bg-[#D32F2F]/8 px-3 py-2.5 text-[11px] font-semibold text-[#D32F2F]">
-          <XCircle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{verification.message}</span>
-        </div>
-      )}
+      <div className="flex items-start gap-2 rounded-xl border border-[#1BA672]/25 bg-[#1BA672]/8 px-3 py-2 text-[11px] font-medium text-[#0F8A65]">
+        <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
+        <span>
+          Suggestions are optional — you can type your exact building/flat details manually.
+        </span>
+      </div>
     </div>
   );
 }

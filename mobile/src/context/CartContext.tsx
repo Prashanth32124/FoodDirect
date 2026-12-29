@@ -326,9 +326,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
         lng,
         label: areaLocality || city || prev.label,
         building_street: prev.building_street.trim() || buildingStreet,
-        area_locality: areaLocality || prev.area_locality,
-        city: city || prev.city,
-        pincode: pincode || prev.pincode,
+        area_locality: prev.area_locality.trim() || areaLocality,
+        city: prev.city.trim() || city,
+        pincode: prev.pincode.trim() || pincode,
         pin_mismatch_confirmed: false,
       }));
     },
