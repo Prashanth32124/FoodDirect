@@ -190,4 +190,50 @@ describe("non-blocking address entry & location-biased suggestions", () => {
     expect(body.suggestions.some((s) => s.label.includes("Trends Mall"))).toBe(true);
     expect(body.suggestions.every((s) => !s.city.toLowerCase().includes("urban"))).toBe(true);
   });
+
+  it("uses Google Places API (New) with Essentials/Pro-only X-Goog-FieldMask when GOOGLE_MAPS_API_KEY is set", async () => {
+    process.env.GOOGLE_MAPS_API_KEY = "test-placeholder-key-not-real";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          places: [
+            {
+              id: "ChIJtest1",
+              displayName: { text: "Trends Mall" },
+              formattedAddress: "MG Road, Benz Circle, Vijayawada, 520010, India",
+              shortFormattedAddress: "Trends Mall, MG Road, Benz Circle",
+              location: { latitude: 16.4988, longitude: 80.654 },
+              addressComponents: [
+                { longText: "MG Road", types: ["route"] },
+                { longText: "Benz Circle", types: ["sublocality_level_1", "sublocality"] },
+                { longText: "Vijayawada", types: ["locality"] },
+                { longText: "520010", types: ["postal_code"] },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const res = await suggestAddress(
+      new Request("http://localhost/api/geocode/suggest?lat=16.5062&lng=80.6480&q=trends")
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      suggestions: Array<{ label: string; city: string; pincode: string }>;
+    };
+    expect(body.suggestions.length).toBe(1);
+    expect(body.suggestions[0].label).toContain("Trends Mall");
+    expect(body.suggestions[0].city).toBe("Vijayawada");
+    expect(body.suggestions[0].pincode).toBe("520010");
+
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toBe("https://places.googleapis.com/v1/places:searchText");
+    const headers = init?.headers as Record<string, string>;
+    expect(headers["X-Goog-FieldMask"]).toBe(
+      "places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.addressComponents,places.location"
+    );
+    expect(headers["X-Goog-FieldMask"]).not.toMatch(/rating|reviews|photos|openingHours|websiteUri/);
+  });
 });

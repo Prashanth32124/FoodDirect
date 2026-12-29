@@ -72,6 +72,9 @@ function dedupeJoin(parts: Array<string | undefined | null>): string {
   return out.join(", ");
 }
 
+const PLACES_V1_FIELD_MASK =
+  "places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.addressComponents,places.location";
+
 function pickGoogleComponent(
   components: Array<{ long_name?: string; short_name?: string; types?: string[] }> | undefined,
   types: string[]
@@ -84,6 +87,102 @@ function pickGoogleComponent(
     }
   }
   return "";
+}
+
+function pickGoogleComponentFromResults(
+  results: Array<{
+    address_components?: Array<{ long_name?: string; short_name?: string; types?: string[] }>;
+  }>,
+  types: string[]
+): string {
+  for (const r of results) {
+    const val = pickGoogleComponent(r.address_components, types);
+    if (val) return val;
+  }
+  return "";
+}
+
+interface PlacesV1AddressComponent {
+  longText?: string;
+  shortText?: string;
+  types?: string[];
+}
+
+interface PlacesV1Place {
+  id?: string;
+  displayName?: { text?: string };
+  formattedAddress?: string;
+  shortFormattedAddress?: string;
+  addressComponents?: PlacesV1AddressComponent[];
+  location?: { latitude?: number; longitude?: number };
+}
+
+function pickPlacesV1Component(
+  components: PlacesV1AddressComponent[] | undefined,
+  types: string[]
+): string {
+  if (!components) return "";
+  for (const t of types) {
+    const found = components.find((c) => Array.isArray(c.types) && c.types.includes(t));
+    if (found?.longText?.trim()) {
+      return stripZoneLabels(found.longText);
+    }
+  }
+  return "";
+}
+
+function mapPlacesV1ToSuggestion(
+  place: PlacesV1Place,
+  input: SuggestNearbyInput
+): AddressSuggestion {
+  const comps = place.addressComponents;
+  const displayName = stripZoneLabels(place.displayName?.text);
+  const subpremise = pickPlacesV1Component(comps, ["subpremise"]);
+  const streetNumber = pickPlacesV1Component(comps, ["street_number"]);
+  const premise = pickPlacesV1Component(comps, ["premise"]);
+  const poi = pickPlacesV1Component(comps, ["point_of_interest", "establishment"]);
+  const route = pickPlacesV1Component(comps, ["route"]);
+  const area = pickPlacesV1Component(comps, [
+    "sublocality_level_2",
+    "sublocality_level_1",
+    "neighborhood",
+    "sublocality",
+  ]);
+  const city = pickPlacesV1Component(comps, [
+    "locality",
+    "administrative_area_level_2",
+  ]);
+  const pincode = pickPlacesV1Component(comps, ["postal_code"])
+    .replace(/\D/g, "")
+    .slice(0, 6);
+
+  const buildingStreet = dedupeJoin([
+    displayName || premise || poi,
+    subpremise,
+    streetNumber,
+    route,
+  ]);
+  const landmark = displayName || poi || premise || route || area;
+  const areaLocality =
+    input.field === "area_locality" ? area || displayName : area || city;
+  const label =
+    stripZoneLabels(place.shortFormattedAddress) ||
+    stripZoneLabels(place.formattedAddress) ||
+    dedupeJoin([buildingStreet, areaLocality, city, pincode]);
+  const lat = place.location?.latitude;
+  const lng = place.location?.longitude;
+
+  return {
+    label,
+    building_street: buildingStreet || label,
+    landmark,
+    area_locality: areaLocality,
+    city,
+    pincode,
+    lat: typeof lat === "number" && Number.isFinite(lat) ? lat : input.lat,
+    lng: typeof lng === "number" && Number.isFinite(lng) ? lng : input.lng,
+    distance_m: null,
+  };
 }
 
 function dedupeAndRankSuggestions(
@@ -173,22 +272,35 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
         address_components?: Array<{ long_name?: string; short_name?: string; types?: string[] }>;
       }>;
     };
-    const first = data.status === "OK" ? data.results?.[0] : undefined;
+    const results = data.status === "OK" && Array.isArray(data.results) ? data.results : [];
+    const first = results[0];
     if (!first) return null;
 
-    const comps = first.address_components;
-    const house_number = pickGoogleComponent(comps, ["street_number", "subpremise"]);
-    const building = pickGoogleComponent(comps, ["premise", "establishment"]);
-    const road = pickGoogleComponent(comps, ["route"]);
-    const neighbourhood = pickGoogleComponent(comps, [
+    // Scan top results so exact Vijayawada premise / subpremise / POI / establishment names are preserved
+    const topResults = results.slice(0, 4);
+    const subpremise = pickGoogleComponentFromResults(topResults, ["subpremise"]);
+    const streetNumber = pickGoogleComponentFromResults(topResults, ["street_number"]);
+    const house_number = dedupeJoin([subpremise, streetNumber]);
+    const building = pickGoogleComponentFromResults(topResults, [
+      "premise",
+      "point_of_interest",
+      "establishment",
+    ]);
+    const road = pickGoogleComponentFromResults(topResults, ["route"]);
+    const neighbourhood = pickGoogleComponentFromResults(topResults, [
       "sublocality_level_2",
       "sublocality_level_1",
       "neighborhood",
       "sublocality",
     ]);
-    const city = pickGoogleComponent(comps, ["locality", "administrative_area_level_2"]);
-    const state = pickGoogleComponent(comps, ["administrative_area_level_1"]);
-    const postcode = pickGoogleComponent(comps, ["postal_code"]);
+    const city = pickGoogleComponentFromResults(topResults, [
+      "locality",
+      "administrative_area_level_2",
+    ]);
+    const state = pickGoogleComponentFromResults(topResults, [
+      "administrative_area_level_1",
+    ]);
+    const postcode = pickGoogleComponentFromResults(topResults, ["postal_code"]);
     const street = dedupeJoin([house_number, building, road]);
     const area = neighbourhood || city || "Current Location";
     const formattedAddress =
@@ -262,85 +374,64 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
     if (!key) return [];
 
     const trimmedQuery = input.query.trim();
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": key,
+      "X-Goog-FieldMask": PLACES_V1_FIELD_MASK,
+    };
+
     if (!trimmedQuery) {
-      // Nearby Places search around user's pin for quick one-tap chips
-      const url = `https://maps.googleapis.com/maps/api/place/nearbysearch/json?location=${encodeURIComponent(
-        `${input.lat},${input.lng}`
-      )}&rankby=distance&key=${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(4000),
+      // Places API (New): Nearby Search (Essentials/Pro field mask only — zero Enterprise fields)
+      const res = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          maxResultCount: MAX_SUGGESTIONS,
+          rankPreference: "DISTANCE",
+          languageCode: "en",
+          locationRestriction: {
+            circle: {
+              center: { latitude: input.lat, longitude: input.lng },
+              radius: 500,
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(4500),
         cache: "no-store",
       });
       if (!res.ok) return [];
-      const data = (await res.json()) as {
-        status?: string;
-        results?: Array<{
-          name?: string;
-          vicinity?: string;
-          geometry?: { location?: { lat?: number; lng?: number } };
-        }>;
-      };
-      if (data.status !== "OK" || !Array.isArray(data.results)) return [];
-      return data.results.slice(0, MAX_SUGGESTIONS).map((p) => {
-        const name = stripZoneLabels(p.name);
-        const vicinity = stripZoneLabels(p.vicinity);
-        const pLat = p.geometry?.location?.lat ?? input.lat;
-        const pLng = p.geometry?.location?.lng ?? input.lng;
-        return {
-          label: dedupeJoin([name, vicinity]),
-          building_street: name,
-          landmark: name,
-          area_locality: vicinity.split(",")[0]?.trim() ?? "",
-          city: "",
-          pincode: "",
-          lat: pLat,
-          lng: pLng,
-          distance_m: null,
-        };
-      });
+      const data = (await res.json()) as { places?: PlacesV1Place[] };
+      if (!Array.isArray(data.places)) return [];
+      return data.places
+        .slice(0, MAX_SUGGESTIONS)
+        .map((place) => mapPlacesV1ToSuggestion(place, input));
     }
 
-    // Location-biased Google Places Autocomplete
-    const url = `https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${encodeURIComponent(
-      trimmedQuery
-    )}&location=${encodeURIComponent(
-      `${input.lat},${input.lng}`
-    )}&radius=5000&components=country:in&language=en&key=${encodeURIComponent(key)}`;
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(4000),
+    // Places API (New): Text Search with location bias (Essentials/Pro field mask only)
+    const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        textQuery: trimmedQuery,
+        pageSize: MAX_SUGGESTIONS,
+        languageCode: "en",
+        regionCode: "IN",
+        locationBias: {
+          circle: {
+            center: { latitude: input.lat, longitude: input.lng },
+            radius: 5000,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(4500),
       cache: "no-store",
     });
     if (!res.ok) return [];
-    const data = (await res.json()) as {
-      status?: string;
-      predictions?: Array<{
-        description?: string;
-        structured_formatting?: {
-          main_text?: string;
-          secondary_text?: string;
-        };
-      }>;
-    };
-    if (data.status !== "OK" || !Array.isArray(data.predictions)) return [];
-
-    return data.predictions.slice(0, MAX_SUGGESTIONS).map((pred) => {
-      const main = stripZoneLabels(pred.structured_formatting?.main_text);
-      const secondary = stripZoneLabels(pred.structured_formatting?.secondary_text);
-      const parts = secondary.split(",").map((s) => stripZoneLabels(s)).filter(Boolean);
-      const area = parts[0] ?? "";
-      const city = parts[1] ?? "";
-      return {
-        label: stripZoneLabels(pred.description) || dedupeJoin([main, secondary]),
-        building_street: main,
-        landmark: main,
-        area_locality: input.field === "area_locality" ? main : area,
-        city,
-        pincode: "",
-        lat: input.lat,
-        lng: input.lng,
-        distance_m: null,
-      };
-    });
+    const data = (await res.json()) as { places?: PlacesV1Place[] };
+    if (!Array.isArray(data.places)) return [];
+    return data.places
+      .slice(0, MAX_SUGGESTIONS)
+      .map((place) => mapPlacesV1ToSuggestion(place, input));
   }
 }
 
