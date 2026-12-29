@@ -1,13 +1,20 @@
+import type { LocationSource } from "@/lib/delivery-address";
+
 export interface CustomerLocation {
   area: string;
   formattedAddress: string;
   street: string;
+  house_flat_no?: string;
+  building_street?: string;
+  area_locality?: string;
   city: string;
   state: string;
   pincode: string;
   landmark: string;
   lat: number;
   lng: number;
+  accuracy_m?: number | null;
+  location_source?: LocationSource;
   isGpsVerified: boolean;
   geocodeFailed?: boolean;
 }
@@ -35,6 +42,17 @@ export type GeoSuccessResult = {
   lng: number;
   accuracy?: number;
 };
+
+function stripZoneLabelsClient(value: string | undefined | null): string {
+  if (!value) return "";
+  return value
+    .replace(/\(\s*(?:urban|rural)\s*\)/gi, " ")
+    .replace(/\b(?:urban|rural)\b/gi, " ")
+    .replace(/\s*,\s*,+/g, ", ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;-]+|[\s,;-]+$/g, "")
+    .trim();
+}
 
 function mapGeoError(
   err: GeolocationPositionError,
@@ -65,7 +83,7 @@ function mapGeoError(
       message:
         context === "driver"
           ? "Couldn't get a fresh GPS fix. Turn on device location or tap Retry GPS."
-          : "Location detection timed out. Please try again or pick a nearby area below.",
+          : "Location detection timed out. Please try again or adjust the pin on the map below.",
     };
   }
   return {
@@ -87,9 +105,9 @@ function getPositionOnce(
 }
 
 /**
- * 2-step browser geolocation helper hardened for both mobile GPS and laptops:
- * Attempt 1: high accuracy (10s timeout, 30s cache or 0ms if freshOnly)
- * Attempt 2 (on TIMEOUT or POSITION_UNAVAILABLE): Wi-Fi / low accuracy (18s timeout)
+ * 2-step browser geolocation helper hardened for exact doorstep capture:
+ * Attempt 1: high accuracy (15s timeout, 0ms cache)
+ * Attempt 2 (on TIMEOUT or POSITION_UNAVAILABLE): Wi-Fi / network (15s timeout, 0ms cache)
  */
 export async function getCurrentPositionWithFallback(options?: {
   freshOnly?: boolean;
@@ -120,7 +138,6 @@ export async function getCurrentPositionWithFallback(options?: {
     };
   }
 
-  const freshOnly = Boolean(options?.freshOnly);
   const context = options?.context ?? "customer";
   const extractAccuracy = (pos: GeolocationPosition): number | undefined =>
     typeof pos.coords.accuracy === "number" &&
@@ -131,8 +148,8 @@ export async function getCurrentPositionWithFallback(options?: {
   try {
     const pos = await getPositionOnce({
       enableHighAccuracy: true,
-      timeout: 10_000,
-      maximumAge: freshOnly ? 0 : 30_000,
+      timeout: 15_000,
+      maximumAge: 0,
     });
     return {
       ok: true,
@@ -142,13 +159,12 @@ export async function getCurrentPositionWithFallback(options?: {
     };
   } catch (err) {
     const geoErr = err as GeolocationPositionError;
-    // Retry with Wi-Fi / network positioning on TIMEOUT (3) or POSITION_UNAVAILABLE (2)
     if (geoErr?.code === 2 || geoErr?.code === 3) {
       try {
         const pos = await getPositionOnce({
           enableHighAccuracy: false,
-          timeout: 18_000,
-          maximumAge: freshOnly ? 15_000 : 120_000,
+          timeout: 15_000,
+          maximumAge: 0,
         });
         return {
           ok: true,
@@ -164,13 +180,21 @@ export async function getCurrentPositionWithFallback(options?: {
   }
 }
 
-export async function detectPresentAddress(): Promise<
-  { ok: true; location: CustomerLocation } | GeoErrorResult
-> {
-  const posResult = await getCurrentPositionWithFallback();
-  if (!posResult.ok) return posResult;
-
-  const { lat, lng } = posResult;
+export async function reverseGeocodeInBrowser(
+  lat: number,
+  lng: number
+): Promise<{
+  house_number: string;
+  building: string;
+  road: string;
+  neighbourhood: string;
+  area: string;
+  formattedAddress: string;
+  street: string;
+  city: string;
+  state: string;
+  pincode: string;
+} | null> {
   try {
     const res = await fetch(
       `/api/geocode/reverse?lat=${encodeURIComponent(
@@ -178,50 +202,113 @@ export async function detectPresentAddress(): Promise<
       )}&lng=${encodeURIComponent(String(lng))}`,
       { cache: "no-store" }
     );
-    if (res.ok) {
-      const data = (await res.json()) as {
-        area?: string;
-        formattedAddress?: string;
-        street?: string;
-        city?: string;
-        state?: string;
-        pincode?: string;
-      };
-      if (data.formattedAddress?.trim()) {
-        return {
-          ok: true,
-          location: {
-            area: data.area?.trim() || data.city?.trim() || "Current Location",
-            formattedAddress: data.formattedAddress.trim(),
-            street: data.street?.trim() || "",
-            city: data.city?.trim() || "",
-            state: data.state?.trim() || "",
-            pincode: data.pincode?.trim() || "",
-            landmark: "",
-            lat,
-            lng,
-            isGpsVerified: true,
-            geocodeFailed: false,
-          },
-        };
-      }
-    }
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      house_number?: string;
+      building?: string;
+      road?: string;
+      neighbourhood?: string;
+      area?: string;
+      formattedAddress?: string;
+      street?: string;
+      city?: string;
+      state?: string;
+      pincode?: string;
+      postcode?: string;
+    };
+    const city = stripZoneLabelsClient(data.city);
+    const neighbourhood = stripZoneLabelsClient(data.neighbourhood);
+    const area = stripZoneLabelsClient(data.area) || neighbourhood || city;
+    const road = stripZoneLabelsClient(data.road);
+    const building = stripZoneLabelsClient(data.building);
+    const house_number = stripZoneLabelsClient(data.house_number);
+    const street =
+      stripZoneLabelsClient(data.street) ||
+      [building, road].filter(Boolean).join(", ");
+    const pincode = stripZoneLabelsClient(data.pincode || data.postcode);
+    const state = stripZoneLabelsClient(data.state);
+    const formattedAddress = stripZoneLabelsClient(data.formattedAddress);
+
+    return {
+      house_number,
+      building,
+      road,
+      neighbourhood,
+      area,
+      formattedAddress,
+      street,
+      city,
+      state,
+      pincode,
+    };
   } catch {
-    // Graceful fallback below preserving real coordinates
+    return null;
+  }
+}
+
+export async function detectPresentAddress(): Promise<
+  { ok: true; location: CustomerLocation } | GeoErrorResult
+> {
+  const posResult = await getCurrentPositionWithFallback({ freshOnly: true });
+  if (!posResult.ok) return posResult;
+
+  const { lat, lng, accuracy } = posResult;
+  const rev = await reverseGeocodeInBrowser(lat, lng);
+
+  if (rev && (rev.formattedAddress || rev.area || rev.city)) {
+    const buildingStreet = [rev.building, rev.road]
+      .filter(Boolean)
+      .join(", ")
+      .trim();
+    const areaLocality = rev.neighbourhood || rev.area || "";
+    const normalizedCity = rev.city.toLowerCase().includes("vijayawada")
+      ? "Vijayawada"
+      : rev.city;
+
+    return {
+      ok: true,
+      location: {
+        area: areaLocality || normalizedCity || "Pinned Location",
+        formattedAddress:
+          rev.formattedAddress ||
+          [buildingStreet, areaLocality, normalizedCity, rev.pincode]
+            .filter(Boolean)
+            .join(", "),
+        street: buildingStreet || rev.street,
+        house_flat_no: rev.house_number || "",
+        building_street: buildingStreet,
+        area_locality: areaLocality,
+        city: normalizedCity,
+        state: rev.state,
+        pincode: rev.pincode,
+        landmark: "",
+        lat,
+        lng,
+        accuracy_m: typeof accuracy === "number" ? accuracy : null,
+        location_source: "GPS",
+        isGpsVerified: true,
+        geocodeFailed: false,
+      },
+    };
   }
 
   return {
     ok: true,
     location: {
-      area: "Current Location",
-      formattedAddress: `Current Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      area: "Pinned Location",
+      formattedAddress: "",
       street: "",
+      house_flat_no: "",
+      building_street: "",
+      area_locality: "",
       city: "",
       state: "",
       pincode: "",
       landmark: "",
       lat,
       lng,
+      accuracy_m: typeof accuracy === "number" ? accuracy : null,
+      location_source: "GPS",
       isGpsVerified: true,
       geocodeFailed: true,
     },
@@ -229,12 +316,19 @@ export async function detectPresentAddress(): Promise<
 }
 
 export function composeFullAddress(loc: CustomerLocation): string {
-  const lm = loc.landmark?.trim();
-  const base = loc.formattedAddress?.trim();
-  if (lm && base && !base.toLowerCase().includes(lm.toLowerCase())) {
-    return `${lm}, ${base}`;
+  const parts = [
+    loc.house_flat_no?.trim() || "",
+    loc.building_street?.trim() || "",
+    loc.landmark?.trim() ? `Near ${loc.landmark.trim().replace(/^near\s+/i, "")}` : "",
+    loc.area_locality?.trim() || "",
+    loc.city?.trim()
+      ? `${stripZoneLabelsClient(loc.city)}${loc.pincode?.trim() ? ` - ${loc.pincode.trim()}` : ""}`
+      : "",
+  ].filter(Boolean);
+  if (parts.length > 0) {
+    return parts.join(", ");
   }
-  return base || lm || "";
+  return stripZoneLabelsClient(loc.formattedAddress);
 }
 
 export function loadSavedCustomerLocation(): CustomerLocation | null {
@@ -248,21 +342,50 @@ export function loadSavedCustomerLocation(): CustomerLocation | null {
       !Number.isFinite(parsed.lat) ||
       typeof parsed.lng !== "number" ||
       !Number.isFinite(parsed.lng) ||
-      typeof parsed.formattedAddress !== "string" ||
-      !parsed.formattedAddress.trim()
+      (Math.abs(parsed.lat) < 1e-6 && Math.abs(parsed.lng) < 1e-6)
     ) {
       return null;
     }
     return {
-      area: typeof parsed.area === "string" && parsed.area.trim() ? parsed.area : "Current Location",
-      formattedAddress: parsed.formattedAddress.trim(),
-      street: typeof parsed.street === "string" ? parsed.street : "",
-      city: typeof parsed.city === "string" ? parsed.city : "",
-      state: typeof parsed.state === "string" ? parsed.state : "",
+      area:
+        typeof parsed.area === "string" && parsed.area.trim()
+          ? stripZoneLabelsClient(parsed.area)
+          : "Pinned Location",
+      formattedAddress:
+        typeof parsed.formattedAddress === "string"
+          ? stripZoneLabelsClient(parsed.formattedAddress)
+          : "",
+      street:
+        typeof parsed.street === "string"
+          ? stripZoneLabelsClient(parsed.street)
+          : "",
+      house_flat_no:
+        typeof parsed.house_flat_no === "string" ? parsed.house_flat_no : "",
+      building_street:
+        typeof parsed.building_street === "string"
+          ? stripZoneLabelsClient(parsed.building_street)
+          : "",
+      area_locality:
+        typeof parsed.area_locality === "string"
+          ? stripZoneLabelsClient(parsed.area_locality)
+          : "",
+      city:
+        typeof parsed.city === "string"
+          ? stripZoneLabelsClient(parsed.city)
+          : "",
+      state:
+        typeof parsed.state === "string"
+          ? stripZoneLabelsClient(parsed.state)
+          : "",
       pincode: typeof parsed.pincode === "string" ? parsed.pincode : "",
       landmark: typeof parsed.landmark === "string" ? parsed.landmark : "",
       lat: parsed.lat,
       lng: parsed.lng,
+      accuracy_m:
+        typeof parsed.accuracy_m === "number" && Number.isFinite(parsed.accuracy_m)
+          ? parsed.accuracy_m
+          : null,
+      location_source: parsed.location_source === "GPS" ? "GPS" : "MAP_PIN",
       isGpsVerified: Boolean(parsed.isGpsVerified),
       geocodeFailed: Boolean(parsed.geocodeFailed),
     };

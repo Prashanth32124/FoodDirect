@@ -8,6 +8,7 @@ import {
   signInstamojoWebhook,
   verifyInstamojoWebhookMac,
 } from "@/lib/payments/provider";
+import { resetGeocodeCache } from "@/lib/geocode-cache";
 import { resetRateLimitStore } from "@/lib/rate-limit";
 
 const CUSTOMER = DEV_SEED_USERS.customer;
@@ -272,6 +273,7 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
 
   beforeEach(() => {
     resetRateLimitStore();
+    resetGeocodeCache();
     resetState();
     fetchSpy.mockReset();
     vi.stubEnv("NODE_ENV", "test");
@@ -540,8 +542,31 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
     w.cached_balance_paise = 5000;
 
     // 1. Order that succeeds via Instamojo Credit webhook
-    fetchSpy.mockResolvedValueOnce(
-      new Response(
+    fetchSpy.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+            address: { city: "Vijayawada", postcode: "520010" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: "16.4971",
+              lon: "80.656",
+              display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+              address: { city: "Vijayawada", postcode: "520010" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
         JSON.stringify({
           success: true,
           payment_request: {
@@ -551,8 +576,8 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
           },
         }),
         { status: 201 }
-      )
-    );
+      );
+    });
 
     const okOrderRes = await createOrder(
       new Request("https://food-direct-rosy.vercel.app/api/orders/create", {
@@ -562,8 +587,15 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: ITEM_ID, qty: 1 }],
           delivery_address: "MG Road, Benz Circle, Vijayawada",
+          house_flat_no: "Flat 302",
+          building_street: "Sri Sai Residency, MG Road",
+          landmark: "Opposite Joyalukkas",
+          area_locality: "Benz Circle",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: 16.4971,
           delivery_lng: 80.656,
+          location_source: "GPS",
           use_wallet: true,
         }),
       })
@@ -597,8 +629,31 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
 
     // 2. Order that fails via Instamojo Failed webhook -> releases wallet hold
     w.cached_balance_paise = 3000;
-    fetchSpy.mockResolvedValueOnce(
-      new Response(
+    fetchSpy.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+            address: { city: "Vijayawada", postcode: "520010" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: "16.4971",
+              lon: "80.656",
+              display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+              address: { city: "Vijayawada", postcode: "520010" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
         JSON.stringify({
           success: true,
           payment_request: {
@@ -608,8 +663,8 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
           },
         }),
         { status: 201 }
-      )
-    );
+      );
+    });
 
     const failOrderRes = await createOrder(
       new Request("https://food-direct-rosy.vercel.app/api/orders/create", {
@@ -619,8 +674,15 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: ITEM_ID, qty: 1 }],
           delivery_address: "MG Road, Benz Circle, Vijayawada",
+          house_flat_no: "Flat 302",
+          building_street: "Sri Sai Residency, MG Road",
+          landmark: "Opposite Joyalukkas",
+          area_locality: "Benz Circle",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: 16.4971,
           delivery_lng: 80.656,
+          location_source: "GPS",
           use_wallet: true,
         }),
       })

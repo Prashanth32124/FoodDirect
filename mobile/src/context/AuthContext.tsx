@@ -185,6 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!active) return;
 
           if (
+            event === "INITIAL_SESSION" ||
             event === "SIGNED_IN" ||
             event === "TOKEN_REFRESHED" ||
             event === "USER_UPDATED"
@@ -236,16 +237,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             data: { session },
           } = await supabase.auth.getSession();
 
-          if (session?.access_token) {
-            setApiAccessToken(session.access_token);
+          let accessToken = session?.access_token ?? null;
+          if (
+            session &&
+            typeof session.expires_at === "number" &&
+            session.expires_at * 1000 <= Date.now() + 60_000
+          ) {
+            const { data: refreshed } = await supabase.auth
+              .refreshSession()
+              .catch(() => ({ data: { session: null } }));
+            if (refreshed.session?.access_token) {
+              accessToken = refreshed.session.access_token;
+            }
+          }
+
+          if (accessToken) {
+            setApiAccessToken(accessToken);
             try {
               const me = await apiGet("/api/me", { schema: meResponseSchema });
               if (active) {
                 setUser(me.user);
                 setWallet(me.wallet);
               }
-            } catch {
-              setApiAccessToken(null);
+            } catch (err) {
+              if (
+                err instanceof ApiError &&
+                (err.status === 401 || err.status === 403)
+              ) {
+                setApiAccessToken(null);
+              }
             }
           }
         }

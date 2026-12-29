@@ -1,12 +1,25 @@
 export interface CachedGeocodeResult {
+  house_number: string;
+  building: string;
+  road: string;
+  neighbourhood: string;
   area: string;
   formattedAddress: string;
   street: string;
   city: string;
   state: string;
+  postcode: string;
   pincode: string;
   lat: number;
   lng: number;
+}
+
+export interface CachedForwardGeocodeResult {
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  city: string;
+  pincode: string;
 }
 
 const GEOCODE_CACHE_TTL_MS = 5 * 60_000;
@@ -17,8 +30,31 @@ const cache = new Map<
   { data: CachedGeocodeResult; expiresAt: number }
 >();
 
+const forwardCache = new Map<
+  string,
+  { data: CachedForwardGeocodeResult; expiresAt: number }
+>();
+
 export function buildGeocodeCacheKey(lat: number, lng: number): string {
   return `${lat.toFixed(4)},${lng.toFixed(4)}`;
+}
+
+export function buildForwardGeocodeCacheKey(query: string): string {
+  return query.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function pruneCache<T>(map: Map<string, { data: T; expiresAt: number }>): void {
+  const nowMs = Date.now();
+  if (map.size < GEOCODE_CACHE_MAX_ENTRIES) return;
+  for (const [k, entry] of map.entries()) {
+    if (entry.expiresAt <= nowMs) {
+      map.delete(k);
+    }
+  }
+  if (map.size >= GEOCODE_CACHE_MAX_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey) map.delete(oldestKey);
+  }
 }
 
 export function getCachedGeocode(
@@ -40,24 +76,41 @@ export function setCachedGeocode(
   lng: number,
   data: CachedGeocodeResult
 ): void {
-  const nowMs = Date.now();
-  if (cache.size >= GEOCODE_CACHE_MAX_ENTRIES) {
-    for (const [k, entry] of cache.entries()) {
-      if (entry.expiresAt <= nowMs) {
-        cache.delete(k);
-      }
-    }
-    if (cache.size >= GEOCODE_CACHE_MAX_ENTRIES) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey) cache.delete(oldestKey);
-    }
-  }
+  pruneCache(cache);
   cache.set(buildGeocodeCacheKey(lat, lng), {
     data,
-    expiresAt: nowMs + GEOCODE_CACHE_TTL_MS,
+    expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
+  });
+}
+
+export function getCachedForwardGeocode(
+  query: string
+): CachedForwardGeocodeResult | null {
+  const key = buildForwardGeocodeCacheKey(query);
+  if (!key) return null;
+  const entry = forwardCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    forwardCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+export function setCachedForwardGeocode(
+  query: string,
+  data: CachedForwardGeocodeResult
+): void {
+  const key = buildForwardGeocodeCacheKey(query);
+  if (!key) return;
+  pruneCache(forwardCache);
+  forwardCache.set(key, {
+    data,
+    expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS,
   });
 }
 
 export function resetGeocodeCache(): void {
   cache.clear();
+  forwardCache.clear();
 }

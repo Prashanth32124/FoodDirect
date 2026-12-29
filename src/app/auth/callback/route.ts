@@ -66,6 +66,7 @@ function redirectWithCookies(
     res.cookies.delete(DEV_SESSION_COOKIE);
   }
   res.cookies.delete(OAUTH_NEXT_COOKIE);
+  res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
   return res;
 }
 
@@ -117,7 +118,7 @@ export async function GET(request: NextRequest) {
     return redirectOAuthFailure(request, "supabase_not_configured");
   }
 
-  const pendingCookies: PendingCookie[] = [];
+  const pendingCookies = new Map<string, PendingCookie>();
 
   try {
     const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
@@ -127,7 +128,8 @@ export async function GET(request: NextRequest) {
         },
         setAll(cookiesToSet) {
           for (const cookie of cookiesToSet) {
-            pendingCookies.push(cookie);
+            request.cookies.set(cookie.name, cookie.value);
+            pendingCookies.set(cookie.name, cookie);
           }
         },
       },
@@ -142,7 +144,7 @@ export async function GET(request: NextRequest) {
         code: (exchangeError as { code?: string }).code ?? null,
         status: (exchangeError as { status?: number }).status ?? null,
       });
-      return redirectOAuthFailure(request, "exchange_failed", pendingCookies);
+      return redirectOAuthFailure(request, "exchange_failed", [...pendingCookies.values()]);
     }
 
     const {
@@ -154,7 +156,7 @@ export async function GET(request: NextRequest) {
       console.error("[auth/callback] user_fetch_failed", {
         message: userError?.message ?? "No user returned after exchange",
       });
-      return redirectOAuthFailure(request, "user_fetch_failed", pendingCookies);
+      return redirectOAuthFailure(request, "user_fetch_failed", [...pendingCookies.values()]);
     }
 
     let destination = nextPath;
@@ -188,7 +190,7 @@ export async function GET(request: NextRequest) {
         return redirectOAuthFailure(
           request,
           "profile_sync_failed",
-          pendingCookies
+          [...pendingCookies.values()]
         );
       }
 
@@ -197,7 +199,7 @@ export async function GET(request: NextRequest) {
         return redirectWithCookies(
           request,
           "/login?error=account_disabled",
-          pendingCookies,
+          [...pendingCookies.values()],
           true
         );
       }
@@ -244,11 +246,11 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return redirectWithCookies(request, destination, pendingCookies, true);
+    return redirectWithCookies(request, destination, [...pendingCookies.values()], true);
   } catch (err) {
     console.error("[auth/callback] unexpected_error", {
       message: err instanceof Error ? err.message : String(err),
     });
-    return redirectOAuthFailure(request, "unexpected_error", pendingCookies);
+    return redirectOAuthFailure(request, "unexpected_error", [...pendingCookies.values()]);
   }
 }

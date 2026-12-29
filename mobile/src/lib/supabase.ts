@@ -2,6 +2,7 @@ import "react-native-url-polyfill/auto";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
+import { AppState, type AppStateStatus } from "react-native";
 
 /**
  * Android's Keystore-backed expo-secure-store enforces a ~2,048-byte limit per key.
@@ -126,6 +127,7 @@ export const ChunkedSecureStoreAdapter = {
 };
 
 let supabaseInstance: SupabaseClient | null = null;
+let appStateListenerRegistered = false;
 
 /**
  * Returns the lazily initialized public Supabase client for the mobile app.
@@ -154,6 +156,18 @@ export function getSupabaseClient(): SupabaseClient {
       detectSessionInUrl: false,
     },
   });
+
+  if (!appStateListenerRegistered && typeof AppState?.addEventListener === "function") {
+    appStateListenerRegistered = true;
+    AppState.addEventListener("change", (state: AppStateStatus) => {
+      if (!supabaseInstance) return;
+      if (state === "active") {
+        void supabaseInstance.auth.startAutoRefresh();
+      } else {
+        void supabaseInstance.auth.stopAutoRefresh();
+      }
+    });
+  }
 
   return supabaseInstance;
 }

@@ -1,12 +1,28 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Loader2, MessageCircle, ShieldCheck } from "lucide-react";
 import { getPortalPathForRole } from "@/lib/phone";
 import { createClient } from "@/lib/supabase/client";
 
 const OAUTH_NEXT_COOKIE = "fd_oauth_next";
+
+function resolveSafeNextPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed === "/login" ||
+    trimmed.startsWith("/login?") ||
+    trimmed.startsWith("/login/") ||
+    trimmed === "/auth/callback" ||
+    trimmed.startsWith("/auth/callback?")
+  ) {
+    return "/app";
+  }
+  return trimmed;
+}
 
 interface LoginClientProps {
   devBypassEnabled: boolean;
@@ -64,7 +80,46 @@ export function LoginClient({
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialError);
 
-  const destinationLabel = getNextDestinationLabel(nextPath);
+  const safeNextPath = resolveSafeNextPath(nextPath);
+  const destinationLabel = getNextDestinationLabel(safeNextPath);
+
+  // Re-check auth on mount and on bfcache restore (`pageshow`) so signed-in
+  // users pressing Back never get stuck viewing a cached /login snapshot.
+  useEffect(() => {
+    let active = true;
+
+    const redirectIfAuthenticated = async () => {
+      try {
+        const res = await fetch("/api/me", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!active || !res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          user?: { is_active?: boolean };
+        } | null;
+        if (data?.user && data.user.is_active !== false) {
+          window.location.replace(safeNextPath);
+        }
+      } catch {
+        // Stay on /login if network check fails
+      }
+    };
+
+    void redirectIfAuthenticated();
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void redirectIfAuthenticated();
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+
+    return () => {
+      active = false;
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, [safeNextPath]);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -80,20 +135,29 @@ export function LoginClient({
 
       // Preserve ?next= in a short-lived cookie so Supabase's exact
       // /auth/callback redirect URL allowlist never fails.
-      if (nextPath.startsWith("/") && !nextPath.startsWith("//")) {
-        document.cookie = `${OAUTH_NEXT_COOKIE}=${encodeURIComponent(nextPath)}; path=/; max-age=600; samesite=lax`;
+      if (safeNextPath.startsWith("/") && !safeNextPath.startsWith("//")) {
+        document.cookie = `${OAUTH_NEXT_COOKIE}=${encodeURIComponent(safeNextPath)}; path=/; max-age=600; samesite=lax`;
       }
 
       const supabase = createClient();
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+      const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
           redirectTo: `${window.location.origin}/auth/callback`,
+          skipBrowserRedirect: true,
         },
       });
 
       if (oauthError) {
         setError(oauthError.message);
+        setLoadingAction(null);
+        return;
+      }
+
+      if (data?.url) {
+        window.location.replace(data.url);
+      } else {
+        setError("Google sign-in URL could not be generated. Please try again.");
         setLoadingAction(null);
       }
     } catch (err) {
@@ -134,19 +198,19 @@ export function LoginClient({
 
       const roleHome = getPortalPathForRole(role);
       const isPartnerNext =
-        nextPath === "/driver" ||
-        nextPath.startsWith("/driver/") ||
-        nextPath === "/merchant" ||
-        nextPath.startsWith("/merchant/");
+        safeNextPath === "/driver" ||
+        safeNextPath.startsWith("/driver/") ||
+        safeNextPath === "/merchant" ||
+        safeNextPath.startsWith("/merchant/");
       const target =
-        role === "admin" && nextPath.startsWith("/admin")
-          ? nextPath
+        role === "admin" && safeNextPath.startsWith("/admin")
+          ? safeNextPath
           : isPartnerNext
-            ? nextPath
-            : nextPath.startsWith(roleHome)
-              ? nextPath
+            ? safeNextPath
+            : safeNextPath.startsWith(roleHome)
+              ? safeNextPath
               : roleHome;
-      window.location.assign(target);
+      window.location.replace(target);
     } catch {
       setError("Network error while calling /api/auth/dev-login.");
     } finally {

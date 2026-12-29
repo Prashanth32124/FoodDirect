@@ -492,6 +492,38 @@ async function assertDayReconciled(todayIst: string) {
 describe("Full-lifecycle multi-route integration suite", () => {
   beforeEach(() => {
     resetRateLimitStore();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "Tikkle Road, Labbipet, Vijayawada, Andhra Pradesh, 520010",
+            address: {
+              road: "Tikkle Road",
+              neighbourhood: "Labbipet",
+              city: "Vijayawada",
+              state: "Andhra Pradesh",
+              postcode: "520010",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: String(DROP_LAT),
+              lon: String(DROP_LNG),
+              display_name: "Tikkle Road, Labbipet, Vijayawada, 520010",
+              address: { city: "Vijayawada", postcode: "520010" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not mocked", { status: 503 });
+    });
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "integration-test-dev-secret-1234567890");
@@ -511,6 +543,7 @@ describe("Full-lifecycle multi-route integration suite", () => {
 
   afterEach(() => {
     resetRateLimitStore();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 
@@ -565,8 +598,15 @@ describe("Full-lifecycle multi-route integration suite", () => {
             { menu_item_id: MENU_IDLI, qty: 1 },
           ],
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: true,
         }),
       })
@@ -732,8 +772,15 @@ describe("Full-lifecycle multi-route integration suite", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: MENU_DOSA, qty: 2 }],
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: false,
         }),
       })
@@ -819,8 +866,15 @@ describe("Full-lifecycle multi-route integration suite", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: MENU_DOSA, qty: 2 }],
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: false,
         }),
       })

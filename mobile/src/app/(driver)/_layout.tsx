@@ -10,6 +10,7 @@ import {
   DriverActiveOrderProvider,
   useDriverActiveOrder,
 } from "@/context/DriverActiveOrderContext";
+import { usePreventAuthBack } from "@/hooks/usePreventAuthBack";
 import { COLORS } from "@/lib/theme";
 
 function DriverHeaderRight() {
@@ -24,6 +25,7 @@ export default function DriverLayout() {
   const insets = useSafeAreaInsets();
   const { user, isLoading, isAuthenticated } = useAuth();
   const bottomPadding = Math.max(insets.bottom, 8);
+  usePreventAuthBack();
 
   if (isLoading) {
     return (

@@ -1,14 +1,18 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeft, BadgeCheck, MapPin, Zap } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
 import { isDevAuthBypassAllowed } from "@/lib/dev-session";
+import { getServerSessionUser } from "@/lib/server-auth";
 import { FSSAI_REG_NO } from "@/lib/support-constants";
 import { LoginClient } from "./login-client";
 
 export const metadata: Metadata = {
   title: "Log in or Sign up",
 };
+
+export const dynamic = "force-dynamic";
 
 interface LoginPageProps {
   searchParams: Promise<{
@@ -37,9 +41,21 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
   const rawNext = params.next;
   const nextPath =
-    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
+    rawNext &&
+    rawNext.startsWith("/") &&
+    !rawNext.startsWith("//") &&
+    rawNext !== "/login" &&
+    !rawNext.startsWith("/login?") &&
+    !rawNext.startsWith("/login/") &&
+    rawNext !== "/auth/callback" &&
+    !rawNext.startsWith("/auth/callback?")
       ? rawNext
       : "/app";
+
+  const existingUser = await getServerSessionUser();
+  if (existingUser && existingUser.is_active) {
+    redirect(nextPath);
+  }
 
   const initialError =
     params.error === "account_disabled"

@@ -4,10 +4,12 @@ import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
 import { RoleHeaderRight } from "@/components/RoleHeaderRight";
 import { useAuth } from "@/context/AuthContext";
+import { usePreventAuthBack } from "@/hooks/usePreventAuthBack";
 import { COLORS } from "@/lib/theme";
 
 export default function MerchantLayout() {
   const { user, isLoading, isAuthenticated } = useAuth();
+  usePreventAuthBack();
 
   if (isLoading) {
     return (

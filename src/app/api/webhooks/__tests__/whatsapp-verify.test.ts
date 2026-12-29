@@ -443,8 +443,15 @@ describe("Reverse WhatsApp Verification & Checkout Guard", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: ITEM_ID, qty: 1 }],
           delivery_address: "MG Road, Benz Circle, Vijayawada",
+          house_flat_no: "Flat 302",
+          building_street: "Sri Sai Residency, MG Road",
+          landmark: "Opposite Joyalukkas",
+          area_locality: "Benz Circle",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: 16.4975,
           delivery_lng: 80.656,
+          location_source: "GPS",
           use_wallet: true,
         }),
       })
@@ -548,7 +555,29 @@ describe("Reverse WhatsApp Verification & Checkout Guard", () => {
     expect(replayRes.status).toBe(200);
     expect(db.users.get(GOOGLE_USER.id)?.phone).toBe("+919111222333");
 
-    // 4. Checkout NOW succeeds with 201!
+    // 4. Checkout NOW succeeds with 201 (allow geocoder fetch without triggering Graph API)!
+    fetchSpy.mockImplementationOnce(async () =>
+      new Response(
+        JSON.stringify({
+          display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+          address: { city: "Vijayawada", postcode: "520010" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    fetchSpy.mockImplementationOnce(async () =>
+      new Response(
+        JSON.stringify([
+          {
+            lat: "16.4976",
+            lon: "80.6561",
+            display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+            address: { city: "Vijayawada", postcode: "520010" },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
     const okCheckout = await createOrder(
       new Request("http://localhost/api/orders/create", {
         method: "POST",
@@ -557,8 +586,15 @@ describe("Reverse WhatsApp Verification & Checkout Guard", () => {
           restaurant_id: REST_ID,
           items: [{ menu_item_id: ITEM_ID, qty: 1 }],
           delivery_address: "MG Road, Benz Circle, Vijayawada",
+          house_flat_no: "Flat 302",
+          building_street: "Sri Sai Residency, MG Road",
+          landmark: "Opposite Joyalukkas",
+          area_locality: "Benz Circle",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: 16.4975,
           delivery_lng: 80.656,
+          location_source: "GPS",
           use_wallet: true,
         }),
       })

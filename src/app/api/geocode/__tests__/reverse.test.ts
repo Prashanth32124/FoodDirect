@@ -13,10 +13,11 @@ describe("GET /api/geocode/reverse", () => {
     vi.restoreAllMocks();
   });
 
-  it("rejects missing or out-of-range coordinates with 400 INVALID_COORDS", async () => {
+  it("rejects missing, (0,0), or out-of-range coordinates with 400 INVALID_COORDS", async () => {
     const cases = [
       "http://localhost/api/geocode/reverse",
       "http://localhost/api/geocode/reverse?lat=16.5",
+      "http://localhost/api/geocode/reverse?lat=0&lng=0",
       "http://localhost/api/geocode/reverse?lat=abc&lng=80.6",
       "http://localhost/api/geocode/reverse?lat=91&lng=80.6",
       "http://localhost/api/geocode/reverse?lat=16.5&lng=181",
@@ -30,15 +31,18 @@ describe("GET /api/geocode/reverse", () => {
     }
   });
 
-  it("returns clean structured address from Nominatim with required headers", async () => {
+  it("returns clean structured address from Nominatim with zoom=18, building, and strips urban/rural labels", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          display_name: "MG Road, Benz Circle, Vijayawada, Andhra Pradesh, 520010, India",
+          display_name:
+            "40-1-12, Sri Sai Towers, MG Road, Benz Circle, Vijayawada (Urban), Andhra Pradesh, 520010, India",
           address: {
+            house_number: "40-1-12",
+            building: "Sri Sai Towers",
             road: "MG Road",
             suburb: "Benz Circle",
-            city: "Vijayawada",
+            city: "Vijayawada (Urban)",
             state: "Andhra Pradesh",
             postcode: "520010",
           },
@@ -53,11 +57,17 @@ describe("GET /api/geocode/reverse", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toEqual({
+      house_number: "40-1-12",
+      building: "Sri Sai Towers",
+      road: "MG Road",
+      neighbourhood: "Benz Circle",
       area: "Benz Circle",
-      formattedAddress: "MG Road, Benz Circle, Vijayawada, Andhra Pradesh, 520010",
-      street: "MG Road",
+      formattedAddress:
+        "40-1-12 Sri Sai Towers MG Road, Benz Circle, Vijayawada, Andhra Pradesh, 520010",
+      street: "40-1-12 Sri Sai Towers MG Road",
       city: "Vijayawada",
       state: "Andhra Pradesh",
+      postcode: "520010",
       pincode: "520010",
       lat: 16.5062,
       lng: 80.648,
@@ -66,6 +76,8 @@ describe("GET /api/geocode/reverse", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [calledUrl, init] = fetchMock.mock.calls[0];
     expect(String(calledUrl)).toContain("nominatim.openstreetmap.org/reverse");
+    expect(String(calledUrl)).toContain("zoom=18");
+    expect(String(calledUrl)).toContain("addressdetails=1");
     const headers = init?.headers as Record<string, string>;
     expect(headers["User-Agent"]).toBe(
       "FoodDirect/1.0 (https://food-direct-rosy.vercel.app)"
@@ -81,7 +93,7 @@ describe("GET /api/geocode/reverse", () => {
         new Response(
           JSON.stringify({
             locality: "Labbipet",
-            city: "Vijayawada",
+            city: "Vijayawada (Rural)",
             principalSubdivision: "Andhra Pradesh",
             postcode: "520010",
           }),
@@ -95,11 +107,16 @@ describe("GET /api/geocode/reverse", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toEqual({
+      house_number: "",
+      building: "",
+      road: "",
+      neighbourhood: "Labbipet",
       area: "Labbipet",
       formattedAddress: "Labbipet, Vijayawada, Andhra Pradesh, 520010",
       street: "",
       city: "Vijayawada",
       state: "Andhra Pradesh",
+      postcode: "520010",
       pincode: "520010",
       lat: 16.5018,
       lng: 80.6485,

@@ -155,7 +155,10 @@ export default function CustomerHomeScreen() {
           <View style={styles.flex}>
             <Text style={styles.locationLabel}>{deliveryLocation.label}</Text>
             <Text style={styles.locationAddress} numberOfLines={1}>
-              {deliveryLocation.address}
+              {deliveryLocation.building_street ||
+                deliveryLocation.area_locality ||
+                deliveryLocation.city ||
+                "Set exact doorstep address"}
             </Text>
           </View>
           <Text style={styles.changeLink}>Change</Text>
@@ -403,7 +406,9 @@ export default function CustomerHomeScreen() {
                     />
                     <View style={styles.flex}>
                       <Text style={styles.presetLabel}>{preset.label}</Text>
-                      <Text style={styles.presetAddress}>{preset.address}</Text>
+                      <Text style={styles.presetAddress}>
+                        {preset.area_locality}, {preset.city}
+                      </Text>
                     </View>
                   </Pressable>
                 );

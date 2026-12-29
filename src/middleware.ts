@@ -1,4 +1,4 @@
-import { createServerClient } from "@supabase/ssr";
+import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import {
@@ -22,11 +22,19 @@ const ROLE_PRIORITY: Record<UserRole, number> = {
   customer: 1,
 };
 
+const NO_STORE_CACHE_CONTROL = "no-store, no-cache, must-revalidate, private";
+
 interface MiddlewareProfile {
   phone?: string;
   role: UserRole;
   is_active: boolean;
   admin_role?: AdminRole | null;
+}
+
+interface SyncedCookie {
+  name: string;
+  value: string;
+  options?: CookieOptions;
 }
 
 function getRouteRequirement(pathname: string): "admin" | "auth" | null {
@@ -38,6 +46,48 @@ function getRouteRequirement(pathname: string): "admin" | "auth" | null {
     return "auth";
   }
   return null;
+}
+
+function resolveSafeNextPath(raw: string | null | undefined): string {
+  if (!raw) return "/app";
+  let candidate = raw;
+  try {
+    candidate = decodeURIComponent(raw);
+  } catch {
+    candidate = raw;
+  }
+  const trimmed = candidate.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed === "/login" ||
+    trimmed.startsWith("/login?") ||
+    trimmed.startsWith("/login/") ||
+    trimmed === "/auth/callback" ||
+    trimmed.startsWith("/auth/callback?")
+  ) {
+    return "/app";
+  }
+  return trimmed;
+}
+
+function buildRedirectUrl(
+  request: NextRequest,
+  pathnameAndSearch: string
+): URL {
+  const fallback = request.nextUrl.clone();
+  const hostHeader =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim();
+
+  if (hostHeader && /^[A-Za-z0-9.:\[\]-]+$/.test(hostHeader)) {
+    const proto =
+      request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+      fallback.protocol.replace(":", "");
+    return new URL(`${proto}://${hostHeader}${pathnameAndSearch}`);
+  }
+
+  return new URL(pathnameAndSearch, fallback.origin);
 }
 
 function pickBestProfile(rows: MiddlewareProfile[]): MiddlewareProfile | null {
@@ -62,13 +112,63 @@ function pickBestProfile(rows: MiddlewareProfile[]): MiddlewareProfile | null {
 
 function copyCookies(source: NextResponse, target: NextResponse): NextResponse {
   source.cookies.getAll().forEach((cookie) => {
-    target.cookies.set(cookie);
+    const { name, value, ...options } = cookie;
+    target.cookies.set(name, value, options);
   });
   return target;
 }
 
+async function lookupAuthoritativeProfile(
+  lookupClient: ReturnType<typeof createSupabaseClient> | ReturnType<typeof createServerClient>,
+  user: { id: string; phone?: string; email?: string; email_confirmed_at?: string | null; confirmed_at?: string | null; user_metadata?: Record<string, unknown>; app_metadata?: Record<string, unknown>; identities?: Array<{ provider?: string }> }
+): Promise<MiddlewareProfile | null> {
+  let authoritative: MiddlewareProfile | null = null;
+
+  if (user.phone?.trim()) {
+    const candidates = buildPhoneLookupCandidates(user.phone);
+    if (candidates.length > 0) {
+      const { data: phoneProfiles } = await lookupClient
+        .from("users")
+        .select("phone, role, is_active, admin_role")
+        .in("phone", candidates);
+
+      authoritative = pickBestProfile(
+        (phoneProfiles ?? []) as MiddlewareProfile[]
+      );
+    }
+  }
+
+  if (!authoritative && isSupabaseEmailVerified(user)) {
+    const verifiedEmail = normalizeEmail(user.email);
+    if (verifiedEmail) {
+      const { data: emailProfiles } = await lookupClient
+        .from("users")
+        .select("phone, role, is_active, admin_role")
+        .eq("email", verifiedEmail);
+
+      authoritative = pickBestProfile(
+        (emailProfiles ?? []) as MiddlewareProfile[]
+      );
+    }
+  }
+
+  if (!authoritative) {
+    const { data: profile } = await lookupClient
+      .from("users")
+      .select("phone, role, is_active, admin_role")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    authoritative = (profile as MiddlewareProfile | null) ?? null;
+  }
+
+  return authoritative;
+}
+
 export async function middleware(request: NextRequest) {
-  const requirement = getRouteRequirement(request.nextUrl.pathname);
+  const pathname = request.nextUrl.pathname;
+  const isLoginPath = pathname === "/login";
+  const requirement = getRouteRequirement(pathname);
 
   let accountDisabled = false;
   let hasValidDevSession = false;
@@ -80,11 +180,19 @@ export async function middleware(request: NextRequest) {
       const payload = await verifyDevSessionToken(devCookie);
       if (payload) {
         hasValidDevSession = true;
-        if (!requirement) {
-          return NextResponse.next({ request });
-        }
         if (!payload.is_active) {
           accountDisabled = true;
+        } else if (isLoginPath) {
+          const target = resolveSafeNextPath(
+            request.nextUrl.searchParams.get("next")
+          );
+          const redirectRes = NextResponse.redirect(
+            buildRedirectUrl(request, target)
+          );
+          redirectRes.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+          return redirectRes;
+        } else if (!requirement) {
+          return NextResponse.next({ request });
         } else if (
           requirement === "auth" ||
           isAdminRole(payload.admin_role) ||
@@ -102,17 +210,20 @@ export async function middleware(request: NextRequest) {
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (supabaseUrl && supabaseAnonKey && !hasValidDevSession && !accountDisabled) {
+    const syncedCookies = new Map<string, SyncedCookie>();
+
     const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => {
+          cookiesToSet.forEach(({ name, value, options }) => {
             request.cookies.set(name, value);
+            syncedCookies.set(name, { name, value, options });
           });
           response = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) => {
+          syncedCookies.forEach(({ name, value, options }) => {
             response.cookies.set(name, value, options);
           });
         },
@@ -122,6 +233,41 @@ export async function middleware(request: NextRequest) {
     const {
       data: { user },
     } = await supabase.auth.getUser();
+
+    if (isLoginPath) {
+      if (user) {
+        const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        const lookupClient = serviceRoleKey
+          ? createSupabaseClient(supabaseUrl, serviceRoleKey, {
+              auth: { autoRefreshToken: false, persistSession: false },
+            })
+          : supabase;
+
+        const authoritative = await lookupAuthoritativeProfile(
+          lookupClient,
+          user
+        );
+
+        if (authoritative && !authoritative.is_active) {
+          accountDisabled = true;
+          response.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+          return response;
+        }
+
+        const target = resolveSafeNextPath(
+          request.nextUrl.searchParams.get("next")
+        );
+        const redirectRes = copyCookies(
+          response,
+          NextResponse.redirect(buildRedirectUrl(request, target))
+        );
+        redirectRes.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+        return redirectRes;
+      }
+
+      response.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+      return response;
+    }
 
     if (!requirement) {
       return response;
@@ -135,31 +281,10 @@ export async function middleware(request: NextRequest) {
           })
         : supabase;
 
-      let authoritative: MiddlewareProfile | null = null;
-
-      if (user.phone?.trim()) {
-        const candidates = buildPhoneLookupCandidates(user.phone);
-        if (candidates.length > 0) {
-          const { data: phoneProfiles } = await lookupClient
-            .from("users")
-            .select("phone, role, is_active, admin_role")
-            .in("phone", candidates);
-
-          authoritative = pickBestProfile(
-            (phoneProfiles ?? []) as MiddlewareProfile[]
-          );
-        }
-      }
-
-      if (!authoritative) {
-        const { data: profile } = await lookupClient
-          .from("users")
-          .select("phone, role, is_active, admin_role")
-          .eq("id", user.id)
-          .maybeSingle();
-
-        authoritative = (profile as MiddlewareProfile | null) ?? null;
-      }
+      const authoritative = await lookupAuthoritativeProfile(
+        lookupClient,
+        user
+      );
 
       if (authoritative && !authoritative.is_active) {
         accountDisabled = true;
@@ -192,31 +317,30 @@ export async function middleware(request: NextRequest) {
     }
   }
 
+  if (isLoginPath) {
+    response.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+    return response;
+  }
+
   if (!requirement) {
     return response;
   }
 
   const loginUrl = request.nextUrl.clone();
   loginUrl.pathname = "/login";
-  loginUrl.searchParams.set("next", request.nextUrl.pathname);
+  loginUrl.searchParams.set("next", pathname);
   if (accountDisabled) {
     loginUrl.searchParams.set("error", "account_disabled");
   }
 
-  const hostHeader =
-    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
-    request.headers.get("host")?.trim();
-  const redirectTarget =
-    hostHeader && /^[A-Za-z0-9.:\[\]-]+$/.test(hostHeader)
-      ? new URL(
-          `${
-            request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
-            loginUrl.protocol.replace(":", "")
-          }://${hostHeader}${loginUrl.pathname}${loginUrl.search}`
-        )
-      : loginUrl;
-
-  return copyCookies(response, NextResponse.redirect(redirectTarget));
+  const redirectRes = copyCookies(
+    response,
+    NextResponse.redirect(
+      buildRedirectUrl(request, `${loginUrl.pathname}${loginUrl.search}`)
+    )
+  );
+  redirectRes.headers.set("Cache-Control", NO_STORE_CACHE_CONTROL);
+  return redirectRes;
 }
 
 export const config = {

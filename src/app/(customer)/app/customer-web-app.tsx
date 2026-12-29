@@ -34,6 +34,11 @@ import {
 import { BrandLogo } from "@/components/brand-logo";
 import { ActiveOrderStickyBanner } from "@/components/customer/ActiveOrderStickyBanner";
 import { CravingCarousel } from "@/components/customer/CravingCarousel";
+import {
+  DeliveryAddressForm,
+  type AddressVerificationState,
+  type StructuredAddressDraft,
+} from "@/components/customer/DeliveryAddressForm";
 import { EditProfileModal } from "@/components/customer/EditProfileModal";
 import { FilterPills, type FilterKey } from "@/components/customer/FilterPills";
 import { HelpSupportModal } from "@/components/customer/HelpSupportModal";
@@ -59,9 +64,14 @@ import {
   PILOT_CENTER_LAT,
   PILOT_CENTER_LNG,
   PILOT_RADIUS_METERS,
+  reverseGeocodeInBrowser,
   saveCustomerLocation,
   type CustomerLocation,
 } from "@/lib/browser-geo";
+import {
+  isNullIsland,
+  validateStructuredDeliveryAddress,
+} from "@/lib/delivery-address";
 import { CRAVINGS } from "@/lib/food-catalog";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { formatINR, rupeesToPaise } from "@/lib/money";
@@ -447,14 +457,29 @@ export function CustomerWebApp({
 
   const [detectedLocation, setDetectedLocation] =
     useState<CustomerLocation | null>(null);
-  const [draftLocation, setDraftLocation] = useState<CustomerLocation | null>(
-    null
-  );
-  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [addressDraft, setAddressDraft] = useState<StructuredAddressDraft>({
+    house_flat_no: "",
+    building_street: "",
+    landmark: "",
+    area_locality: "",
+    city: "",
+    pincode: "",
+    lat: null,
+    lng: null,
+    accuracy_m: null,
+    location_source: "MAP_PIN",
+    pin_mismatch_confirmed: false,
+  });
+  const [addressVerification, setAddressVerification] =
+    useState<AddressVerificationState>({
+      status: "IDLE",
+      message: null,
+      distanceMeters: null,
+      fieldErrors: {},
+    });
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
   const [detectingGps, setDetectingGps] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
-  const [gpsWarning, setGpsWarning] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [phoneVerifyOpen, setPhoneVerifyOpen] = useState(false);
@@ -897,7 +922,19 @@ export function CustomerWebApp({
     const saved = loadSavedCustomerLocation();
     if (saved) {
       setDetectedLocation(saved);
-      setDeliveryAddress(composeFullAddress(saved));
+      setAddressDraft({
+        house_flat_no: saved.house_flat_no ?? "",
+        building_street: saved.building_street ?? "",
+        landmark: saved.landmark ?? "",
+        area_locality: saved.area_locality ?? "",
+        city: saved.city ?? "",
+        pincode: saved.pincode ?? "",
+        lat: saved.lat,
+        lng: saved.lng,
+        accuracy_m: saved.accuracy_m ?? null,
+        location_source: saved.location_source ?? "MAP_PIN",
+        pin_mismatch_confirmed: false,
+      });
     }
     const savedCart = loadSavedCart();
     if (savedCart) {
@@ -1029,8 +1066,38 @@ export function CustomerWebApp({
       ? detectedLocation.lng
       : PILOT_CENTER_LNG;
 
-  const activeDeliveryLat = detectedLocation?.lat ?? null;
-  const activeDeliveryLng = detectedLocation?.lng ?? null;
+  const activeDeliveryLat =
+    addressDraft.lat ?? detectedLocation?.lat ?? null;
+  const activeDeliveryLng =
+    addressDraft.lng ?? detectedLocation?.lng ?? null;
+
+  const addressValidationResult = useMemo(
+    () =>
+      validateStructuredDeliveryAddress({
+        house_flat_no: addressDraft.house_flat_no,
+        building_street: addressDraft.building_street,
+        landmark: addressDraft.landmark,
+        area_locality: addressDraft.area_locality,
+        city: addressDraft.city,
+        pincode: addressDraft.pincode,
+        delivery_lat: activeDeliveryLat ?? 0,
+        delivery_lng: activeDeliveryLng ?? 0,
+        delivery_accuracy_m: addressDraft.accuracy_m,
+        location_source: addressDraft.location_source,
+        pin_mismatch_confirmed: addressDraft.pin_mismatch_confirmed,
+      }),
+    [addressDraft, activeDeliveryLat, activeDeliveryLng]
+  );
+
+  const isCheckoutAddressBlocked =
+    !addressValidationResult.valid ||
+    activeDeliveryLat === null ||
+    activeDeliveryLng === null ||
+    isNullIsland(activeDeliveryLat, activeDeliveryLng) ||
+    addressVerification.status === "MISMATCH_BLOCKED" ||
+    addressVerification.status === "CHECKING" ||
+    (addressVerification.status === "CONFIRM_REQUIRED" &&
+      !addressDraft.pin_mismatch_confirmed);
 
   useEffect(() => {
     void loadRestaurants(activeBrowseLat, activeBrowseLng);
@@ -1618,8 +1685,28 @@ export function CustomerWebApp({
       setPhoneVerifyOpen(true);
       return;
     }
-    if (activeDeliveryLat === null || activeDeliveryLng === null) {
-      setQuoteError("Please set your delivery location before placing an order.");
+    if (activeDeliveryLat === null || activeDeliveryLng === null || !addressValidationResult.valid) {
+      setQuoteError(
+        !addressValidationResult.valid
+          ? addressValidationResult.message
+          : "Please set your delivery location before placing an order."
+      );
+      return;
+    }
+    if (addressVerification.status === "MISMATCH_BLOCKED") {
+      setQuoteError(
+        addressVerification.message ??
+          "Your map pin does not match the typed delivery address."
+      );
+      return;
+    }
+    if (
+      addressVerification.status === "CONFIRM_REQUIRED" &&
+      !addressDraft.pin_mismatch_confirmed
+    ) {
+      setQuoteError(
+        "Please confirm that the map pin is placed at your exact building gate."
+      );
       return;
     }
 
@@ -1652,9 +1739,18 @@ export function CustomerWebApp({
             menu_item_id: i.menu_item_id,
             qty: i.qty,
           })),
-          delivery_address: deliveryAddress.trim(),
+          delivery_address: addressValidationResult.formattedAddress,
           delivery_lat: activeDeliveryLat,
           delivery_lng: activeDeliveryLng,
+          house_flat_no: addressDraft.house_flat_no.trim(),
+          building_street: addressDraft.building_street.trim(),
+          landmark: addressDraft.landmark.trim(),
+          area_locality: addressDraft.area_locality.trim(),
+          city: addressDraft.city.trim(),
+          pincode: addressDraft.pincode.trim(),
+          delivery_accuracy_m: addressDraft.accuracy_m,
+          location_source: addressDraft.location_source,
+          pin_mismatch_confirmed: addressDraft.pin_mismatch_confirmed,
           use_wallet: shouldUseWallet,
           wallet_only: shouldUseWallet && availableWalletPaise >= quote.total_paise,
           client_idempotency_key: checkoutIdempRef.current.key,
@@ -2071,81 +2167,168 @@ export function CustomerWebApp({
     setOrders([]);
     setWalletData(null);
     setTab("explore");
-    window.location.assign("/login?next=/app");
+    window.location.replace("/login?next=/app");
+  }
+
+  function persistDraftLocation(nextDraft: StructuredAddressDraft, isGpsVerified: boolean) {
+    if (
+      typeof nextDraft.lat !== "number" ||
+      typeof nextDraft.lng !== "number" ||
+      isNullIsland(nextDraft.lat, nextDraft.lng)
+    ) {
+      return;
+    }
+    const loc: CustomerLocation = {
+      area: nextDraft.area_locality.trim() || nextDraft.city.trim() || "Pinned Location",
+      formattedAddress: "",
+      street: nextDraft.building_street.trim(),
+      house_flat_no: nextDraft.house_flat_no.trim(),
+      building_street: nextDraft.building_street.trim(),
+      area_locality: nextDraft.area_locality.trim(),
+      city: nextDraft.city.trim(),
+      state: "Andhra Pradesh",
+      pincode: nextDraft.pincode.trim(),
+      landmark: nextDraft.landmark.trim(),
+      lat: nextDraft.lat,
+      lng: nextDraft.lng,
+      accuracy_m: nextDraft.accuracy_m,
+      location_source: nextDraft.location_source,
+      isGpsVerified,
+      geocodeFailed: false,
+    };
+    loc.formattedAddress = composeFullAddress(loc);
+    setDetectedLocation(loc);
+    saveCustomerLocation(loc);
   }
 
   function openLocationPicker() {
     setGpsError(null);
-    setDraftLocation(detectedLocation);
+    if (!addressDraft.lat && !detectedLocation) {
+      setAddressDraft((prev) => ({
+        ...prev,
+        lat: PILOT_CENTER_LAT,
+        lng: PILOT_CENTER_LNG,
+        location_source: "MAP_PIN",
+        accuracy_m: null,
+      }));
+    }
     setLocationSheetOpen(true);
   }
 
-  async function handleDetectGps(commitImmediately = false) {
+  async function handleDetectGps() {
     if (detectingGps) return;
     setDetectingGps(true);
     setGpsError(null);
-    setGpsWarning(null);
     try {
       const result = await detectPresentAddress();
       if (!result.ok) {
         setGpsError(result.message);
         return;
       }
-      setDraftLocation(result.location);
-      if (commitImmediately) {
-        setDetectedLocation(result.location);
-        if (result.location.geocodeFailed) {
-          setGpsWarning(
-            "GPS pinned — please enter your door number & street name."
-          );
-        } else {
-          setDeliveryAddress(composeFullAddress(result.location));
-          saveCustomerLocation(result.location);
-        }
-      }
+      const loc = result.location;
+      const nextDraft: StructuredAddressDraft = {
+        house_flat_no: loc.house_flat_no || "",
+        building_street: loc.building_street || "",
+        landmark: "",
+        area_locality: loc.area_locality || "",
+        city: loc.city || "",
+        pincode: loc.pincode || "",
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracy_m: loc.accuracy_m ?? null,
+        location_source: "GPS",
+        pin_mismatch_confirmed: false,
+      };
+      setAddressDraft(nextDraft);
+      setDetectedLocation(loc);
+      saveCustomerLocation(loc);
     } finally {
       setDetectingGps(false);
     }
   }
 
+  async function handlePinDragEnd(newLat: number, newLng: number) {
+    setAddressDraft((prev) => ({
+      ...prev,
+      lat: newLat,
+      lng: newLng,
+      location_source: "MAP_PIN",
+      accuracy_m: null,
+      pin_mismatch_confirmed: false,
+    }));
+    const rev = await reverseGeocodeInBrowser(newLat, newLng);
+    if (!rev) return;
+    const normalizedCity = rev.city.toLowerCase().includes("vijayawada")
+      ? "Vijayawada"
+      : rev.city;
+    setAddressDraft((prev) => ({
+      ...prev,
+      lat: newLat,
+      lng: newLng,
+      location_source: "MAP_PIN",
+      accuracy_m: null,
+      building_street:
+        prev.building_street.trim() ||
+        [rev.building, rev.road].filter(Boolean).join(", ").trim(),
+      area_locality: rev.neighbourhood || rev.area || prev.area_locality,
+      city: normalizedCity || prev.city,
+      pincode: rev.pincode || prev.pincode,
+      pin_mismatch_confirmed: false,
+    }));
+  }
+
   function handleConfirmDraftLocation() {
-    if (!draftLocation) return;
-    const cleaned: CustomerLocation = {
-      ...draftLocation,
-      formattedAddress:
-        draftLocation.formattedAddress.trim() ||
-        `Current Location (${draftLocation.lat.toFixed(4)}, ${draftLocation.lng.toFixed(4)})`,
-      landmark: draftLocation.landmark.trim(),
-    };
-    setDetectedLocation(cleaned);
-    setDeliveryAddress(composeFullAddress(cleaned));
-    saveCustomerLocation(cleaned);
+    if (
+      typeof addressDraft.lat !== "number" ||
+      typeof addressDraft.lng !== "number" ||
+      isNullIsland(addressDraft.lat, addressDraft.lng)
+    ) {
+      setGpsError("Please place the pin on your delivery location first.");
+      return;
+    }
+    if (!addressValidationResult.valid) {
+      setGpsError(addressValidationResult.message);
+      return;
+    }
+    if (addressVerification.status === "MISMATCH_BLOCKED") {
+      setGpsError(
+        addressVerification.message ??
+          "Move the map pin to match your typed doorstep address."
+      );
+      return;
+    }
+    if (
+      addressVerification.status === "CONFIRM_REQUIRED" &&
+      !addressDraft.pin_mismatch_confirmed
+    ) {
+      setGpsError(
+        "Please tick the confirmation checkbox to confirm your building gate pin."
+      );
+      return;
+    }
+    persistDraftLocation(addressDraft, addressDraft.location_source === "GPS");
     setGpsError(null);
-    setGpsWarning(null);
     setLocationSheetOpen(false);
   }
 
   function handleSelectPreset(preset: LocationPreset) {
-    const loc: CustomerLocation = {
-      area: preset.label,
-      formattedAddress: preset.address,
-      street: "",
-      city: "Vijayawada",
-      state: "Andhra Pradesh",
-      pincode: "520010",
+    // Only move the map pin & pre-fill neighbourhood/city — never inject dummy street/door text.
+    const nextDraft: StructuredAddressDraft = {
+      house_flat_no: "",
+      building_street: "",
       landmark: "",
+      area_locality: preset.label,
+      city: "Vijayawada",
+      pincode: "520010",
       lat: preset.lat,
       lng: preset.lng,
-      isGpsVerified: false,
-      geocodeFailed: false,
+      accuracy_m: null,
+      location_source: "MAP_PIN",
+      pin_mismatch_confirmed: false,
     };
-    setDraftLocation(loc);
-    setDetectedLocation(loc);
-    setDeliveryAddress(composeFullAddress(loc));
-    saveCustomerLocation(loc);
+    setAddressDraft(nextDraft);
+    persistDraftLocation(nextDraft, false);
     setGpsError(null);
-    setGpsWarning(null);
-    setLocationSheetOpen(false);
   }
 
   const availableCravingIds = useMemo(() => {
@@ -3188,153 +3371,46 @@ export function CustomerWebApp({
             </div>
 
             <div className="mt-4 space-y-4">
-              {/* Prominent GPS CTA */}
+              <DeliveryAddressForm
+                value={addressDraft}
+                onChange={(next) => {
+                  setAddressDraft(next);
+                  setGpsError(null);
+                }}
+                onUseGps={() => void handleDetectGps()}
+                detectingGps={detectingGps}
+                gpsError={gpsError}
+                onPinDragEnd={(lat, lng) => void handlePinDragEnd(lat, lng)}
+                onVerificationChange={setAddressVerification}
+              />
+
               <button
                 type="button"
-                disabled={detectingGps}
-                onClick={() => void handleDetectGps(false)}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] px-4 text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-70"
+                disabled={isCheckoutAddressBlocked}
+                onClick={handleConfirmDraftLocation}
+                className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
               >
-                {detectingGps ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>Detecting your present address...</span>
-                  </>
-                ) : (
-                  <>
-                    <Navigation className="size-4" />
-                    <span>Use Current Location (GPS)</span>
-                  </>
-                )}
+                Confirm Delivery Address
               </button>
 
-              {gpsError && (
-                <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3.5 py-2.5 text-[12px] font-medium text-[#D32F2F]">
-                  {gpsError}
-                </div>
-              )}
-
-              {/* Present Address Card */}
-              {draftLocation && (
-                <div className="space-y-3 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
-                      Present Address
-                    </span>
-                    {draftLocation.isGpsVerified && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#1BA672]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#1BA672]">
-                        <CheckCircle2 className="size-3" />
-                        GPS Verified
-                      </span>
-                    )}
-                  </div>
-
-                  <div>
-                    <p className="text-[14px] font-extrabold text-[#111827]">
-                      {draftLocation.area}
-                    </p>
-                    <p className="mt-0.5 text-[12px] leading-relaxed text-[#686B78]">
-                      {draftLocation.formattedAddress}
-                    </p>
-                    {(draftLocation.city || draftLocation.pincode) && (
-                      <p className="mt-1 text-[11px] font-semibold text-[#686B78] tabular-nums">
-                        {[draftLocation.city, draftLocation.pincode]
-                          .filter(Boolean)
-                          .join(" • ")}
-                      </p>
-                    )}
-                  </div>
-
-                  {draftLocation.geocodeFailed && (
-                    <div className="space-y-1">
-                      <p className="text-[11px] font-semibold text-[#111827]">
-                        Coordinates captured — type your street or area below:
-                      </p>
-                      <input
-                        value={draftLocation.formattedAddress}
-                        onChange={(e) =>
-                          setDraftLocation((prev) =>
-                            prev
-                              ? { ...prev, formattedAddress: e.target.value }
-                              : prev
-                          )
-                        }
-                        placeholder="Street, Area, City, Pincode"
-                        className="h-9 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] focus:border-[#00A859] focus:outline-none"
-                      />
-                    </div>
-                  )}
-
-                  {isOutsidePilotZone(draftLocation.lat, draftLocation.lng) && (
-                    <div className="rounded-xl border border-[#EAECEF] bg-white px-3 py-2 text-[11px] font-medium text-[#686B78]">
-                      Outside current pilot zone — you can still browse or enter
-                      a delivery address in our service area.
-                    </div>
-                  )}
-
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-[#111827]">
-                      Flat / Door No. / Landmark
-                    </label>
-                    <input
-                      value={draftLocation.landmark}
-                      onChange={(e) =>
-                        setDraftLocation((prev) =>
-                          prev ? { ...prev, landmark: e.target.value } : prev
-                        )
-                      }
-                      placeholder="e.g. Flat 302, Near Sai Baba Temple"
-                      className="h-10 w-full rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:border-[#00A859] focus:outline-none"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleConfirmDraftLocation}
-                    className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white transition-colors hover:bg-[#008F4C]"
-                  >
-                    Confirm Delivery Address
-                  </button>
-                </div>
-              )}
-
-              {/* Quick Pilot Zone Presets */}
+              {/* Quick Pilot Zone Pin Shortcuts */}
               <div className="space-y-2 border-t border-[#EAECEF] pt-3">
                 <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
-                  Pilot Service Areas (Vijayawada)
+                  Jump Map Pin to Pilot Area (Vijayawada)
                 </p>
-                {PILOT_PRESETS.map((preset) => {
-                  const isSelected =
-                    detectedLocation &&
-                    !detectedLocation.isGpsVerified &&
-                    detectedLocation.area === preset.label;
-                  return (
+                <div className="flex flex-wrap gap-2">
+                  {PILOT_PRESETS.map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
                       onClick={() => handleSelectPreset(preset)}
-                      className={`flex w-full items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                        isSelected
-                          ? "border-[#00A859] bg-[#00A859]/5"
-                          : "border-[#EAECEF] bg-white hover:bg-[#F4F5F7]"
-                      }`}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
                     >
-                      <MapPin
-                        className={`mt-0.5 size-4 shrink-0 ${
-                          isSelected ? "text-[#00A859]" : "text-[#686B78]"
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-bold text-[#111827]">
-                          {preset.label}
-                        </p>
-                        <p className="truncate text-[11px] text-[#686B78]">
-                          {preset.address}
-                        </p>
-                      </div>
+                      <MapPin className="size-3.5 text-[#00A859]" />
+                      <span>{preset.label}</span>
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -3414,87 +3490,44 @@ export function CustomerWebApp({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2.5 rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-[12px] font-bold text-[#111827]">
-                      Delivery Address
-                    </label>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={openLocationPicker}
-                        className="inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                      >
-                        <MapPin className="size-3 text-[#00A859]" />
-                        <span>Change Delivery Location</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={detectingGps}
-                        onClick={() => void handleDetectGps(true)}
-                        className="inline-flex items-center gap-1 rounded-full border border-[#00A859]/30 bg-[#00A859]/5 px-2.5 py-1 text-[11px] font-bold text-[#00A859] hover:bg-[#00A859]/10 disabled:opacity-60"
-                      >
-                        {detectingGps ? (
-                          <>
-                            <Loader2 className="size-3 animate-spin" />
-                            <span>Detecting...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Navigation className="size-3" />
-                            <span>Use Current GPS</span>
-                          </>
-                        )}
-                      </button>
+                    <span className="text-[12px] font-extrabold text-[#111827]">
+                      Exact Doorstep Delivery Address
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PILOT_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => handleSelectPreset(preset)}
+                          className="rounded-full border border-[#EAECEF] bg-white px-2 py-0.5 text-[10px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                  <input
-                    value={deliveryAddress}
-                    onChange={(e) => setDeliveryAddress(e.target.value)}
-                    placeholder="House / Street / Landmark"
-                    className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/35"
+                  <DeliveryAddressForm
+                    value={addressDraft}
+                    onChange={(next) => {
+                      setAddressDraft(next);
+                      setGpsError(null);
+                    }}
+                    onUseGps={() => void handleDetectGps()}
+                    detectingGps={detectingGps}
+                    gpsError={gpsError}
+                    onPinDragEnd={(lat, lng) => void handlePinDragEnd(lat, lng)}
+                    onVerificationChange={setAddressVerification}
+                    compactMap
                   />
-                  {gpsWarning && (
-                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
-                      {gpsWarning}
-                    </p>
-                  )}
-                  {gpsError && (
-                    <p className="text-[11px] font-medium text-[#D32F2F]">
-                      {gpsError}
-                    </p>
-                  )}
-                  {!detectedLocation && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3 py-2 text-[11px]">
-                      <span className="font-medium text-[#111827]">
-                        Select or detect your delivery location to calculate the
-                        delivery fee.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={openLocationPicker}
-                        className="font-bold text-[#00A859] hover:underline"
-                      >
-                        Set Location
-                      </button>
-                    </div>
-                  )}
-                  {detectedLocation &&
-                    isOutsidePilotZone(
-                      detectedLocation.lat,
-                      detectedLocation.lng
-                    ) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/20 bg-[#D32F2F]/5 px-3 py-2 text-[11px]">
-                        <span className="font-medium text-[#D32F2F]">
-                          Your pinned GPS is outside the Vijayawada pilot zone.
-                        </span>
-                        <button
-                          type="button"
-                          onClick={openLocationPicker}
-                          className="font-bold text-[#111827] underline"
-                        >
-                          Switch Area
-                        </button>
+                  {activeDeliveryLat !== null &&
+                    activeDeliveryLng !== null &&
+                    !isNullIsland(activeDeliveryLat, activeDeliveryLng) &&
+                    isOutsidePilotZone(activeDeliveryLat, activeDeliveryLng) && (
+                      <div className="rounded-xl border border-[#D32F2F]/20 bg-[#D32F2F]/5 px-3 py-2 text-[11px] font-medium text-[#D32F2F]">
+                        Your pinned location is outside the Vijayawada pilot
+                        zone.
                       </div>
                     )}
                 </div>
@@ -3635,9 +3668,8 @@ export function CustomerWebApp({
                       disabled={
                         placingOrder ||
                         quoteLoading ||
-                        !detectedLocation ||
                         !quote ||
-                        deliveryAddress.trim().length < 5 ||
+                        isCheckoutAddressBlocked ||
                         Boolean(orderingHours && !orderingHours.ordering_open)
                       }
                       onClick={() => void handlePlaceOrder()}
@@ -3648,8 +3680,17 @@ export function CustomerWebApp({
                           <Loader2 className="mr-2 size-4 animate-spin" />
                           Placing Order...
                         </>
-                      ) : !detectedLocation ? (
-                        "Set Delivery Location to Continue"
+                      ) : activeDeliveryLat === null ||
+                        activeDeliveryLng === null ||
+                        isNullIsland(activeDeliveryLat, activeDeliveryLng) ? (
+                        "Pin Delivery Location to Continue"
+                      ) : !addressValidationResult.valid ? (
+                        "Complete Doorstep Address to Continue"
+                      ) : addressVerification.status === "MISMATCH_BLOCKED" ? (
+                        "Fix Pin / Address Mismatch to Continue"
+                      ) : addressVerification.status === "CONFIRM_REQUIRED" &&
+                        !addressDraft.pin_mismatch_confirmed ? (
+                        "Confirm Map Pin Above to Continue"
                       ) : shouldUseWallet &&
                         remainingUpiPaise === 0 &&
                         quote ? (

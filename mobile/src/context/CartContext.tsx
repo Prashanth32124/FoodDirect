@@ -9,31 +9,73 @@ import {
 import * as Location from "expo-location";
 import { Alert } from "react-native";
 
+import { apiGet } from "@/lib/api";
+import {
+  stripZoneLabels,
+  type LocationSource,
+} from "@/lib/delivery-address";
+
 export interface DeliveryLocation {
   label: string;
   address: string;
+  house_flat_no: string;
+  building_street: string;
+  landmark: string;
+  area_locality: string;
+  city: string;
+  pincode: string;
   lat: number;
   lng: number;
+  accuracy_m: number | null;
+  location_source: LocationSource;
+  pin_mismatch_confirmed: boolean;
 }
 
 export const PILOT_LOCATION_PRESETS: DeliveryLocation[] = [
   {
     label: "Benz Circle",
-    address: "Near Benz Circle, MG Road, Vijayawada",
+    address: "",
+    house_flat_no: "",
+    building_street: "",
+    landmark: "",
+    area_locality: "Benz Circle",
+    city: "Vijayawada",
+    pincode: "520010",
     lat: 16.4971,
     lng: 80.656,
+    accuracy_m: null,
+    location_source: "MAP_PIN",
+    pin_mismatch_confirmed: false,
   },
   {
     label: "Labbipet",
-    address: "Venkateswara Swamy Temple St, Labbipet, Vijayawada",
+    address: "",
+    house_flat_no: "",
+    building_street: "",
+    landmark: "",
+    area_locality: "Labbipet",
+    city: "Vijayawada",
+    pincode: "520010",
     lat: 16.5018,
     lng: 80.6485,
+    accuracy_m: null,
+    location_source: "MAP_PIN",
+    pin_mismatch_confirmed: false,
   },
   {
     label: "Patamata",
-    address: "High School Road, Patamata, Vijayawada",
+    address: "",
+    house_flat_no: "",
+    building_street: "",
+    landmark: "",
+    area_locality: "Patamata",
+    city: "Vijayawada",
+    pincode: "520010",
     lat: 16.4955,
     lng: 80.6665,
+    accuracy_m: null,
+    location_source: "MAP_PIN",
+    pin_mismatch_confirmed: false,
   },
 ];
 
@@ -56,6 +98,17 @@ export type AddCartItemInput = Omit<CartItem, "qty">;
 
 const MAX_ITEM_QTY = 50;
 
+interface ReverseGeocodeResponse {
+  house_number?: string;
+  building?: string;
+  road?: string;
+  neighbourhood?: string;
+  area?: string;
+  city?: string;
+  pincode?: string;
+  postcode?: string;
+}
+
 interface CartContextValue {
   restaurant: CartRestaurant | null;
   items: CartItem[];
@@ -70,10 +123,43 @@ interface CartContextValue {
   getItemQty: (menuItemId: string) => number;
   setDeliveryLocation: (location: DeliveryLocation) => void;
   updateDeliveryAddress: (address: string) => void;
+  updateStructuredAddress: (
+    patch: Partial<
+      Pick<
+        DeliveryLocation,
+        | "house_flat_no"
+        | "building_street"
+        | "landmark"
+        | "area_locality"
+        | "city"
+        | "pincode"
+        | "pin_mismatch_confirmed"
+      >
+    >
+  ) => void;
+  setPinCoordinates: (
+    lat: number,
+    lng: number,
+    source?: LocationSource,
+    accuracyM?: number | null
+  ) => Promise<void>;
   useCurrentGpsLocation: () => Promise<boolean>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
+
+async function fetchReverseGeocode(
+  lat: number,
+  lng: number
+): Promise<ReverseGeocodeResponse | null> {
+  try {
+    return await apiGet<ReverseGeocodeResponse>(
+      `/api/geocode/reverse?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    );
+  } catch {
+    return null;
+  }
+}
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [restaurant, setRestaurant] = useState<CartRestaurant | null>(null);
@@ -173,6 +259,83 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setDeliveryLocationState((prev) => ({ ...prev, address }));
   }, []);
 
+  const updateStructuredAddress = useCallback(
+    (
+      patch: Partial<
+        Pick<
+          DeliveryLocation,
+          | "house_flat_no"
+          | "building_street"
+          | "landmark"
+          | "area_locality"
+          | "city"
+          | "pincode"
+          | "pin_mismatch_confirmed"
+        >
+      >
+    ) => {
+      setDeliveryLocationState((prev) => ({
+        ...prev,
+        ...patch,
+        pin_mismatch_confirmed:
+          patch.pin_mismatch_confirmed !== undefined
+            ? patch.pin_mismatch_confirmed
+            : patch.building_street !== undefined ||
+                patch.area_locality !== undefined ||
+                patch.pincode !== undefined
+              ? false
+              : prev.pin_mismatch_confirmed,
+      }));
+    },
+    []
+  );
+
+  const setPinCoordinates = useCallback(
+    async (
+      lat: number,
+      lng: number,
+      source: LocationSource = "MAP_PIN",
+      accuracyM: number | null = null
+    ) => {
+      setDeliveryLocationState((prev) => ({
+        ...prev,
+        label: source === "GPS" ? "Current GPS" : "Pinned Location",
+        lat,
+        lng,
+        accuracy_m: accuracyM,
+        location_source: source,
+        pin_mismatch_confirmed: false,
+      }));
+
+      const rev = await fetchReverseGeocode(lat, lng);
+      if (!rev) return;
+
+      const buildingStreet = stripZoneLabels(
+        [rev.building, rev.road].filter(Boolean).join(", ")
+      );
+      const areaLocality = stripZoneLabels(rev.neighbourhood || rev.area);
+      const rawCity = stripZoneLabels(rev.city);
+      const city = rawCity.toLowerCase().includes("vijayawada")
+        ? "Vijayawada"
+        : rawCity;
+      const pincode = stripZoneLabels(rev.pincode || rev.postcode);
+
+      setDeliveryLocationState((prev) => ({
+        ...prev,
+        lat,
+        lng,
+        label: areaLocality || city || prev.label,
+        building_street: prev.building_street.trim() || buildingStreet,
+        area_locality: areaLocality || prev.area_locality,
+        city: city || prev.city,
+        pincode: pincode || prev.pincode,
+        pin_mismatch_confirmed: false,
+      }));
+    },
+    []
+  );
+
+  // Foreground-only highest-accuracy GPS for customers (NEVER request background location).
   const useCurrentGpsLocation = useCallback(async (): Promise<boolean> => {
     setGpsLoading(true);
     try {
@@ -180,26 +343,60 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (status !== "granted") {
         Alert.alert(
           "Location permission needed",
-          "Enable location permission or pick one of the Vijayawada pilot presets."
+          "Enable foreground location permission or drag the pin onto your building gate."
         );
         return false;
       }
 
       const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.Highest,
       });
 
+      const accuracyM =
+        typeof pos.coords.accuracy === "number" &&
+        Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : null;
+
+      const rev = await fetchReverseGeocode(
+        pos.coords.latitude,
+        pos.coords.longitude
+      );
+      const buildingStreet = rev
+        ? stripZoneLabels([rev.building, rev.road].filter(Boolean).join(", "))
+        : "";
+      const areaLocality = rev
+        ? stripZoneLabels(rev.neighbourhood || rev.area)
+        : "";
+      const rawCity = rev ? stripZoneLabels(rev.city) : "";
+      const city = rawCity.toLowerCase().includes("vijayawada")
+        ? "Vijayawada"
+        : rawCity;
+      const pincode = rev ? stripZoneLabels(rev.pincode || rev.postcode) : "";
+      const houseFlatNo = rev?.house_number
+        ? stripZoneLabels(rev.house_number)
+        : "";
+
       setDeliveryLocationState({
-        label: "Current GPS",
-        address: `GPS Pin (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`,
+        label: areaLocality || city || "Current GPS",
+        address: "",
+        house_flat_no: houseFlatNo,
+        building_street: buildingStreet,
+        landmark: "",
+        area_locality: areaLocality,
+        city,
+        pincode,
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
+        accuracy_m: accuracyM,
+        location_source: "GPS",
+        pin_mismatch_confirmed: false,
       });
       return true;
     } catch {
       Alert.alert(
         "Could not get GPS fix",
-        "Try again or choose a Vijayawada pilot preset."
+        "Try again or drag the map pin onto your building gate."
       );
       return false;
     } finally {
@@ -233,6 +430,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       getItemQty,
       setDeliveryLocation,
       updateDeliveryAddress,
+      updateStructuredAddress,
+      setPinCoordinates,
       useCurrentGpsLocation,
     }),
     [
@@ -247,8 +446,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       removeItem,
       restaurant,
       setDeliveryLocation,
+      setPinCoordinates,
       updateDeliveryAddress,
       updateQty,
+      updateStructuredAddress,
       useCurrentGpsLocation,
     ]
   );

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   Bike,
   MessageCircle,
@@ -91,6 +91,9 @@ export default function LoginScreen() {
   const nextParam = Array.isArray(params.next) ? params.next[0] : params.next;
 
   const {
+    user,
+    isLoading,
+    isAuthenticated,
     signInWithDevRole,
     signInWithGoogle,
     refreshMe,
@@ -102,6 +105,34 @@ export default function LoginScreen() {
   const [fullName, setFullName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const navigateAfterLogin = (
+    target: "/(customer)" | "/(driver)" | "/(merchant)"
+  ) => {
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
+    router.replace(target);
+  };
+
+  if (isLoading) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: BRAND.bg,
+        }}
+      >
+        <ActivityIndicator size="large" color={BRAND.primary} />
+      </View>
+    );
+  }
+
+  if (isAuthenticated && user && step !== "profile") {
+    return <Redirect href={resolvePostLoginRoute(user, nextParam)} />;
+  }
 
   const devBypassEnabled = process.env.EXPO_PUBLIC_DEV_AUTH_BYPASS === "true";
   const displayError = localError ?? error;
@@ -126,7 +157,7 @@ export default function LoginScreen() {
         setStep("profile");
         return;
       }
-      router.replace(resolvePostLoginRoute(authedUser, nextParam));
+      navigateAfterLogin(resolvePostLoginRoute(authedUser, nextParam));
     } catch (err) {
       if (err instanceof Error && err.name === "GOOGLE_CANCELLED") {
         return;
@@ -149,7 +180,7 @@ export default function LoginScreen() {
     try {
       await apiPatch("/api/me", { full_name: trimmed });
       await refreshMe().catch(() => undefined);
-      router.replace("/(customer)");
+      navigateAfterLogin("/(customer)");
     } catch (err) {
       setLocalError(
         err instanceof Error ? err.message : "Could not save your name."
@@ -168,7 +199,7 @@ export default function LoginScreen() {
     setBusyKey(role);
     try {
       await signInWithDevRole(role);
-      router.replace(href);
+      navigateAfterLogin(href);
     } catch {
       // Surfaced via AuthContext
     } finally {
@@ -311,7 +342,7 @@ export default function LoginScreen() {
                 </Pressable>
 
                 <Pressable
-                  onPress={() => router.replace("/(customer)")}
+                  onPress={() => navigateAfterLogin("/(customer)")}
                   style={styles.skipBtn}
                 >
                   <Text style={styles.skipText}>Skip for now</Text>

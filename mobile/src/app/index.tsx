@@ -19,11 +19,11 @@ export default function IndexScreen() {
     return <Redirect href="/(auth)/login" />;
   }
 
-  if (user.role === "driver") {
+  if (user.role === "driver" && user.driver_status === "APPROVED") {
     return <Redirect href="/(driver)" />;
   }
 
-  if (user.role === "merchant") {
+  if (user.role === "merchant" && user.merchant_status === "APPROVED") {
     return <Redirect href="/(merchant)" />;
   }
 

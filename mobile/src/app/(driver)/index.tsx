@@ -46,6 +46,11 @@ import {
   stopDriverLocationTracking,
   type DriverGpsShareStatus,
 } from "@/lib/driver-location-task";
+import {
+  buildGoogleMapsTwoWheelerUrl,
+  formatAccuracyBadge,
+  type LocationSource,
+} from "@/lib/delivery-address";
 import { formatINR } from "@/lib/money";
 import { getSupabaseClient } from "@/lib/supabase";
 import { ESCALATION_DESK_PHONE, ESCALATION_DESK_TEL } from "@/lib/support";
@@ -93,6 +98,14 @@ const driverJobSchema = z.object({
   delivery_address: z.string(),
   delivery_lat: z.number().optional(),
   delivery_lng: z.number().optional(),
+  house_flat_no: z.string().nullable().optional(),
+  building_street: z.string().nullable().optional(),
+  landmark: z.string().nullable().optional(),
+  area_locality: z.string().nullable().optional(),
+  city: z.string().nullable().optional(),
+  pincode: z.string().nullable().optional(),
+  delivery_accuracy_m: z.number().nullable().optional(),
+  location_source: z.enum(["GPS", "MAP_PIN"]).nullable().optional(),
   distance_meters: z.number(),
   delivery_base_paise: z.number().int().nonnegative().optional(),
   delivery_fee_paise: z.number().int().nonnegative(),
@@ -181,7 +194,7 @@ function isSupabaseConfigured(): boolean {
 }
 
 function openGoogleMaps(lat: number, lng: number) {
-  const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}`;
+  const url = buildGoogleMapsTwoWheelerUrl(lat, lng);
   void Linking.openURL(url);
 }
 
@@ -1447,8 +1460,40 @@ export default function DriverHomeScreen() {
                           </Text>
                         ) : null}
                       </View>
-                      <Text style={styles.mutedText}>
-                        {activeOrder.delivery_address}
+                      {activeOrder.house_flat_no ||
+                      activeOrder.building_street ||
+                      activeOrder.landmark ? (
+                        <View style={styles.structuredAddressBox}>
+                          <Text style={styles.structuredLinePrimary}>
+                            {[activeOrder.house_flat_no, activeOrder.building_street]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </Text>
+                          {activeOrder.landmark ? (
+                            <Text style={styles.structuredLandmark}>
+                              Landmark: {activeOrder.landmark}
+                            </Text>
+                          ) : null}
+                          <Text style={styles.mutedText}>
+                            {[
+                              activeOrder.area_locality,
+                              activeOrder.city,
+                              activeOrder.pincode,
+                            ]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Text style={styles.mutedText}>
+                          {activeOrder.delivery_address}
+                        </Text>
+                      )}
+                      <Text style={styles.accuracyPillText}>
+                        {formatAccuracyBadge(
+                          activeOrder.delivery_accuracy_m,
+                          activeOrder.location_source as LocationSource | null | undefined
+                        )}
                       </Text>
                       <Text style={styles.distBadge}>
                         {dropDistanceMeters !== null
@@ -1477,7 +1522,7 @@ export default function DriverHomeScreen() {
                           >
                             <Navigation size={15} color={COLORS.primary} />
                             <Text style={styles.outlineButtonText}>
-                              Navigate
+                              Open in Google Maps
                             </Text>
                           </Pressable>
                         )}
@@ -2354,6 +2399,37 @@ const styles = StyleSheet.create({
     flex: 1,
     color: COLORS.text,
     fontSize: 12,
+  },
+  structuredAddressBox: {
+    backgroundColor: COLORS.white,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 8,
+    gap: 2,
+  },
+  structuredLinePrimary: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  structuredLandmark: {
+    color: "#008F4C",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  accuracyPillText: {
+    alignSelf: "flex-start",
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    fontSize: 10,
+    fontWeight: "700",
+    color: COLORS.primary,
+    overflow: "hidden",
   },
   tealButton: {
     height: 44,

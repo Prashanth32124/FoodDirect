@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
+import { resetGeocodeCache } from "@/lib/geocode-cache";
 import { paiseToRupees } from "@/lib/money";
 import { signWebhookPayload } from "@/lib/payments/provider";
 import { resetRateLimitStore } from "@/lib/rate-limit";
@@ -267,8 +268,16 @@ async function createCustomerOrder(
         restaurant_id: REST_ID,
         items: [{ menu_item_id: ITEM_ID, qty }],
         delivery_address: "MG Road, Benz Circle, Vijayawada",
+        house_flat_no: "Flat 302",
+        building_street: "Sri Sai Residency, MG Road",
+        landmark: "Opposite Joyalukkas",
+        area_locality: "Benz Circle",
+        city: "Vijayawada",
+        pincode: "520010",
         delivery_lat: 16.4975,
         delivery_lng: 80.656,
+        delivery_accuracy_m: 12,
+        location_source: "GPS",
         use_wallet: useWallet,
         ...(clientIdempotencyKey
           ? { client_idempotency_key: clientIdempotencyKey }
@@ -331,6 +340,39 @@ async function sendSignedWebhook(
 describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
   beforeEach(() => {
     resetRateLimitStore();
+    resetGeocodeCache();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "MG Road, Benz Circle, Vijayawada, Andhra Pradesh, 520010",
+            address: {
+              road: "MG Road",
+              neighbourhood: "Benz Circle",
+              city: "Vijayawada",
+              state: "Andhra Pradesh",
+              postcode: "520010",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: "16.4976",
+              lon: "80.6561",
+              display_name: "MG Road, Benz Circle, Vijayawada, 520010",
+              address: { city: "Vijayawada", postcode: "520010" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not mocked", { status: 503 });
+    });
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "unit-test-dev-secret-1234567890");
@@ -346,6 +388,7 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 

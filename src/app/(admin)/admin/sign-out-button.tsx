@@ -20,7 +20,7 @@ export function AdminSignOutButton() {
         // Ignore if public Supabase env unavailable
       }
     } finally {
-      window.location.assign("/login");
+      window.location.replace("/login");
     }
   }
 

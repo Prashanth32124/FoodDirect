@@ -517,7 +517,7 @@ export function MerchantWebApp({
       // Ignore
     }
     setMe(null);
-    window.location.assign("/login?next=/merchant");
+    window.location.replace("/login?next=/merchant");
   }
 
   const vegByName = useMemo(() => {

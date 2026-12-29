@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { verifyPinMatchesAddress } from "@/lib/address-verification";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  formatStructuredDeliveryAddress,
+  structuredDeliveryAddressSchema,
+  validateStructuredDeliveryAddress,
+} from "@/lib/delivery-address";
 import { dispatchMerchantNewOrderAlert } from "@/lib/notifications";
 import { getOrderingHoursStatus } from "@/lib/orders/ordering-hours";
 import {
@@ -37,24 +43,24 @@ function generateOrderCode(): string {
   return `FD-${code}`;
 }
 
-const createOrderSchema = z.object({
-  restaurant_id: z.string().uuid(),
-  items: z
-    .array(
-      z.object({
-        menu_item_id: z.string().uuid(),
-        qty: z.number().int().min(1).max(MAX_ITEM_QTY),
-      })
-    )
-    .min(1)
-    .max(MAX_QUOTE_ITEMS),
-  delivery_address: z.string().trim().min(5).max(300),
-  delivery_lat: z.number().finite().min(-90).max(90),
-  delivery_lng: z.number().finite().min(-180).max(180),
-  use_wallet: z.boolean().default(false),
-  wallet_only: z.boolean().default(false),
-  client_idempotency_key: z.string().trim().min(1).max(128).optional(),
-});
+const createOrderSchema = z
+  .object({
+    restaurant_id: z.string().uuid(),
+    items: z
+      .array(
+        z.object({
+          menu_item_id: z.string().uuid(),
+          qty: z.number().int().min(1).max(MAX_ITEM_QTY),
+        })
+      )
+      .min(1)
+      .max(MAX_QUOTE_ITEMS),
+    delivery_address: z.string().trim().max(400).optional(),
+    use_wallet: z.boolean().default(false),
+    wallet_only: z.boolean().default(false),
+    client_idempotency_key: z.string().trim().min(1).max(128).optional(),
+  })
+  .and(structuredDeliveryAddressSchema);
 
 function maskOrderForResponse<T extends Record<string, unknown>>(order: T) {
   const { delivery_otp: _ignoredOtp, ...safeOrder } = order;
@@ -143,15 +149,44 @@ export async function POST(request: Request) {
 
     const parsed = createOrderSchema.safeParse(rawBody);
     if (!parsed.success) {
+      const addressValidation = validateStructuredDeliveryAddress(rawBody);
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0] ? String(issue.path[0]) : "request";
+        if (!fieldErrors[key]) fieldErrors[key] = issue.message;
+      }
+      if (!addressValidation.valid) {
+        Object.assign(fieldErrors, addressValidation.fieldErrors);
+      }
       return NextResponse.json(
         {
-          error: "Invalid order request.",
-          code: "VALIDATION_ERROR",
+          error:
+            (!addressValidation.valid ? addressValidation.message : null) ??
+            Object.values(fieldErrors)[0] ??
+            "Invalid order request.",
+          code: !addressValidation.valid ? "INVALID_ADDRESS" : "VALIDATION_ERROR",
+          field_errors: fieldErrors,
           issues: parsed.error.issues,
         },
         { status: 400 }
       );
     }
+
+    const validatedAddress = validateStructuredDeliveryAddress(parsed.data);
+    if (!validatedAddress.valid) {
+      return NextResponse.json(
+        {
+          error: validatedAddress.message,
+          code: "INVALID_ADDRESS",
+          field_errors: validatedAddress.fieldErrors,
+        },
+        { status: 400 }
+      );
+    }
+
+    const canonicalDeliveryAddress = formatStructuredDeliveryAddress(
+      validatedAddress.data
+    );
 
     const admin = createAdminClient();
 
@@ -214,6 +249,35 @@ export async function POST(request: Request) {
       }
     }
 
+    // Strict pin-to-address verification runs after auth/phone/hours/idempotency
+    // and strictly before quote calculation, wallet holds, or order inserts.
+    const pinVerification = await verifyPinMatchesAddress(validatedAddress.data);
+    if (pinVerification.match_status === "MISMATCH_BLOCKED") {
+      return NextResponse.json(
+        {
+          error: pinVerification.message,
+          code: pinVerification.code ?? "PIN_ADDRESS_MISMATCH",
+          field_errors: pinVerification.field_errors,
+          verification: pinVerification,
+        },
+        { status: 400 }
+      );
+    }
+    if (
+      pinVerification.match_status === "CONFIRM_REQUIRED" &&
+      !validatedAddress.data.pin_mismatch_confirmed
+    ) {
+      return NextResponse.json(
+        {
+          error: pinVerification.message,
+          code: "PIN_CONFIRMATION_REQUIRED",
+          field_errors: pinVerification.field_errors,
+          verification: pinVerification,
+        },
+        { status: 400 }
+      );
+    }
+
     // Re-compute authoritative pricing strictly from DB (zero client trust)
     const quote = await buildAuthoritativeQuote({
       restaurantId: parsed.data.restaurant_id,
@@ -274,9 +338,17 @@ export async function POST(request: Request) {
         restaurant_id: quote.restaurant_id,
         driver_id: null,
         status: "CREATED",
-        delivery_address: parsed.data.delivery_address,
-        delivery_lat: parsed.data.delivery_lat,
-        delivery_lng: parsed.data.delivery_lng,
+        delivery_address: canonicalDeliveryAddress,
+        delivery_lat: validatedAddress.data.delivery_lat,
+        delivery_lng: validatedAddress.data.delivery_lng,
+        house_flat_no: validatedAddress.data.house_flat_no,
+        building_street: validatedAddress.data.building_street,
+        landmark: validatedAddress.data.landmark,
+        area_locality: validatedAddress.data.area_locality,
+        city: validatedAddress.data.city,
+        pincode: validatedAddress.data.pincode,
+        delivery_accuracy_m: validatedAddress.data.delivery_accuracy_m ?? null,
+        location_source: validatedAddress.data.location_source ?? "MAP_PIN",
         distance_meters: quote.distance_meters,
         food_base_paise: quote.food_base_paise,
         food_gst_paise: quote.food_gst_paise,

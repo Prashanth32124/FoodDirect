@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "expo-router";
 import {
+  AlertTriangle,
   BadgePercent,
+  Check,
   CheckCircle2,
   Clock,
+  Crosshair,
   MapPin,
   MessageCircle,
   Minus,
@@ -33,10 +36,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { DraggablePinMap } from "@/components/DraggablePinMap";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useAuth } from "@/context/AuthContext";
 import { PILOT_LOCATION_PRESETS, useCart } from "@/context/CartContext";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
+import {
+  isNullIsland,
+  validateStructuredDeliveryAddress,
+} from "@/lib/delivery-address";
 import { formatINR } from "@/lib/money";
 import { COLORS } from "@/lib/theme";
 
@@ -117,8 +125,160 @@ export default function CheckoutScreen() {
     clearCart,
     deliveryLocation,
     setDeliveryLocation,
-    updateDeliveryAddress,
+    updateStructuredAddress,
+    setPinCoordinates,
+    useCurrentGpsLocation,
+    gpsLoading,
   } = useCart();
+
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [addressVerification, setAddressVerification] = useState<{
+    status:
+      | "IDLE"
+      | "CHECKING"
+      | "VERIFIED"
+      | "CONFIRM_REQUIRED"
+      | "MISMATCH_BLOCKED"
+      | "PARTIAL_VERIFIED"
+      | "GEOCODER_UNAVAILABLE";
+    message: string | null;
+    fieldErrors: Record<string, string>;
+  }>({ status: "IDLE", message: null, fieldErrors: {} });
+
+  const addressValidation = useMemo(
+    () =>
+      validateStructuredDeliveryAddress({
+        house_flat_no: deliveryLocation.house_flat_no,
+        building_street: deliveryLocation.building_street,
+        landmark: deliveryLocation.landmark,
+        area_locality: deliveryLocation.area_locality,
+        city: deliveryLocation.city,
+        pincode: deliveryLocation.pincode,
+        delivery_lat: deliveryLocation.lat,
+        delivery_lng: deliveryLocation.lng,
+        delivery_accuracy_m: deliveryLocation.accuracy_m,
+        location_source: deliveryLocation.location_source,
+        pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
+      }),
+    [deliveryLocation]
+  );
+
+  // Debounced server-side pin-to-address check
+  useEffect(() => {
+    if (
+      !addressValidation.valid ||
+      isNullIsland(deliveryLocation.lat, deliveryLocation.lng)
+    ) {
+      setAddressVerification({ status: "IDLE", message: null, fieldErrors: {} });
+      return;
+    }
+
+    let cancelled = false;
+    setAddressVerification({
+      status: "CHECKING",
+      message: "Checking that your map pin matches this address...",
+      fieldErrors: {},
+    });
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await apiPost<{
+            valid: boolean;
+            verification?: {
+              match_status:
+                | "VERIFIED"
+                | "CONFIRM_REQUIRED"
+                | "MISMATCH_BLOCKED"
+                | "PARTIAL_VERIFIED"
+                | "GEOCODER_UNAVAILABLE";
+              message: string;
+              field_errors?: Record<string, string>;
+            };
+          }>("/api/addresses/validate", {
+            house_flat_no: deliveryLocation.house_flat_no,
+            building_street: deliveryLocation.building_street,
+            landmark: deliveryLocation.landmark,
+            area_locality: deliveryLocation.area_locality,
+            city: deliveryLocation.city,
+            pincode: deliveryLocation.pincode,
+            delivery_lat: deliveryLocation.lat,
+            delivery_lng: deliveryLocation.lng,
+            delivery_accuracy_m: deliveryLocation.accuracy_m,
+            location_source: deliveryLocation.location_source,
+            pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
+          });
+          if (cancelled) return;
+          if (res.verification) {
+            setAddressVerification({
+              status: res.verification.match_status,
+              message: res.verification.message,
+              fieldErrors: res.verification.field_errors ?? {},
+            });
+          }
+        } catch (err) {
+          if (cancelled) return;
+          if (err instanceof ApiError && err.status === 400) {
+            const details = err.details as
+              | {
+                  error?: string;
+                  field_errors?: Record<string, string>;
+                  verification?: {
+                    match_status?: "MISMATCH_BLOCKED";
+                    message?: string;
+                    field_errors?: Record<string, string>;
+                  };
+                }
+              | undefined;
+            setAddressVerification({
+              status: details?.verification?.match_status ?? "MISMATCH_BLOCKED",
+              message:
+                details?.verification?.message ??
+                details?.error ??
+                err.message,
+              fieldErrors:
+                details?.verification?.field_errors ??
+                details?.field_errors ??
+                {},
+            });
+          } else {
+            setAddressVerification({
+              status: "GEOCODER_UNAVAILABLE",
+              message:
+                "Map address cross-check is temporarily unavailable. Double-check your pin placement.",
+              fieldErrors: {},
+            });
+          }
+        }
+      })();
+    }, 550);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    addressValidation.valid,
+    deliveryLocation.house_flat_no,
+    deliveryLocation.building_street,
+    deliveryLocation.landmark,
+    deliveryLocation.area_locality,
+    deliveryLocation.city,
+    deliveryLocation.pincode,
+    deliveryLocation.lat,
+    deliveryLocation.lng,
+    deliveryLocation.accuracy_m,
+    deliveryLocation.location_source,
+    deliveryLocation.pin_mismatch_confirmed,
+  ]);
+
+  const isAddressBlocked =
+    !addressValidation.valid ||
+    isNullIsland(deliveryLocation.lat, deliveryLocation.lng) ||
+    addressVerification.status === "MISMATCH_BLOCKED" ||
+    addressVerification.status === "CHECKING" ||
+    (addressVerification.status === "CONFIRM_REQUIRED" &&
+      !deliveryLocation.pin_mismatch_confirmed);
 
   const [quote, setQuote] = useState<AuthoritativeQuote | null>(null);
   const [quoting, setQuoting] = useState(false);
@@ -259,10 +419,35 @@ export default function CheckoutScreen() {
       return;
     }
 
-    if (deliveryLocation.address.trim().length < 5) {
+    if (!addressValidation.valid) {
+      setTouchedFields({
+        house_flat_no: true,
+        building_street: true,
+        landmark: true,
+        area_locality: true,
+        city: true,
+        pincode: true,
+      });
+      Alert.alert("Complete Delivery Address", addressValidation.message);
+      return;
+    }
+
+    if (addressVerification.status === "MISMATCH_BLOCKED") {
       Alert.alert(
-        "Delivery address required",
-        "Please enter at least 5 characters for your delivery address."
+        "Pin & Address Mismatch",
+        addressVerification.message ??
+          "Move the map pin to match your typed doorstep address."
+      );
+      return;
+    }
+
+    if (
+      addressVerification.status === "CONFIRM_REQUIRED" &&
+      !deliveryLocation.pin_mismatch_confirmed
+    ) {
+      Alert.alert(
+        "Confirm Map Pin",
+        "Tick the confirmation checkbox to confirm the pin is placed at your building gate."
       );
       return;
     }
@@ -277,9 +462,18 @@ export default function CheckoutScreen() {
             menu_item_id: i.menu_item_id,
             qty: i.qty,
           })),
-          delivery_address: deliveryLocation.address.trim(),
+          delivery_address: addressValidation.formattedAddress,
           delivery_lat: deliveryLocation.lat,
           delivery_lng: deliveryLocation.lng,
+          house_flat_no: deliveryLocation.house_flat_no.trim(),
+          building_street: deliveryLocation.building_street.trim(),
+          landmark: deliveryLocation.landmark.trim(),
+          area_locality: deliveryLocation.area_locality.trim(),
+          city: deliveryLocation.city.trim(),
+          pincode: deliveryLocation.pincode.trim(),
+          delivery_accuracy_m: deliveryLocation.accuracy_m,
+          location_source: deliveryLocation.location_source,
+          pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
           use_wallet: effectiveUseWallet,
         },
         { schema: createOrderResponseSchema }
@@ -410,11 +604,29 @@ export default function CheckoutScreen() {
           </View>
         </View>
 
-        {/* Delivery Location & Editable Address */}
+        {/* Delivery Location, Draggable Pin & Strict Doorstep Form */}
         <View style={styles.card}>
-          <View style={styles.row}>
-            <MapPin size={17} color={COLORS.accent} />
-            <Text style={styles.sectionTitle}>Delivery Address</Text>
+          <View style={styles.betweenRow}>
+            <View style={styles.row}>
+              <MapPin size={17} color={COLORS.accent} />
+              <Text style={styles.sectionTitle}>Exact Doorstep Address</Text>
+            </View>
+            <Pressable
+              disabled={gpsLoading}
+              onPress={() => {
+                void useCurrentGpsLocation();
+              }}
+              style={styles.gpsInlineBtn}
+            >
+              {gpsLoading ? (
+                <ActivityIndicator size="small" color={COLORS.white} />
+              ) : (
+                <>
+                  <Crosshair size={13} color={COLORS.white} />
+                  <Text style={styles.gpsInlineText}>Use GPS</Text>
+                </>
+              )}
+            </Pressable>
           </View>
 
           <ScrollView
@@ -440,14 +652,166 @@ export default function CheckoutScreen() {
             })}
           </ScrollView>
 
-          <TextInput
-            value={deliveryLocation.address}
-            onChangeText={updateDeliveryAddress}
-            placeholder="Flat/House no., Street, Landmark..."
-            placeholderTextColor={COLORS.textMuted}
-            multiline
-            style={styles.addressInput}
+          <DraggablePinMap
+            lat={deliveryLocation.lat}
+            lng={deliveryLocation.lng}
+            accuracyM={deliveryLocation.accuracy_m}
+            locationSource={deliveryLocation.location_source}
+            onPinChange={(lat, lng) => {
+              void setPinCoordinates(lat, lng, "MAP_PIN", null);
+            }}
           />
+
+          {(
+            [
+              {
+                key: "house_flat_no",
+                label: "House / Flat / Door No. *",
+                placeholder: "Flat 302 / H.No 12-4",
+                keyboardType: "default" as const,
+                maxLength: 60,
+              },
+              {
+                key: "building_street",
+                label: "Building / Apartment / Street *",
+                placeholder: "Apartment name, street or lane",
+                keyboardType: "default" as const,
+                maxLength: 120,
+              },
+              {
+                key: "landmark",
+                label: "Nearby Landmark *",
+                placeholder: "Opposite / near shop, temple, or junction",
+                keyboardType: "default" as const,
+                maxLength: 120,
+              },
+              {
+                key: "area_locality",
+                label: "Area / Locality *",
+                placeholder: "Colony or neighbourhood",
+                keyboardType: "default" as const,
+                maxLength: 80,
+              },
+              {
+                key: "city",
+                label: "City *",
+                placeholder: "Vijayawada",
+                keyboardType: "default" as const,
+                maxLength: 60,
+              },
+              {
+                key: "pincode",
+                label: "PIN Code *",
+                placeholder: "6-digit PIN code",
+                keyboardType: "number-pad" as const,
+                maxLength: 6,
+              },
+            ] as const
+          ).map((field) => {
+            const val = deliveryLocation[field.key];
+            const serverErr = addressVerification.fieldErrors[field.key];
+            const localErr =
+              !addressValidation.valid && (touchedFields[field.key] || val)
+                ? addressValidation.fieldErrors[field.key]
+                : undefined;
+            const errMsg = serverErr || localErr;
+            return (
+              <View key={field.key} style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>{field.label}</Text>
+                <TextInput
+                  value={val}
+                  onChangeText={(text) => {
+                    setTouchedFields((prev) => ({ ...prev, [field.key]: true }));
+                    const nextText =
+                      field.key === "pincode"
+                        ? text.replace(/\D/g, "").slice(0, 6)
+                        : text;
+                    updateStructuredAddress({ [field.key]: nextText });
+                  }}
+                  onBlur={() =>
+                    setTouchedFields((prev) => ({ ...prev, [field.key]: true }))
+                  }
+                  placeholder={field.placeholder}
+                  placeholderTextColor={COLORS.textMuted}
+                  keyboardType={field.keyboardType}
+                  maxLength={field.maxLength}
+                  style={styles.fieldInput}
+                />
+                {errMsg ? (
+                  <Text style={styles.fieldErrorText}>{errMsg}</Text>
+                ) : null}
+              </View>
+            );
+          })}
+
+          {addressVerification.status === "CHECKING" && (
+            <View style={styles.verifyNeutralBox}>
+              <ActivityIndicator size="small" color={COLORS.accent} />
+              <Text style={styles.verifyNeutralText}>
+                {addressVerification.message}
+              </Text>
+            </View>
+          )}
+          {addressVerification.status === "VERIFIED" && (
+            <View style={styles.verifyOkBox}>
+              <CheckCircle2 size={14} color="#0F8A65" />
+              <Text style={styles.verifyOkText}>
+                {addressVerification.message}
+              </Text>
+            </View>
+          )}
+          {(addressVerification.status === "PARTIAL_VERIFIED" ||
+            addressVerification.status === "GEOCODER_UNAVAILABLE") &&
+            addressVerification.message && (
+              <View style={styles.verifyWarnBox}>
+                <AlertTriangle size={14} color="#B45309" />
+                <Text style={styles.verifyWarnText}>
+                  {addressVerification.message}
+                </Text>
+              </View>
+            )}
+          {addressVerification.status === "CONFIRM_REQUIRED" && (
+            <View style={styles.verifyWarnBoxCol}>
+              <View style={styles.row}>
+                <AlertTriangle size={14} color="#B45309" />
+                <Text style={styles.verifyWarnText}>
+                  {addressVerification.message}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  updateStructuredAddress({
+                    pin_mismatch_confirmed:
+                      !deliveryLocation.pin_mismatch_confirmed,
+                  })
+                }
+                style={styles.confirmCheckRow}
+              >
+                <View
+                  style={[
+                    styles.confirmCheckbox,
+                    deliveryLocation.pin_mismatch_confirmed &&
+                      styles.confirmCheckboxChecked,
+                  ]}
+                >
+                  {deliveryLocation.pin_mismatch_confirmed ? (
+                    <Check size={12} color={COLORS.white} />
+                  ) : null}
+                </View>
+                <Text style={styles.confirmCheckLabel}>
+                  I confirm the map pin is placed at my exact building gate.
+                </Text>
+              </Pressable>
+            </View>
+          )}
+          {addressVerification.status === "MISMATCH_BLOCKED" && (
+            <View style={styles.verifyBlockBox}>
+              <XCircle size={14} color={COLORS.danger} />
+              <Text style={styles.verifyBlockText}>
+                {addressVerification.message}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Itemized Cart */}
@@ -650,6 +1014,7 @@ export default function CheckoutScreen() {
             quoting ||
             submitting ||
             !quote ||
+            isAddressBlocked ||
             Boolean(orderingHours && !orderingHours.ordering_open)
           }
           onPress={() => {
@@ -660,6 +1025,7 @@ export default function CheckoutScreen() {
             (quoting ||
               submitting ||
               !quote ||
+              isAddressBlocked ||
               Boolean(orderingHours && !orderingHours.ordering_open)) &&
               styles.payBtnDisabled,
           ]}
@@ -670,11 +1036,18 @@ export default function CheckoutScreen() {
             <Text style={styles.payBtnText}>
               {quoting
                 ? "Calculating Total..."
-                : quote
-                  ? remainingUpiPaise === 0 && effectiveUseWallet
-                    ? `Pay with Credits • ${formatINR(quote.total_paise)}`
-                    : `Pay & Place Order • ${formatINR(remainingUpiPaise)}`
-                  : "Pay & Place Order"}
+                : !addressValidation.valid
+                  ? "Complete Doorstep Address"
+                  : addressVerification.status === "MISMATCH_BLOCKED"
+                    ? "Fix Pin / Address Mismatch"
+                    : addressVerification.status === "CONFIRM_REQUIRED" &&
+                        !deliveryLocation.pin_mismatch_confirmed
+                      ? "Confirm Map Pin to Continue"
+                      : quote
+                        ? remainingUpiPaise === 0 && effectiveUseWallet
+                          ? `Pay with Credits • ${formatINR(quote.total_paise)}`
+                          : `Pay & Place Order • ${formatINR(remainingUpiPaise)}`
+                        : "Pay & Place Order"}
             </Text>
           )}
         </Pressable>
@@ -800,6 +1173,143 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontSize: 18,
     fontWeight: "800",
+  },
+  gpsInlineBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.accent,
+  },
+  gpsInlineText: {
+    color: COLORS.white,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  inputGroup: {
+    gap: 4,
+  },
+  inputLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: COLORS.primary,
+  },
+  fieldInput: {
+    height: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 12,
+    fontSize: 13,
+    fontWeight: "500",
+    color: COLORS.primary,
+  },
+  fieldErrorText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: COLORS.danger,
+  },
+  verifyNeutralBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceMuted,
+    padding: 10,
+  },
+  verifyNeutralText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "600",
+    color: COLORS.textMuted,
+  },
+  verifyOkBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "rgba(27,166,114,0.3)",
+    backgroundColor: "rgba(27,166,114,0.1)",
+    padding: 10,
+  },
+  verifyOkText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#0F8A65",
+  },
+  verifyWarnBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FCD34D",
+    backgroundColor: "#FFFBEB",
+    padding: 10,
+  },
+  verifyWarnBoxCol: {
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FCD34D",
+    backgroundColor: "#FFFBEB",
+    padding: 10,
+  },
+  verifyWarnText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#92400E",
+    lineHeight: 16,
+  },
+  verifyBlockBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "rgba(211,47,47,0.3)",
+    backgroundColor: COLORS.dangerSoft,
+    padding: 10,
+  },
+  verifyBlockText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "700",
+    color: COLORS.danger,
+    lineHeight: 16,
+  },
+  confirmCheckRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  confirmCheckbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: "#B45309",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: COLORS.white,
+  },
+  confirmCheckboxChecked: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  confirmCheckLabel: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#78350F",
   },
   browseBtn: {
     marginTop: 6,

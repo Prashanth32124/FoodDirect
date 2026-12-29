@@ -20,6 +20,7 @@ import {
 } from "@/context/ActiveOrderContext";
 import { useAuth } from "@/context/AuthContext";
 import { CartProvider } from "@/context/CartContext";
+import { usePreventAuthBack } from "@/hooks/usePreventAuthBack";
 import { COLORS } from "@/lib/theme";
 
 function HeaderBackButton() {
@@ -135,6 +136,7 @@ export default function CustomerLayout() {
   const insets = useSafeAreaInsets();
   const { user, isLoading, isAuthenticated } = useAuth();
   const bottomPadding = Math.max(insets.bottom, 8);
+  usePreventAuthBack();
 
   if (isLoading) {
     return (

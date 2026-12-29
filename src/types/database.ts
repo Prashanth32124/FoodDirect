@@ -53,6 +53,8 @@ export type HandoverMode =
   | "GATE_DROP_WAIVED"
   | "ADMIN_FORCE_CLOSED";
 
+export type LocationSource = "GPS" | "MAP_PIN";
+
 export type DeliveryOtpType = "DELIVERY" | "ISSUE" | "RETURN";
 
 export interface PhotoCaptureMeta {
@@ -238,6 +240,14 @@ export interface OrderRow {
   delivery_address: string;
   delivery_lat: number;
   delivery_lng: number;
+  house_flat_no?: string | null;
+  building_street?: string | null;
+  landmark?: string | null;
+  area_locality?: string | null;
+  city?: string | null;
+  pincode?: string | null;
+  delivery_accuracy_m?: number | null;
+  location_source?: LocationSource | null;
   distance_meters: number;
   food_base_paise: number;
   food_gst_paise: number;

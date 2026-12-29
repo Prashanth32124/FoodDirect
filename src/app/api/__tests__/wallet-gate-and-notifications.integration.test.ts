@@ -351,6 +351,38 @@ async function bearer(u: typeof CUSTOMER) {
 describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & Refund E2E", () => {
   beforeEach(() => {
     resetRateLimitStore();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("nominatim.openstreetmap.org/reverse")) {
+        return new Response(
+          JSON.stringify({
+            display_name: "Tikkle Road, Labbipet, Vijayawada, Andhra Pradesh, 520010",
+            address: {
+              road: "Tikkle Road",
+              neighbourhood: "Labbipet",
+              city: "Vijayawada",
+              state: "Andhra Pradesh",
+              postcode: "520010",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: String(DROP_LAT),
+              lon: String(DROP_LNG),
+              display_name: "Tikkle Road, Labbipet, Vijayawada, 520010",
+              address: { city: "Vijayawada", postcode: "520010" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not mocked", { status: 503 });
+    });
     vi.stubEnv("NODE_ENV", "test");
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "wallet-gate-test-secret-1234567890");
@@ -369,6 +401,7 @@ describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & R
 
   afterEach(() => {
     resetRateLimitStore();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 
@@ -384,8 +417,15 @@ describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & R
           restaurant_id: REST_ID,
           items: [{ menu_item_id: MENU_DOSA, qty: 2 }], // ₹180 food + ₹25 del + ₹0 plat = ₹205
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: true,
           wallet_only: true,
         }),
@@ -426,8 +466,15 @@ describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & R
           restaurant_id: REST_ID,
           items: [{ menu_item_id: MENU_DOSA, qty: 2 }],
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: true,
           wallet_only: true,
         }),
@@ -579,8 +626,15 @@ describe("Strict Wallet-First Gate -> Merchant Notification -> Driver Pickup & R
           restaurant_id: REST_ID,
           items: [{ menu_item_id: MENU_DOSA, qty: 2 }],
           delivery_address: "Labbipet, Vijayawada",
+          house_flat_no: "Flat 101",
+          building_street: "Kalyani Residency, Tikkle Road",
+          landmark: "Near Venkateswara Temple",
+          area_locality: "Labbipet",
+          city: "Vijayawada",
+          pincode: "520010",
           delivery_lat: DROP_LAT,
           delivery_lng: DROP_LNG,
+          location_source: "GPS",
           use_wallet: true,
           wallet_only: true,
         }),

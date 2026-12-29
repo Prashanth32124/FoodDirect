@@ -1,7 +1,14 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Navigation, RefreshCw, Search } from "lucide-react";
+import {
+  buildGoogleMapsTwoWheelerUrl,
+  formatAccuracyBadge,
+  hasStructuredAddress,
+  isNullIsland,
+  type LocationSource,
+} from "@/lib/delivery-address";
 import { formatINR } from "@/lib/money";
 
 interface AdminPayoutSummary {
@@ -18,6 +25,16 @@ interface AdminOrderItem {
   order_code: string;
   status: string;
   delivery_address: string;
+  delivery_lat?: number | null;
+  delivery_lng?: number | null;
+  house_flat_no?: string | null;
+  building_street?: string | null;
+  landmark?: string | null;
+  area_locality?: string | null;
+  city?: string | null;
+  pincode?: string | null;
+  delivery_accuracy_m?: number | null;
+  location_source?: LocationSource | null;
   distance_meters: number;
   food_subtotal_paise: number;
   delivery_fee_paise: number;
@@ -320,9 +337,60 @@ export function OrdersClient() {
                                       } (${order.driver.phone})`
                                     : "Unassigned"}
                                 </p>
-                                <p className="text-[#686B78]">
-                                  {order.delivery_address}
-                                </p>
+                                {hasStructuredAddress(order) ? (
+                                  <div className="mt-1 space-y-0.5 rounded-lg border border-[#EAECEF] bg-white p-2 text-[11px] text-[#111827]">
+                                    <p className="font-bold">
+                                      {[order.house_flat_no, order.building_street]
+                                        .filter(Boolean)
+                                        .join(", ")}
+                                    </p>
+                                    {order.landmark && (
+                                      <p className="font-semibold text-[#008F4C]">
+                                        Landmark: {order.landmark}
+                                      </p>
+                                    )}
+                                    <p className="text-[#686B78]">
+                                      {[
+                                        order.area_locality,
+                                        order.city,
+                                        order.pincode,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(", ")}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <p className="text-[#686B78]">
+                                    {order.delivery_address}
+                                  </p>
+                                )}
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                  <span className="inline-flex rounded-full border border-[#EAECEF] bg-white px-2 py-0.5 text-[10px] font-bold text-[#111827]">
+                                    {formatAccuracyBadge(
+                                      order.delivery_accuracy_m,
+                                      order.location_source
+                                    )}
+                                  </span>
+                                  {typeof order.delivery_lat === "number" &&
+                                    typeof order.delivery_lng === "number" &&
+                                    !isNullIsland(
+                                      order.delivery_lat,
+                                      order.delivery_lng
+                                    ) && (
+                                      <a
+                                        href={buildGoogleMapsTwoWheelerUrl(
+                                          order.delivery_lat,
+                                          order.delivery_lng
+                                        )}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 rounded-full border border-[#00A859]/30 bg-[#00A859]/10 px-2.5 py-0.5 text-[10px] font-bold text-[#008F4C] hover:bg-[#00A859]/15"
+                                      >
+                                        <Navigation className="size-3" />
+                                        <span>Open in Google Maps</span>
+                                      </a>
+                                    )}
+                                </div>
                               </div>
 
                               <div className="space-y-1">

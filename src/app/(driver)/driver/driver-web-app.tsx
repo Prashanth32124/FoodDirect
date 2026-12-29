@@ -30,6 +30,13 @@ import {
   type CapturedPhotoPayload,
 } from "@/components/LiveCameraCapture";
 import { getCurrentPositionWithFallback } from "@/lib/browser-geo";
+import {
+  buildGoogleMapsTwoWheelerUrl,
+  formatAccuracyBadge,
+  hasStructuredAddress,
+  isNullIsland,
+  type LocationSource,
+} from "@/lib/delivery-address";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { formatINR } from "@/lib/money";
 import {
@@ -72,6 +79,14 @@ interface DriverOrder {
   delivery_address: string;
   delivery_lat: number;
   delivery_lng: number;
+  house_flat_no?: string | null;
+  building_street?: string | null;
+  landmark?: string | null;
+  area_locality?: string | null;
+  city?: string | null;
+  pincode?: string | null;
+  delivery_accuracy_m?: number | null;
+  location_source?: LocationSource | null;
   distance_meters: number;
   delivery_base_paise?: number;
   delivery_fee_paise: number;
@@ -1464,7 +1479,7 @@ export function DriverWebApp({
       // Ignore
     }
     setMe(null);
-    window.location.assign("/login?next=/driver");
+    window.location.replace("/login?next=/driver");
   }
 
   const stats = useMemo(() => {
@@ -2198,10 +2213,43 @@ export function DriverWebApp({
                               </span>
                             )}
                           </div>
-                          <p className="mt-1 flex items-start gap-1.5 text-[14px] font-bold text-[#111827]">
-                            <MapPin className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
-                            <span>{activeOrder.delivery_address}</span>
-                          </p>
+                          <div className="mt-1 space-y-1">
+                            {hasStructuredAddress(activeOrder) ? (
+                              <div className="rounded-lg border border-[#EAECEF] bg-white p-2.5 text-[12px] text-[#111827]">
+                                <p className="font-extrabold">
+                                  {activeOrder.house_flat_no}
+                                  {activeOrder.building_street
+                                    ? `, ${activeOrder.building_street}`
+                                    : ""}
+                                </p>
+                                {activeOrder.landmark && (
+                                  <p className="font-semibold text-[#008F4C]">
+                                    Landmark: {activeOrder.landmark}
+                                  </p>
+                                )}
+                                <p className="text-[#686B78]">
+                                  {[
+                                    activeOrder.area_locality,
+                                    activeOrder.city,
+                                    activeOrder.pincode,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(", ")}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="flex items-start gap-1.5 text-[14px] font-bold text-[#111827]">
+                                <MapPin className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
+                                <span>{activeOrder.delivery_address}</span>
+                              </p>
+                            )}
+                            <span className="inline-flex rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#111827] ring-1 ring-[#EAECEF]">
+                              {formatAccuracyBadge(
+                                activeOrder.delivery_accuracy_m,
+                                activeOrder.location_source
+                              )}
+                            </span>
+                          </div>
                           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
                             <span
                               className={`rounded-full px-2.5 py-0.5 font-bold tabular-nums ${
@@ -2222,15 +2270,23 @@ export function DriverWebApp({
                             </span>
                           </div>
                           <div className="mt-3 flex flex-wrap gap-2">
-                            <a
-                              href={`https://www.google.com/maps/dir/?api=1&destination=${activeOrder.delivery_lat},${activeOrder.delivery_lng}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                            >
-                              <Navigation className="size-3.5 text-[#00A859]" />
-                              <span>Open Maps</span>
-                            </a>
+                            {!isNullIsland(
+                              activeOrder.delivery_lat,
+                              activeOrder.delivery_lng
+                            ) && (
+                              <a
+                                href={buildGoogleMapsTwoWheelerUrl(
+                                  activeOrder.delivery_lat,
+                                  activeOrder.delivery_lng
+                                )}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                              >
+                                <Navigation className="size-3.5 text-[#00A859]" />
+                                <span>Open in Google Maps</span>
+                              </a>
+                            )}
                             {customerTelHref ? (
                               <a
                                 href={customerTelHref}
