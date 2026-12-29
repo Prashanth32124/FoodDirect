@@ -13,7 +13,7 @@ export function BrandLogo({
 }: BrandLogoProps) {
   return (
     <Image
-      src="/icons/logo-mark.png?v=2"
+      src="/icons/logo-mark.png?v=3"
       alt="Food Direct"
       width={size}
       height={size}

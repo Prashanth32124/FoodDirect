@@ -14,6 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://food-direct-rosy.vercel.app"),
   title: {
     default: "Food Direct",
     template: "%s | Food Direct",
@@ -29,28 +30,28 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/icons/favicon-16x16.png?v=2", sizes: "16x16", type: "image/png" },
-      { url: "/icons/favicon-32x32.png?v=2", sizes: "32x32", type: "image/png" },
-      { url: "/icons/icon-192x192.png?v=2", sizes: "192x192", type: "image/png" },
-      { url: "/icons/icon-512x512.png?v=2", sizes: "512x512", type: "image/png" },
+      { url: "/icons/favicon-16x16.png?v=3", sizes: "16x16", type: "image/png" },
+      { url: "/icons/favicon-32x32.png?v=3", sizes: "32x32", type: "image/png" },
+      { url: "/icons/icon-192x192.png?v=3", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512x512.png?v=3", sizes: "512x512", type: "image/png" },
     ],
-    shortcut: "/favicon.ico",
+    shortcut: "/favicon.ico?v=3",
     apple: [
-      { url: "/icons/apple-touch-icon.png?v=2", sizes: "180x180", type: "image/png" },
+      { url: "/icons/apple-touch-icon.png?v=3", sizes: "180x180", type: "image/png" },
     ],
   },
   openGraph: {
     title: "Food Direct",
     description:
       "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
-    images: [{ url: "/icons/og-icon.png?v=2", width: 512, height: 512, alt: "Food Direct" }],
+    images: [{ url: "/icons/og-icon.png?v=3", width: 512, height: 512, alt: "Food Direct" }],
   },
   twitter: {
     card: "summary",
     title: "Food Direct",
     description:
       "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
-    images: ["/icons/og-icon.png?v=2"],
+    images: ["/icons/og-icon.png?v=3"],
   },
 };
 
