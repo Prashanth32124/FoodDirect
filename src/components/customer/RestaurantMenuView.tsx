@@ -2,17 +2,24 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   BadgeCheck,
+  Clock,
   Loader2,
   Minus,
   Plus,
+  RefreshCw,
   Search,
   Star,
   X,
 } from "lucide-react";
 import { getDishVisualMeta, getRestaurantVisualMeta } from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
+import {
+  computeEtaRange,
+  isUnder99SearchQuery,
+} from "@/lib/restaurant-discovery";
 import { FoodImage } from "./FoodImage";
 import type { RestaurantCardData } from "./RestaurantCard";
 import { VegNonVegIcon } from "./VegNonVegIcon";
@@ -43,8 +50,11 @@ interface RestaurantMenuViewProps {
   restaurant: RestaurantCardData;
   menuItems: MenuDishItem[];
   menuLoading: boolean;
+  menuError?: string | null;
+  onRetryMenu?: () => void;
   cartItems: CartEntry[];
   initialUnder99?: boolean;
+  initialSearch?: string;
   onBack: () => void;
   onAddItem: (rest: RestaurantCardData, item: MenuDishItem) => void;
   onUpdateQty: (menuItemId: string, delta: number) => void;
@@ -54,34 +64,52 @@ export function RestaurantMenuView({
   restaurant,
   menuItems,
   menuLoading,
+  menuError = null,
+  onRetryMenu,
   cartItems,
   initialUnder99 = false,
+  initialSearch = "",
   onBack,
   onAddItem,
   onUpdateQty,
 }: RestaurantMenuViewProps) {
-  const [dietFilter, setDietFilter] = useState<"all" | "veg" | "nonveg">("all");
-  const [under99Only, setUnder99Only] = useState(Boolean(initialUnder99));
-  const [dishSearch, setDishSearch] = useState("");
+  const initialTrimmed = initialSearch.trim();
+  const initialIsUnder99 =
+    Boolean(initialUnder99) || isUnder99SearchQuery(initialTrimmed);
 
+  const [dietFilter, setDietFilter] = useState<"all" | "veg" | "nonveg">("all");
+  const [under99Only, setUnder99Only] = useState(initialIsUnder99);
+  const [dishSearch, setDishSearch] = useState(
+    initialIsUnder99 ? "" : initialTrimmed
+  );
+
+  // Reset all menu filters when switching restaurants (while carrying over homepage search)
   useEffect(() => {
-    setUnder99Only(Boolean(initialUnder99));
-  }, [restaurant.id, initialUnder99]);
+    const trimmed = initialSearch.trim();
+    const under99Search = isUnder99SearchQuery(trimmed);
+    setDietFilter("all");
+    setUnder99Only(Boolean(initialUnder99) || under99Search);
+    setDishSearch(under99Search ? "" : trimmed);
+  }, [restaurant.id, initialUnder99, initialSearch]);
 
   const meta = getRestaurantVisualMeta(restaurant);
-  const etaMin = Math.max(10, restaurant.avg_prep_mins);
-  const etaMax = etaMin + 5;
+  const { min: etaMin, max: etaMax } = computeEtaRange(
+    restaurant.avg_prep_mins,
+    restaurant.distance_meters
+  );
   const distKm = (restaurant.distance_meters / 1000).toFixed(1);
 
   const groupedMenu = useMemo(() => {
     const query = dishSearch.trim().toLowerCase();
+    const queryUnder99 = isUnder99SearchQuery(query);
     const filtered = menuItems.filter((item) => {
       if (dietFilter === "veg" && !item.is_veg) return false;
       if (dietFilter === "nonveg" && item.is_veg) return false;
       const pricePaise = item.display_price_paise ?? item.dine_in_price_paise;
-      if (under99Only && pricePaise > 9900) return false;
+      if ((under99Only || queryUnder99) && pricePaise > 9900) return false;
       if (
         query &&
+        !queryUnder99 &&
         !item.name.toLowerCase().includes(query) &&
         !item.category.toLowerCase().includes(query)
       ) {
@@ -139,27 +167,62 @@ export function RestaurantMenuView({
             </p>
           </div>
 
-          <div className="shrink-0 overflow-hidden rounded-xl border border-[#EAECEF] text-center">
-            <div className="flex items-center justify-center gap-0.5 bg-[#1BA672] px-2.5 py-1 text-[13px] font-extrabold text-white tabular-nums">
-              <span>{meta.rating}</span>
-              <Star className="size-3 fill-white text-white" />
+          {meta.rating ? (
+            <div className="shrink-0 overflow-hidden rounded-xl border border-[#EAECEF] text-center">
+              <div className="flex items-center justify-center gap-0.5 bg-[#1BA672] px-2.5 py-1 text-[13px] font-extrabold text-white tabular-nums">
+                <span>{meta.rating}</span>
+                <Star className="size-3 fill-white text-white" />
+              </div>
+              <div className="bg-white px-2 py-0.5 text-[10px] font-bold text-[#686B78] tabular-nums">
+                {meta.ratingCount}
+              </div>
             </div>
-            <div className="bg-white px-2 py-0.5 text-[10px] font-bold text-[#686B78] tabular-nums">
-              {meta.ratingCount}
+          ) : (
+            <div className="shrink-0 rounded-xl border border-[#00A859]/25 bg-[#00A859]/8 px-2.5 py-1.5 text-center">
+              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#008F4C]">
+                <BadgeCheck className="size-3.5" />
+                <span>Verified Menu</span>
+              </span>
+              <span className="block text-[10px] font-semibold text-[#686B78]">
+                New on Food Direct
+              </span>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#EAECEF] pt-3">
           <span className="inline-flex items-center gap-1 rounded-md bg-[#00A859]/10 px-2.5 py-1 text-[11px] font-bold text-[#00A859]">
             <BadgeCheck className="size-3.5" />
-            Exact Restaurant Menu Prices
+            Exact Menu Prices (incl. 5% GST)
           </span>
           <span className="inline-flex items-center rounded-md bg-[#FF2E7E]/10 px-2.5 py-1 text-[11px] font-bold text-[#FF2E7E]">
             ₹0 Platform Fee
           </span>
+          {restaurant.is_pure_veg && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[#0F8A65]/10 px-2.5 py-1 text-[11px] font-bold text-[#0F8A65]">
+              <VegNonVegIcon isVeg={true} size={11} />
+              Pure Veg
+            </span>
+          )}
         </div>
       </div>
+
+      {/* Prominent Closed Kitchen Banner */}
+      {!restaurant.is_open && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl border border-[#111827]/20 bg-[#111827]/5 px-4 py-3 text-[12px] text-[#111827]"
+        >
+          <Clock className="mt-0.5 size-4 shrink-0 text-[#111827]" />
+          <div>
+            <p className="font-extrabold">This kitchen is currently closed</p>
+            <p className="font-medium text-[#686B78]">
+              You can browse the full menu now. Ordering reopens as soon as the
+              kitchen switches back to Open.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Menu Search & Diet Filters */}
       <div className="space-y-2.5">
@@ -169,7 +232,8 @@ export function RestaurantMenuView({
             type="text"
             value={dishSearch}
             onChange={(e) => setDishSearch(e.target.value)}
-            placeholder="Search in menu..."
+            aria-label="Search dishes in menu"
+            placeholder="Search in menu (or 'Under ₹99')..."
             className="h-11 w-full rounded-xl bg-[#F4F5F7] pl-10 pr-9 text-[13px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/40"
           />
           {dishSearch && (
@@ -251,6 +315,29 @@ export function RestaurantMenuView({
               <div className="size-[112px] animate-pulse rounded-2xl bg-[#F4F5F7]" />
             </div>
           ))}
+        </div>
+      ) : menuError ? (
+        <div
+          role="alert"
+          className="space-y-3 rounded-2xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-10 text-center"
+        >
+          <AlertTriangle className="mx-auto size-6 text-[#D32F2F]" />
+          <div>
+            <p className="text-[14px] font-bold text-[#111827]">
+              Could not load this menu
+            </p>
+            <p className="mt-1 text-[12px] text-[#D32F2F]">{menuError}</p>
+          </div>
+          {onRetryMenu && (
+            <button
+              type="button"
+              onClick={onRetryMenu}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#00A859] px-4 py-2 text-xs font-bold text-white hover:bg-[#008F4C]"
+            >
+              <RefreshCw className="size-3.5" />
+              <span>Retry</span>
+            </button>
+          )}
         </div>
       ) : groupedMenu.length === 0 ? (
         <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-10 text-center">

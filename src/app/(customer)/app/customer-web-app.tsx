@@ -45,7 +45,11 @@ import {
   type StructuredAddressDraft,
 } from "@/components/customer/DeliveryAddressForm";
 import { EditProfileModal } from "@/components/customer/EditProfileModal";
-import { FilterPills, type FilterKey } from "@/components/customer/FilterPills";
+import {
+  FilterPills,
+  type FilterKey,
+  type SortMode,
+} from "@/components/customer/FilterPills";
 import { HelpSupportModal } from "@/components/customer/HelpSupportModal";
 import { LiveOrderMap } from "@/components/customer/LiveOrderMap";
 import {
@@ -100,6 +104,11 @@ import {
   formatOrderStatusLabel,
   isActiveOrderStatus,
 } from "@/lib/order-display-helpers";
+import { fetchOrderingHoursClient } from "@/lib/ordering-hours-client";
+import {
+  filterAndSortRestaurants,
+  hasActiveDiscoveryControls,
+} from "@/lib/restaurant-discovery";
 import {
   ACTIVE_BANNER_STATUSES,
   sanitizeTelHref,
@@ -526,12 +535,14 @@ export function CustomerWebApp({
   const [activeFilters, setActiveFilters] = useState<Set<FilterKey>>(
     () => new Set()
   );
+  const [sortMode, setSortMode] = useState<SortMode>("nearest");
 
   const [selectedRest, setSelectedRest] = useState<RestaurantCardData | null>(
     null
   );
   const [menuItems, setMenuItems] = useState<MenuDishItem[]>([]);
   const [menuLoading, setMenuLoading] = useState(false);
+  const [menuError, setMenuError] = useState<string | null>(null);
 
   const [cartRest, setCartRest] = useState<{ id: string; name: string } | null>(
     null
@@ -640,14 +651,15 @@ export function CustomerWebApp({
   const arrivedAlertedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    void fetch("/api/settings/ordering-hours", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (json && typeof json.ordering_open === "boolean") {
-          setOrderingHours(json);
-        }
-      })
-      .catch(() => undefined);
+    let active = true;
+    void fetchOrderingHoursClient().then((json) => {
+      if (active && json) {
+        setOrderingHours(json);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleConfirmAllItems = async (orderId: string) => {
@@ -1715,16 +1727,26 @@ export function CustomerWebApp({
     setSelectedRest(rest);
     setTab("explore");
     setMenuLoading(true);
+    setMenuError(null);
     setMenuItems([]);
     window.scrollTo({ top: 0, behavior: "smooth" });
     try {
       const res = await fetch(`/api/restaurants/${rest.id}`, {
         cache: "no-store",
       });
-      if (res.ok) {
-        const json = await res.json();
-        setMenuItems((json.menu_items ?? []) as MenuDishItem[]);
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setMenuError(
+          errJson.error ?? "Unable to load dishes right now. Please try again."
+        );
+        return;
       }
+      const json = await res.json();
+      setMenuItems((json.menu_items ?? []) as MenuDishItem[]);
+    } catch {
+      setMenuError("Network error while loading this menu. Please try again.");
     } finally {
       setMenuLoading(false);
     }
@@ -2696,65 +2718,49 @@ export function CustomerWebApp({
   }, [restaurants.length, selectedCraving, availableCravingIds]);
 
   const filteredRestaurants = useMemo(() => {
-    const query = restSearch.trim().toLowerCase();
     const cravingObj = selectedCraving
       ? CRAVINGS.find((c) => c.id === selectedCraving)
       : null;
 
-    return restaurants.filter((rest) => {
-      const searchable = [
-        rest.name,
-        rest.area,
-        rest.address,
-        ...(rest.categories ?? []),
-        ...(rest.dish_names ?? []),
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      if (query) {
-        if (query === "under 99" || query === "under ₹99" || query === "99") {
-          if (
-            rest.min_price_paise === null ||
-            rest.min_price_paise === undefined ||
-            rest.min_price_paise > 9900
-          ) {
-            return false;
-          }
-        } else if (!searchable.includes(query)) {
-          return false;
-        }
-      }
-
-      if (cravingObj) {
-        const matchesCraving = cravingObj.keywords.some((kw) =>
-          searchable.includes(kw)
-        );
-        if (!matchesCraving) return false;
-      }
-
-      if (activeFilters.has("under99")) {
-        if (
-          rest.min_price_paise === null ||
-          rest.min_price_paise === undefined ||
-          rest.min_price_paise > 9900
-        ) {
-          return false;
-        }
-      }
-
-      if (activeFilters.has("pureVeg") && !rest.is_pure_veg) {
-        return false;
-      }
-
-      if (activeFilters.has("fastDelivery") && rest.avg_prep_mins > 20) {
-        return false;
-      }
-
-      // "menuPrice" & "zeroPlatformFee" apply to every Food Direct partner restaurant
-      return true;
+    return filterAndSortRestaurants(restaurants, {
+      query: restSearch,
+      cravingKeywords: cravingObj?.keywords ?? null,
+      activeFilters,
+      sortMode,
     });
-  }, [restaurants, restSearch, selectedCraving, activeFilters]);
+  }, [restaurants, restSearch, selectedCraving, activeFilters, sortMode]);
+
+  const hasActiveControls = hasActiveDiscoveryControls({
+    query: restSearch,
+    selectedCraving,
+    activeFilters,
+    sortMode,
+  });
+
+  function clearAllDiscoveryFilters() {
+    setRestSearch("");
+    setSelectedCraving(null);
+    setActiveFilters(new Set());
+    setSortMode("nearest");
+  }
+
+  // Add bottom clearance on CustomerFooter whenever the floating cart bar is visible
+  useEffect(() => {
+    const hasBar = cartItemCount > 0 && !checkoutOpen;
+    document.documentElement.classList.toggle("fd-has-floating-cart", hasBar);
+    return () => {
+      document.documentElement.classList.remove("fd-has-floating-cart");
+    };
+  }, [cartItemCount, checkoutOpen]);
+
+  // Isolate Tax Invoice cleanly when printing / saving as PDF
+  useEffect(() => {
+    const active = Boolean(invoiceOpen && trackingDetail?.tax_invoice);
+    document.body.classList.toggle("fd-invoice-open", active);
+    return () => {
+      document.body.classList.remove("fd-invoice-open");
+    };
+  }, [invoiceOpen, trackingDetail?.tax_invoice]);
 
   // Customer mode is open immediately to EVERY authenticated user
   // (including PENDING / REJECTED / SUSPENDED / APPROVED partners & admins).
@@ -3093,6 +3099,7 @@ export function CustomerWebApp({
                   type="text"
                   value={restSearch}
                   onChange={(e) => setRestSearch(e.target.value)}
+                  aria-label="Search restaurants or dishes"
                   placeholder="Search 'Biryani', 'Dosa', 'Under ₹99'..."
                   className="h-11 w-full rounded-xl bg-[#F4F5F7] pl-10 pr-9 text-[13px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/35"
                 />
@@ -3213,6 +3220,7 @@ export function CustomerWebApp({
 
             {/* Craving Carousel */}
             <CravingCarousel
+              loading={restLoading}
               selectedCraving={selectedCraving}
               onSelectCraving={setSelectedCraving}
               availableCravingIds={
@@ -3220,11 +3228,19 @@ export function CustomerWebApp({
               }
             />
 
-            {/* Single-row scrollable filter pills */}
+            {/* Static trust chips + real interactive filter/sort pills */}
             <div className="-mt-2">
               <FilterPills
                 activeFilters={activeFilters}
                 onToggleFilter={toggleFilter}
+                sortMode={sortMode}
+                onCycleSort={() =>
+                  setSortMode((prev) =>
+                    prev === "nearest" ? "priceLowToHigh" : "nearest"
+                  )
+                }
+                hasActiveControls={hasActiveControls}
+                onClearAll={clearAllDiscoveryFilters}
               />
             </div>
 
@@ -3249,12 +3265,6 @@ export function CustomerWebApp({
                 )}
               </div>
 
-              {restError && (
-                <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-medium text-[#D32F2F]">
-                  {restError}
-                </div>
-              )}
-
               {restLoading ? (
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
                   {[0, 1, 2].map((i) => (
@@ -3264,6 +3274,47 @@ export function CustomerWebApp({
                       <div className="h-3 w-1/2 animate-pulse rounded bg-[#F4F5F7]" />
                     </div>
                   ))}
+                </div>
+              ) : restError ? (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-2xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-10 text-center"
+                >
+                  <AlertTriangle className="mx-auto size-6 text-[#D32F2F]" />
+                  <div>
+                    <p className="text-[15px] font-bold text-[#111827]">
+                      Could not load nearby kitchens
+                    </p>
+                    <p className="mt-1 text-[13px] font-medium text-[#D32F2F]">
+                      {restError}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void loadRestaurants(activeBrowseLat, activeBrowseLng)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#00A859] px-5 py-2.5 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                  >
+                    <RefreshCw className="size-4" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : restaurants.length === 0 ? (
+                <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-12 text-center">
+                  <p className="text-[15px] font-bold text-[#111827]">
+                    No kitchens available in this area yet
+                  </p>
+                  <p className="mt-1 text-[13px] text-[#686B78]">
+                    Try moving your delivery pin or check back shortly.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openLocationPicker(true)}
+                    className="mt-4 rounded-xl bg-[#00A859] px-5 py-2.5 text-[13px] font-bold text-white hover:bg-[#008F4C]"
+                  >
+                    Change location
+                  </button>
                 </div>
               ) : filteredRestaurants.length === 0 ? (
                 <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-12 text-center">
@@ -3276,11 +3327,7 @@ export function CustomerWebApp({
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
-                      setRestSearch("");
-                      setSelectedCraving(null);
-                      setActiveFilters(new Set());
-                    }}
+                    onClick={clearAllDiscoveryFilters}
                     className="mt-4 rounded-xl bg-[#00A859] px-5 py-2.5 text-[13px] font-bold text-white hover:bg-[#008F4C]"
                   >
                     Clear all filters
@@ -3308,9 +3355,15 @@ export function CustomerWebApp({
             restaurant={selectedRest}
             menuItems={menuItems}
             menuLoading={menuLoading}
+            menuError={menuError}
+            onRetryMenu={() => void openRestaurant(selectedRest)}
             cartItems={cartItems}
             initialUnder99={activeFilters.has("under99")}
-            onBack={() => setSelectedRest(null)}
+            initialSearch={restSearch}
+            onBack={() => {
+              setSelectedRest(null);
+              setMenuError(null);
+            }}
             onAddItem={addItemToCart}
             onUpdateQty={updateCartQty}
           />
@@ -5133,7 +5186,10 @@ export function CustomerWebApp({
           }}
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 print:static print:bg-white print:p-0"
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 print:max-h-none print:max-w-none print:rounded-none print:shadow-none">
+          <div
+            data-print-invoice="true"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 print:max-h-none print:max-w-none print:rounded-none print:shadow-none"
+          >
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
               <div>
                 <h3 className="text-[16px] font-extrabold text-[#111827]">

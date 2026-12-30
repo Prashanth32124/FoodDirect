@@ -7,13 +7,42 @@ interface CravingCarouselProps {
   selectedCraving: string | null;
   onSelectCraving: (id: string | null) => void;
   availableCravingIds?: ReadonlySet<string>;
+  loading?: boolean;
 }
 
 export function CravingCarousel({
   selectedCraving,
   onSelectCraving,
   availableCravingIds,
+  loading = false,
 }: CravingCarouselProps) {
+  if (loading) {
+    return (
+      <section aria-labelledby="cravings-heading" className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2
+            id="cravings-heading"
+            className="text-[17px] font-extrabold tracking-tight text-[#111827]"
+          >
+            What&apos;s on your mind?
+          </h2>
+        </div>
+        <div className="no-scrollbar flex gap-3.5 overflow-x-auto pb-1">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div
+              key={i}
+              className="flex shrink-0 flex-col items-center gap-1.5"
+              aria-hidden="true"
+            >
+              <div className="size-[72px] animate-pulse rounded-full bg-[#F4F5F7] sm:size-20" />
+              <div className="h-3 w-12 animate-pulse rounded bg-[#F4F5F7]" />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   const visibleCravings = availableCravingIds
     ? CRAVINGS.filter((c) => availableCravingIds.has(c.id))
     : CRAVINGS;

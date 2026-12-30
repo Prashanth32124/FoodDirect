@@ -60,43 +60,68 @@ export const CRAVINGS: CravingItem[] = [
 
 export interface RestaurantVisualMeta {
   coverImage: string;
-  rating: string;
-  ratingCount: string;
+  rating: string | null;
+  ratingCount: string | null;
   cuisines: string;
   overlayHeadline: string;
 }
 
-const RESTAURANT_META_BY_ID: Record<string, RestaurantVisualMeta> = {
+const RESTAURANT_COVER_BY_ID: Record<
+  string,
+  { coverImage: string; cuisines: string; overlayHeadline: string }
+> = {
   "a1111111-1111-4111-8111-111111111101": {
     coverImage: "/images/food/rest-tiffin.jpg",
-    rating: "4.6",
-    ratingCount: "1.2K+",
     cuisines: "South Indian, Tiffins, Filter Coffee",
     overlayHeadline: "0% MARKUP • MENU PRICE",
   },
   "a1111111-1111-4111-8111-111111111102": {
     coverImage: "/images/food/rest-andhra-meals.jpg",
-    rating: "4.5",
-    ratingCount: "850+",
     cuisines: "Andhra Meals, Home Style, Curries",
     overlayHeadline: "0% MARKUP • MENU PRICE",
   },
   "a1111111-1111-4111-8111-111111111103": {
     coverImage: "/images/food/rest-biryani.jpg",
-    rating: "4.4",
-    ratingCount: "1.5K+",
     cuisines: "Biryani, Andhra Starters, Curries",
     overlayHeadline: "0% MARKUP • MENU PRICE",
   },
 };
 
+function formatRatingCount(count: number): string {
+  if (count >= 1000) {
+    return `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}K+`;
+  }
+  return String(count);
+}
+
 export function getRestaurantVisualMeta(rest: {
   id: string;
   name: string;
   categories?: string[];
+  avg_rating?: number | null;
+  rating_count?: number | null;
 }): RestaurantVisualMeta {
-  const known = RESTAURANT_META_BY_ID[rest.id];
-  if (known) return known;
+  const hasRealRating =
+    typeof rest.avg_rating === "number" &&
+    Number.isFinite(rest.avg_rating) &&
+    rest.avg_rating > 0 &&
+    typeof rest.rating_count === "number" &&
+    Number.isFinite(rest.rating_count) &&
+    rest.rating_count > 0;
+
+  const rating = hasRealRating ? rest.avg_rating!.toFixed(1) : null;
+  const ratingCount = hasRealRating
+    ? formatRatingCount(Math.round(rest.rating_count!))
+    : null;
+
+  const known = RESTAURANT_COVER_BY_ID[rest.id];
+  if (known) {
+    return {
+      ...known,
+      rating,
+      ratingCount,
+    };
+  }
 
   const haystack = `${rest.name} ${(rest.categories ?? []).join(" ")}`.toLowerCase();
 
@@ -124,8 +149,8 @@ export function getRestaurantVisualMeta(rest: {
 
   return {
     coverImage,
-    rating: "4.3",
-    ratingCount: "250+",
+    rating,
+    ratingCount,
     cuisines,
     overlayHeadline: "0% MARKUP • MENU PRICE",
   };

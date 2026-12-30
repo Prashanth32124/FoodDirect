@@ -156,6 +156,10 @@
   animation: fd-pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
 }
 
+.fd-has-floating-cart footer[data-customer-footer="true"] {
+  padding-bottom: 6.5rem;
+}
+
 @media print {
   * {
     -webkit-print-color-adjust: exact !important;
@@ -163,5 +167,29 @@
   }
   body {
     background: #ffffff !important;
+  }
+  body.fd-invoice-open * {
+    visibility: hidden !important;
+  }
+  body.fd-invoice-open [data-print-invoice="true"],
+  body.fd-invoice-open [data-print-invoice="true"] * {
+    visibility: visible !important;
+  }
+  body.fd-invoice-open [data-print-invoice="true"] {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 1.5rem !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+  body.fd-invoice-open [data-print-invoice="true"] .print\:hidden {
+    display: none !important;
   }
 }

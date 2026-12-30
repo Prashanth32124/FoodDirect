@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { computeGstInclusivePaise } from "@/lib/gst";
 import { getPilotConfig } from "@/lib/pricing";
+import { sortRestaurantsOpenFirst } from "@/lib/restaurant-discovery";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface PublicRestaurantDbRow {
@@ -141,11 +142,12 @@ export async function GET(request: Request) {
         dish_names: agg ? agg.dishNames : [],
       };
     })
-    .filter((r) => r.distance_meters <= pilot.maxRadiusMeters)
-    .sort((a, b) => a.distance_meters - b.distance_meters);
+    .filter((r) => r.distance_meters <= pilot.maxRadiusMeters);
+
+  const sortedRestaurants = sortRestaurantsOpenFirst(restaurants, "nearest");
 
   return NextResponse.json({
-    restaurants,
+    restaurants: sortedRestaurants,
     pilot_center: {
       lat: pilot.centerLat,
       lng: pilot.centerLng,

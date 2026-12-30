@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Headphones, MessageCircle, Phone } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import { fetchOrderingHoursClient } from "@/lib/ordering-hours-client";
 import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
@@ -34,26 +35,14 @@ export function CustomerFooter() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/settings/ordering-hours", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            support_open_time?: string;
-            support_close_time?: string;
-          } | null
-        ) => {
-          if (!active || !data) return;
-          const openLabel = formatTime12Hour(data.support_open_time);
-          const closeLabel = formatTime12Hour(data.support_close_time);
-          if (openLabel && closeLabel) {
-            setSupportWindowLabel(`${openLabel} – ${closeLabel} IST`);
-          }
-        }
-      )
-      .catch(() => {
-        // Keep 7 AM – 11 PM IST fallback
-      });
+    void fetchOrderingHoursClient().then((data) => {
+      if (!active || !data) return;
+      const openLabel = formatTime12Hour(data.support_open_time);
+      const closeLabel = formatTime12Hour(data.support_close_time);
+      if (openLabel && closeLabel) {
+        setSupportWindowLabel(`${openLabel} – ${closeLabel} IST`);
+      }
+    });
     return () => {
       active = false;
     };
@@ -68,7 +57,10 @@ export function CustomerFooter() {
   }
 
   return (
-    <footer className="mt-8 border-t border-[#EAECEF] bg-white py-6">
+    <footer
+      data-customer-footer="true"
+      className="mt-8 border-t border-[#EAECEF] bg-white py-6 print:hidden"
+    >
       <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 px-4 text-center text-[12px] text-[#686B78] md:max-w-5xl">
         {/* Always-Visible Live Support Action Row */}
         <div className="flex w-full flex-col items-center justify-between gap-3 rounded-2xl border border-[#00A859]/20 bg-[#00A859]/5 px-4 py-3.5 sm:flex-row sm:text-left">

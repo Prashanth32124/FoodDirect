@@ -1,9 +1,11 @@
 "use client";
 
-import { Star } from "lucide-react";
+import { BadgeCheck, Star } from "lucide-react";
 import { getRestaurantVisualMeta } from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
+import { computeEtaRange } from "@/lib/restaurant-discovery";
 import { FoodImage } from "./FoodImage";
+import { VegNonVegIcon } from "./VegNonVegIcon";
 
 export interface RestaurantCardData {
   id: string;
@@ -19,6 +21,8 @@ export interface RestaurantCardData {
   menu_item_count: number;
   min_price_paise?: number | null;
   is_pure_veg?: boolean;
+  avg_rating?: number | null;
+  rating_count?: number | null;
   categories?: string[];
   dish_names?: string[];
 }
@@ -35,8 +39,10 @@ export function RestaurantCard({
   priority = false,
 }: RestaurantCardProps) {
   const meta = getRestaurantVisualMeta(restaurant);
-  const etaMin = Math.max(10, restaurant.avg_prep_mins);
-  const etaMax = etaMin + 5;
+  const { min: etaMin, max: etaMax } = computeEtaRange(
+    restaurant.avg_prep_mins,
+    restaurant.distance_meters
+  );
   const distKm = (restaurant.distance_meters / 1000).toFixed(1);
   const hasUnder99 =
     restaurant.min_price_paise !== null &&
@@ -70,7 +76,7 @@ export function RestaurantCard({
         />
 
         {/* Top-left sparing badge */}
-        <div className="absolute left-3 top-3 flex items-center gap-1.5">
+        <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
           {!restaurant.is_open ? (
             <span className="rounded-md bg-[#111827]/90 px-2 py-0.5 text-[11px] font-bold text-white">
               Currently Closed
@@ -80,6 +86,12 @@ export function RestaurantCard({
               Under ₹99
             </span>
           ) : null}
+          {restaurant.is_pure_veg && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-white/95 px-2 py-0.5 text-[11px] font-bold text-[#0F8A65] shadow-sm">
+              <VegNonVegIcon isVeg={true} size={11} />
+              <span>Pure Veg</span>
+            </span>
+          )}
         </div>
 
         {/* Bottom-left bold white overlay text */}
@@ -102,10 +114,17 @@ export function RestaurantCard({
           <h3 className="truncate text-[16px] font-extrabold tracking-tight text-[#111827] group-hover:text-[#00A859]">
             {restaurant.name}
           </h3>
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[#1BA672] px-1.5 py-0.5 text-[12px] font-bold text-white tabular-nums">
-            <span>{meta.rating}</span>
-            <Star className="size-3 fill-white text-white" />
-          </span>
+          {meta.rating ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[#1BA672] px-1.5 py-0.5 text-[12px] font-bold text-white tabular-nums">
+              <span>{meta.rating}</span>
+              <Star className="size-3 fill-white text-white" />
+            </span>
+          ) : (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#00A859]/25 bg-[#00A859]/8 px-1.5 py-0.5 text-[10px] font-bold text-[#008F4C]">
+              <BadgeCheck className="size-3" />
+              <span>Verified Menu</span>
+            </span>
+          )}
         </div>
 
         <p className="mt-0.5 truncate text-[13px] font-medium text-[#686B78]">
