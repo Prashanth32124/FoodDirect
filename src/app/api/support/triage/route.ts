@@ -34,6 +34,7 @@ const triageSchema = z.object({
     "FOOD_QUALITY",
     "PAYMENT_REFUND",
     "CANCEL_ORDER",
+    "GENERAL_QUERY",
   ]),
   issue_subtype: z
     .enum(["MISSING_ITEM", "WRONG_ITEM", "SPILLAGE", "FOOD_QUALITY"])
@@ -433,7 +434,52 @@ export async function POST(request: Request) {
     }
 
     // -------------------------------------------------------------------------
-    // 6. Cancel Order preview
+    // 6. General Inquiry (no order required)
+    // -------------------------------------------------------------------------
+    if (parsed.data.category === "GENERAL_QUERY") {
+      const noteText = (parsed.data.notes ?? "").trim();
+      if (noteText.length < 5) {
+        return NextResponse.json(
+          {
+            error: "Please enter at least 5 characters describing your question.",
+            code: "VALIDATION_ERROR",
+          },
+          { status: 400 }
+        );
+      }
+
+      const { data: ticket, error: ticketErr } = await admin
+        .from("support_tickets")
+        .insert({
+          order_id: order?.id ?? null,
+          user_id: user.id,
+          reporter_role: user.role,
+          category: "GENERAL_QUERY",
+          priority: 2,
+          status: "OPEN",
+          summary: noteText,
+          metadata_json: {},
+        })
+        .select("*")
+        .maybeSingle();
+
+      if (ticketErr) {
+        return NextResponse.json(
+          { error: ticketErr.message, code: "DB_ERROR" },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        category: "GENERAL_QUERY",
+        support_ticket: ticket ?? null,
+        support_links: supportLinks,
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Cancel Order preview
     // -------------------------------------------------------------------------
     if (!order) {
       return NextResponse.json(

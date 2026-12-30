@@ -290,6 +290,19 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    let unpaidOnly = false;
+    try {
+      const contentType = request.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const body = (await request.json().catch(() => null)) as {
+          unpaid_only?: unknown;
+        } | null;
+        unpaidOnly = body?.unpaid_only === true;
+      }
+    } catch {
+      unpaidOnly = false;
+    }
+
     const admin = createAdminClient();
     const { data: orderData, error: fetchError } = await admin
       .from("orders")
@@ -403,6 +416,19 @@ export async function POST(request: Request, context: RouteContext) {
           ...settlement,
         },
         { status: 200 }
+      );
+    }
+
+    // Strict guard for Razorpay "Cancel & Return": never cancel an already-paid/progressed order
+    if (unpaidOnly && order.status !== "CREATED") {
+      return NextResponse.json(
+        {
+          error:
+            "This order has already been paid or progressed and cannot be cancelled as unpaid.",
+          code: "ORDER_ALREADY_PAID",
+          status: order.status,
+        },
+        { status: 409 }
       );
     }
 

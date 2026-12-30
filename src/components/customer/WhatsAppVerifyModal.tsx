@@ -51,6 +51,7 @@ export function WhatsAppVerifyModal({
   const [error, setError] = useState<string | null>(null);
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const completedRef = useRef(false);
@@ -242,14 +243,25 @@ export function WhatsAppVerifyModal({
     };
   }, [open, verifiedPhone, pollStatus]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !loading) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, loading, onClose]);
+
   async function handleCopy() {
     if (!challenge) return;
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(challenge.prefill_text);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopied(false);
+      setCopyFailed(true);
     }
   }
 
@@ -270,6 +282,9 @@ export function WhatsAppVerifyModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="whatsapp-verify-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
     >
       <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-[0_20px_50px_rgba(17,24,39,0.22)]">
         <div className="flex items-start justify-between border-b border-[#EAECEF] px-5 py-4">
@@ -415,6 +430,11 @@ export function WhatsAppVerifyModal({
                     <p className="mt-2 select-all rounded-lg bg-white px-3 py-2 font-mono text-[13px] font-bold text-[#111827]">
                       {challenge.prefill_text}
                     </p>
+                    {copyFailed && (
+                      <p className="mt-1 text-[10px] font-semibold text-amber-800">
+                        Clipboard blocked — select and copy the message manually.
+                      </p>
+                    )}
                     {challenge.business_phone && (
                       <p className="mt-1.5 text-[11px] font-semibold text-[#686B78]">
                         Send to:{" "}

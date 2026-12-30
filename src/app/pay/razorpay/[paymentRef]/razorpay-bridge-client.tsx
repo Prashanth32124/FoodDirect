@@ -29,11 +29,14 @@ export function RazorpayBridgeClient({
     "ready" | "opening" | "verified" | "dismissed" | "failed"
   >(alreadySettled ? "verified" : "ready");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const autoLaunchedRef = useRef(false);
 
   const launch = useCallback(async () => {
     setStatus("opening");
     setErrorMsg(null);
+    setNoticeMsg(null);
     const outcome = await openAndVerifyRazorpayCheckout({
       keyId,
       razorpayOrderId,
@@ -49,6 +52,9 @@ export function RazorpayBridgeClient({
       }, 900);
     } else if (outcome.status === "dismissed") {
       setStatus("dismissed");
+      setNoticeMsg(
+        "Payment was cancelled. Retry below or return to Food Direct."
+      );
     } else {
       setStatus("failed");
       setErrorMsg(outcome.error);
@@ -62,6 +68,42 @@ export function RazorpayBridgeClient({
     returnUrl,
     topupOrderId,
   ]);
+
+  async function handleCancelAndReturn() {
+    if (cancelling) return;
+    if (orderId && !alreadySettled && status !== "verified") {
+      setCancelling(true);
+      setErrorMsg(null);
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(orderId)}/cancel`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ unpaid_only: true }),
+          }
+        );
+        const json = (await res.json().catch(() => ({}))) as {
+          code?: string;
+        };
+        if (res.status === 409 && json.code === "ORDER_ALREADY_PAID") {
+          setNoticeMsg(
+            "Your payment was already confirmed — opening your order..."
+          );
+          setStatus("verified");
+          window.setTimeout(() => {
+            window.location.href = returnUrl;
+          }, 700);
+          return;
+        }
+      } catch {
+        // Navigate back even if network hiccups; lazy expiry cleans up stale CREATED orders
+      } finally {
+        setCancelling(false);
+      }
+    }
+    window.location.href = "/app";
+  }
 
   useEffect(() => {
     if (alreadySettled || autoLaunchedRef.current) return;
@@ -94,6 +136,12 @@ export function RazorpayBridgeClient({
           </p>
         </div>
 
+        {noticeMsg && (
+          <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-900">
+            {noticeMsg}
+          </p>
+        )}
+
         {errorMsg && (
           <p className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-medium text-[#D32F2F]">
             {errorMsg}
@@ -116,7 +164,7 @@ export function RazorpayBridgeClient({
           <div className="space-y-2">
             <button
               type="button"
-              disabled={status === "opening"}
+              disabled={status === "opening" || cancelling}
               onClick={() => void launch()}
               className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
             >
@@ -124,12 +172,14 @@ export function RazorpayBridgeClient({
                 ? "Opening Razorpay..."
                 : `Pay ${formatINR(amountPaise)} via Razorpay`}
             </button>
-            <Link
-              href="/app"
-              className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-[#EAECEF] text-[12px] font-bold text-[#686B78]"
+            <button
+              type="button"
+              disabled={status === "opening" || cancelling}
+              onClick={() => void handleCancelAndReturn()}
+              className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-[#EAECEF] text-[12px] font-bold text-[#686B78] hover:bg-[#F4F5F7] disabled:opacity-50"
             >
-              Cancel &amp; Return
-            </Link>
+              {cancelling ? "Returning..." : "Cancel & Return"}
+            </button>
           </div>
         )}
       </div>

@@ -22,8 +22,10 @@ import {
   Pencil,
   Phone,
   Plus,
+  Printer,
   ReceiptText,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -90,6 +92,14 @@ import {
 import { CRAVINGS } from "@/lib/food-catalog";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { formatINR, rupeesToPaise } from "@/lib/money";
+import {
+  buildReorderCartItems,
+  formatCancelStageLabel,
+  formatLedgerEntryLabel,
+  formatLedgerSignedAmount,
+  formatOrderStatusLabel,
+  isActiveOrderStatus,
+} from "@/lib/order-display-helpers";
 import {
   ACTIVE_BANNER_STATUSES,
   sanitizeTelHref,
@@ -276,6 +286,7 @@ interface OrderDetailPayload {
   };
   items: Array<{
     id: string;
+    menu_item_id?: string | null;
     item_name_snapshot: string;
     qty: number;
     unit_price_paise: number;
@@ -547,10 +558,22 @@ export function CustomerWebApp({
 
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersHasMore, setOrdersHasMore] = useState(false);
+  const [ordersNextOffset, setOrdersNextOffset] = useState<number | null>(null);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const [orderFilter, setOrderFilter] = useState<
+    "all" | "active" | "delivered" | "cancelled"
+  >("all");
+  const [reorderingOrderId, setReorderingOrderId] = useState<string | null>(
+    null
+  );
+  const [reorderNotice, setReorderNotice] = useState<string | null>(null);
+  const [quoteRetryNonce, setQuoteRetryNonce] = useState(0);
   const [trackingOrderId, setTrackingOrderId] = useState<string | null>(null);
   const [trackingDetail, setTrackingDetail] =
     useState<OrderDetailPayload | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingError, setTrackingError] = useState<string | null>(null);
   const [bannerDriverLocation, setBannerDriverLocation] =
     useState<OrderDetailPayload["driver_location"]>(null);
   const [arrivalHighlightOrderId, setArrivalHighlightOrderId] = useState<
@@ -560,6 +583,7 @@ export function CustomerWebApp({
     NotificationPermission | "unsupported"
   >("unsupported");
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
 
@@ -799,27 +823,48 @@ export function CustomerWebApp({
     }
   }, []);
 
-  const loadOrders = useCallback(async () => {
-    if (!me) return;
-    setOrdersLoading(true);
-    try {
-      const res = await fetch("/api/orders", { cache: "no-store" });
-      if (res.ok) {
-        const json = await res.json();
-        const nextOrders = (json.orders ?? []) as OrderSummary[];
-        for (const o of nextOrders) {
-          observeArrivalTransition(
-            o.id,
-            o.order_code,
-            o.driver_arrived_at
+  const loadOrders = useCallback(
+    async (opts?: { append?: boolean; offset?: number }) => {
+      if (!me) return;
+      const append = Boolean(opts?.append);
+      const offset = opts?.offset ?? 0;
+      if (append) setLoadingMoreOrders(true);
+      else setOrdersLoading(true);
+      try {
+        const res = await fetch(`/api/orders?limit=20&offset=${offset}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            orders?: OrderSummary[];
+            has_more?: boolean;
+            next_offset?: number | null;
+          };
+          const nextOrders = json.orders ?? [];
+          for (const o of nextOrders) {
+            observeArrivalTransition(
+              o.id,
+              o.order_code,
+              o.driver_arrived_at
+            );
+          }
+          setOrders((prev) => {
+            if (!append) return nextOrders;
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...nextOrders.filter((o) => !seen.has(o.id))];
+          });
+          setOrdersHasMore(Boolean(json.has_more));
+          setOrdersNextOffset(
+            typeof json.next_offset === "number" ? json.next_offset : null
           );
         }
-        setOrders(nextOrders);
+      } finally {
+        if (append) setLoadingMoreOrders(false);
+        else setOrdersLoading(false);
       }
-    } finally {
-      setOrdersLoading(false);
-    }
-  }, [me, observeArrivalTransition]);
+    },
+    [me, observeArrivalTransition]
+  );
 
   const loadWallet = useCallback(async () => {
     if (!me) return;
@@ -838,32 +883,51 @@ export function CustomerWebApp({
     async (orderId: string, silent = false) => {
       if (silent && trackingInFlightRef.current) return;
       trackingInFlightRef.current = true;
-      if (!silent) setTrackingLoading(true);
+      if (!silent) {
+        setTrackingLoading(true);
+        setTrackingError(null);
+      }
       try {
         const res = await fetch(`/api/orders/${orderId}`, { cache: "no-store" });
-        if (res.ok) {
-          const detail = (await res.json()) as OrderDetailPayload;
-          observeArrivalTransition(
-            detail.order.id,
-            detail.order.order_code,
-            detail.order.driver_arrived_at
-          );
-          setTrackingDetail(detail);
-          setBannerDriverLocation(detail.driver_location ?? null);
-          setOrders((prev) =>
-            prev.map((o) =>
-              o.id === detail.order.id
-                ? {
-                    ...o,
-                    status: detail.order.status,
-                    driver_id: detail.order.driver_id,
-                    driver_arrived_at: detail.order.driver_arrived_at ?? null,
-                    driver_name: detail.order.driver_name ?? null,
-                    driver_phone: detail.order.driver_phone ?? null,
-                    delivery_otp: detail.order.delivery_otp ?? o.delivery_otp,
-                  }
-                : o
-            )
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          if (!silent) {
+            setTrackingError(
+              errJson.error ?? "Could not load live order details."
+            );
+          }
+          return;
+        }
+        const detail = (await res.json()) as OrderDetailPayload;
+        observeArrivalTransition(
+          detail.order.id,
+          detail.order.order_code,
+          detail.order.driver_arrived_at
+        );
+        setTrackingError(null);
+        setTrackingDetail(detail);
+        setBannerDriverLocation(detail.driver_location ?? null);
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === detail.order.id
+              ? {
+                  ...o,
+                  status: detail.order.status,
+                  driver_id: detail.order.driver_id,
+                  driver_arrived_at: detail.order.driver_arrived_at ?? null,
+                  driver_name: detail.order.driver_name ?? null,
+                  driver_phone: detail.order.driver_phone ?? null,
+                  delivery_otp: detail.order.delivery_otp ?? o.delivery_otp,
+                }
+              : o
+          )
+        );
+      } catch {
+        if (!silent) {
+          setTrackingError(
+            "Network error while loading live order status. Please try again."
           );
         }
       } finally {
@@ -1012,7 +1076,7 @@ export function CustomerWebApp({
           const json = await res.json();
           if (res.ok && json.credited) {
             setWalletMsg(
-              `Added ${formatINR(json.amount_paise as number)} to your Food Direct Wallet.`
+              `Added ${formatINR(json.amount_paise as number)} to your Food Direct Refund Credits.`
             );
           } else if (res.ok && json.status === "FAILED") {
             setWalletMsg(
@@ -1137,15 +1201,82 @@ export function CustomerWebApp({
   }, [activeBrowseLat, activeBrowseLng, loadRestaurants]);
 
   useEffect(() => {
-    if (me && me.user.role === "customer") void loadOrders();
+    if (me) void loadOrders();
   }, [me, loadOrders]);
 
   useEffect(() => {
-    if (me && me.user.role === "customer" && tab === "orders")
-      void loadOrders();
-    if (me && me.user.role === "customer" && tab === "wallet")
-      void loadWallet();
+    if (me && tab === "orders") void loadOrders();
+    if (me && tab === "wallet") void loadWallet();
   }, [me, tab, loadOrders, loadWallet]);
+
+  // Global Escape key handler for inline modals (closes top-most open modal safely)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (helpOpen || editProfileOpen || phoneVerifyOpen) return;
+      if (gateDropModalOpen) {
+        if (!handoverBusy) {
+          setGateDropModalOpen(false);
+          setHandoverError(null);
+        }
+        return;
+      }
+      if (issueModalOpen) {
+        if (!handoverBusy) {
+          setIssueModalOpen(false);
+          setHandoverError(null);
+        }
+        return;
+      }
+      if (packedPhotoOpen) {
+        setPackedPhotoOpen(false);
+        return;
+      }
+      if (invoiceOpen) {
+        setInvoiceOpen(false);
+        return;
+      }
+      if (pendingCartReplace) {
+        setPendingCartReplace(null);
+        return;
+      }
+      if (trackingOrderId) {
+        if (!cancelling) {
+          setTrackingOrderId(null);
+          setTrackingDetail(null);
+          setTrackingError(null);
+          setCancelConfirmOpen(false);
+          setCancelError(null);
+          setInvoiceOpen(false);
+        }
+        return;
+      }
+      if (checkoutOpen && !placingOrder) {
+        setCheckoutOpen(false);
+        return;
+      }
+      if (locationSheetOpen) {
+        setLocationSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    helpOpen,
+    editProfileOpen,
+    phoneVerifyOpen,
+    gateDropModalOpen,
+    issueModalOpen,
+    handoverBusy,
+    packedPhotoOpen,
+    invoiceOpen,
+    pendingCartReplace,
+    trackingOrderId,
+    cancelling,
+    checkoutOpen,
+    placingOrder,
+    locationSheetOpen,
+  ]);
 
   const activeBannerOrder = useMemo(() => {
     return (
@@ -1502,67 +1633,70 @@ export function CustomerWebApp({
     setQuoteLoading(true);
     setQuoteError(null);
 
-    void (async () => {
-      try {
-        const res = await fetch("/api/orders/quote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            restaurant_id: cartRest.id,
-            items: cartItems.map((i) => ({
-              menu_item_id: i.menu_item_id,
-              qty: i.qty,
-            })),
-            delivery_lat: activeDeliveryLat,
-            delivery_lng: activeDeliveryLng,
-          }),
-        });
-        const json = await res.json();
-        if (cancelled) return;
-        if (!res.ok) {
-          if (
-            json.code === "ITEM_UNAVAILABLE" ||
-            json.code === "RESTAURANT_CLOSED"
-          ) {
-            setQuote(null);
-            setQuoteError(
-              json.error ??
-                "One or more items in your cart are unavailable right now. Menu refreshed."
-            );
-            void loadRestaurants(activeBrowseLat, activeBrowseLng);
-            void (async () => {
-              const menuRes = await fetch(`/api/restaurants/${cartRest.id}`, {
-                cache: "no-store",
-              });
-              if (menuRes.ok) {
-                const menuJson = await menuRes.json();
-                setMenuItems((menuJson.menu_items ?? []) as MenuDishItem[]);
-                if (menuJson.restaurant) {
-                  setSelectedRest((prev) =>
-                    prev && prev.id === cartRest.id
-                      ? { ...prev, is_open: Boolean(menuJson.restaurant.is_open) }
-                      : prev
-                  );
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await fetch("/api/orders/quote", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              restaurant_id: cartRest.id,
+              items: cartItems.map((i) => ({
+                menu_item_id: i.menu_item_id,
+                qty: i.qty,
+              })),
+              delivery_lat: activeDeliveryLat,
+              delivery_lng: activeDeliveryLng,
+            }),
+          });
+          const json = await res.json();
+          if (cancelled) return;
+          if (!res.ok) {
+            if (
+              json.code === "ITEM_UNAVAILABLE" ||
+              json.code === "RESTAURANT_CLOSED"
+            ) {
+              setQuote(null);
+              setQuoteError(
+                json.error ??
+                  "One or more items in your cart are unavailable right now. Menu refreshed."
+              );
+              void loadRestaurants(activeBrowseLat, activeBrowseLng);
+              void (async () => {
+                const menuRes = await fetch(`/api/restaurants/${cartRest.id}`, {
+                  cache: "no-store",
+                });
+                if (menuRes.ok) {
+                  const menuJson = await menuRes.json();
+                  setMenuItems((menuJson.menu_items ?? []) as MenuDishItem[]);
+                  if (menuJson.restaurant) {
+                    setSelectedRest((prev) =>
+                      prev && prev.id === cartRest.id
+                        ? { ...prev, is_open: Boolean(menuJson.restaurant.is_open) }
+                        : prev
+                    );
+                  }
                 }
-              }
-            })();
-            return;
+              })();
+              return;
+            }
+            throw new Error(json.error ?? "Failed to compute server quote.");
           }
-          throw new Error(json.error ?? "Failed to compute server quote.");
+          setQuote(json.quote as ServerQuote);
+        } catch (err) {
+          if (!cancelled) {
+            setQuote(null);
+            setQuoteError(err instanceof Error ? err.message : "Quote failed.");
+          }
+        } finally {
+          if (!cancelled) setQuoteLoading(false);
         }
-        setQuote(json.quote as ServerQuote);
-      } catch (err) {
-        if (!cancelled) {
-          setQuote(null);
-          setQuoteError(err instanceof Error ? err.message : "Quote failed.");
-        }
-      } finally {
-        if (!cancelled) setQuoteLoading(false);
-      }
-    })();
+      })();
+    }, 250);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [
     checkoutOpen,
@@ -1574,6 +1708,7 @@ export function CustomerWebApp({
     activeBrowseLat,
     activeBrowseLng,
     loadRestaurants,
+    quoteRetryNonce,
   ]);
 
   async function openRestaurant(rest: RestaurantCardData) {
@@ -2157,14 +2292,77 @@ export function CustomerWebApp({
     }
   }
 
+  async function handleReorder(order: OrderSummary) {
+    if (!order.restaurant?.id) {
+      setReorderNotice("Could not find the restaurant for this order.");
+      return;
+    }
+    setReorderingOrderId(order.id);
+    setReorderNotice(null);
+    try {
+      const [detailRes, menuRes] = await Promise.all([
+        fetch(`/api/orders/${encodeURIComponent(order.id)}`, {
+          cache: "no-store",
+        }),
+        fetch(`/api/restaurants/${encodeURIComponent(order.restaurant.id)}`, {
+          cache: "no-store",
+        }),
+      ]);
+      if (!detailRes.ok || !menuRes.ok) {
+        throw new Error("Could not load past order items or live menu.");
+      }
+      const detailJson = (await detailRes.json()) as OrderDetailPayload;
+      const menuJson = (await menuRes.json()) as {
+        restaurant?: { id: string; name: string; is_open?: boolean };
+        menu_items?: MenuDishItem[];
+      };
+      if (menuJson.restaurant?.is_open === false) {
+        setReorderNotice(
+          `${menuJson.restaurant.name} is currently closed. Try again when the kitchen reopens.`
+        );
+        return;
+      }
+      const { items, skippedNames } = buildReorderCartItems(
+        detailJson.items ?? [],
+        menuJson.menu_items ?? []
+      );
+      if (items.length === 0) {
+        setReorderNotice(
+          "None of the items from that order are currently available."
+        );
+        return;
+      }
+      setCartRest({
+        id: order.restaurant.id,
+        name: menuJson.restaurant?.name ?? order.restaurant.name,
+      });
+      setCartItems(items);
+      if (skippedNames.length > 0) {
+        setCheckoutNotice(
+          `Skipped unavailable items: ${skippedNames.join(", ")}.`
+        );
+      } else {
+        setCheckoutNotice(null);
+      }
+      openCheckout();
+    } catch (err) {
+      setReorderNotice(
+        err instanceof Error ? err.message : "Could not reorder right now."
+      );
+    } finally {
+      setReorderingOrderId(null);
+    }
+  }
+
   async function handleCancelOrder() {
     if (!trackingDetail) return;
     setCancelling(true);
+    setCancelError(null);
     try {
       const res = await fetch(`/api/orders/${trackingDetail.order.id}/cancel`, {
         method: "POST",
       });
-      const json = await res.json();
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(json.error ?? "Could not cancel order.");
       setCancelConfirmOpen(false);
       await Promise.all([
@@ -2173,6 +2371,12 @@ export function CustomerWebApp({
         loadWallet(),
         loadOrderDetail(trackingDetail.order.id, true),
       ]);
+    } catch (err) {
+      setCancelError(
+        err instanceof Error
+          ? err.message
+          : "Could not cancel this order. Please try again."
+      );
     } finally {
       setCancelling(false);
     }
@@ -2804,6 +3008,14 @@ export function CustomerWebApp({
                           </Link>
                         )}
                         <div className="my-1 border-t border-[#EAECEF]" />
+                        <Link
+                          href="/delete-account"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[12px] font-semibold text-[#686B78] hover:bg-[#F4F5F7] hover:text-[#D32F2F]"
+                        >
+                          <Trash2 className="size-4" />
+                          <span>Delete Account</span>
+                        </Link>
                         <button
                           type="button"
                           onClick={() => void handleSignOut()}
@@ -2927,7 +3139,6 @@ export function CustomerWebApp({
       >
         {authLoaded &&
           me &&
-          me.user.role === "customer" &&
           me.user.phone_verified === false && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#25D366]/40 bg-[#25D366]/10 px-4 py-3">
               <div className="flex items-start gap-2.5 text-[13px]">
@@ -3211,85 +3422,225 @@ export function CustomerWebApp({
                 </div>
               </div>
             ) : (
-              <div className="space-y-3">
-                {orders.map((order) => (
-                  <button
-                    key={order.id}
-                    type="button"
-                    onClick={() => {
-                      setTrackingOrderId(order.id);
-                      setCancelConfirmOpen(false);
-                      void loadOrderDetail(order.id);
-                    }}
-                    className="w-full rounded-2xl border border-[#EAECEF] bg-white p-4 text-left transition-colors hover:border-[#00A859]"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[13px] font-bold text-[#111827]">
-                        {order.order_code}
-                      </span>
-                      <span
-                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusPillClass(
-                          order.status
-                        )}`}
+              (() => {
+                const filteredOrders = orders.filter((o) => {
+                  if (orderFilter === "active") return isActiveOrderStatus(o.status);
+                  if (orderFilter === "delivered") return o.status === "DELIVERED";
+                  if (orderFilter === "cancelled")
+                    return o.status.startsWith("CANCELLED");
+                  return true;
+                });
+                const activeGroup = filteredOrders.filter((o) =>
+                  isActiveOrderStatus(o.status)
+                );
+                const pastGroup = filteredOrders.filter(
+                  (o) => !isActiveOrderStatus(o.status)
+                );
+
+                const renderOrderCard = (order: OrderSummary) => {
+                  const isPast = !isActiveOrderStatus(order.status);
+                  return (
+                    <div
+                      key={order.id}
+                      className="w-full rounded-2xl border border-[#EAECEF] bg-white p-4 transition-colors hover:border-[#00A859]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrackingOrderId(order.id);
+                          setTrackingError(null);
+                          setCancelConfirmOpen(false);
+                          setCancelError(null);
+                          void loadOrderDetail(order.id);
+                        }}
+                        className="w-full text-left focus:outline-none"
                       >
-                        {order.status}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 text-[15px] font-bold text-[#111827]">
-                      {order.restaurant?.name ?? "Restaurant"}
-                    </p>
-                    <p className="text-[12px] text-[#686B78] tabular-nums">
-                      {order.item_count} items •{" "}
-                      {new Date(order.created_at).toLocaleString()}
-                    </p>
-                    {order.status === "OUT_FOR_DELIVERY" &&
-                      order.otp_unlocked_at &&
-                      order.delivery_otp && (
-                        <div className="mt-2 inline-block rounded-lg border border-[#00A859]/30 bg-[#00A859]/10 px-3 py-1 font-mono text-[12px] font-extrabold text-[#008F4C] tabular-nums">
-                          Delivery OTP: {order.delivery_otp}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[13px] font-bold text-[#111827]">
+                            {order.order_code}
+                          </span>
+                          <span
+                            className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusPillClass(
+                              order.status
+                            )}`}
+                          >
+                            {formatOrderStatusLabel(order.status)}
+                          </span>
                         </div>
-                      )}
-                    <div className="mt-3 flex items-center justify-between border-t border-[#EAECEF] pt-2.5 text-[12px]">
-                      <span className="text-[#686B78] tabular-nums">
-                        Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
-                        {formatINR(order.upi_paid_paise)}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setHelpOrderCtx({
-                              id: order.id,
-                              code: order.order_code,
-                              driverPhone: order.driver_phone ?? null,
-                            });
-                            setHelpOpen(true);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.stopPropagation();
+                        <p className="mt-1.5 text-[15px] font-bold text-[#111827]">
+                          {order.restaurant?.name ?? "Restaurant"}
+                        </p>
+                        <p className="text-[12px] text-[#686B78] tabular-nums">
+                          {order.item_count} items •{" "}
+                          {new Date(order.created_at).toLocaleString()}
+                        </p>
+                        {order.status === "OUT_FOR_DELIVERY" &&
+                          order.otp_unlocked_at &&
+                          order.delivery_otp && (
+                            <div className="mt-2 inline-block rounded-lg border border-[#00A859]/30 bg-[#00A859]/10 px-3 py-1 font-mono text-[12px] font-extrabold text-[#008F4C] tabular-nums">
+                              Delivery OTP: {order.delivery_otp}
+                            </div>
+                          )}
+                      </button>
+
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EAECEF] pt-2.5 text-[12px]">
+                        <span className="text-[#686B78] tabular-nums">
+                          Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
+                          {formatINR(order.upi_paid_paise)}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isPast && order.restaurant?.id && (
+                            <button
+                              type="button"
+                              disabled={reorderingOrderId === order.id}
+                              onClick={() => void handleReorder(order)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#00A859]/40 bg-[#00A859]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#008F4C] hover:bg-[#00A859]/20 disabled:opacity-50"
+                            >
+                              {reorderingOrderId === order.id ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="size-3" />
+                              )}
+                              <span>Reorder</span>
+                            </button>
+                          )}
+                          {order.status === "DELIVERED" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrackingOrderId(order.id);
+                                setTrackingError(null);
+                                setCancelConfirmOpen(false);
+                                setInvoiceOpen(true);
+                                void loadOrderDetail(order.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-0.5 text-[11px] font-bold text-[#111827] hover:bg-[#EAECEF]"
+                            >
+                              <ReceiptText className="size-3" />
+                              <span>Invoice</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
                               setHelpOrderCtx({
                                 id: order.id,
                                 code: order.order_code,
                                 driverPhone: order.driver_phone ?? null,
                               });
                               setHelpOpen(true);
-                            }
-                          }}
-                          className="rounded-full border border-[#00A859]/30 bg-[#00A859]/5 px-2.5 py-0.5 text-[11px] font-bold text-[#008F4C]"
-                        >
-                          Help
-                        </span>
-                        <span className="text-[14px] font-extrabold text-[#111827] tabular-nums">
-                          {formatINR(order.total_paise)}
-                        </span>
+                            }}
+                            className="rounded-full border border-[#00A859]/30 bg-[#00A859]/5 px-2.5 py-0.5 text-[11px] font-bold text-[#008F4C] hover:bg-[#00A859]/15"
+                          >
+                            Help
+                          </button>
+                          <span className="ml-1 text-[14px] font-extrabold text-[#111827] tabular-nums">
+                            {formatINR(order.total_paise)}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </button>
-                ))}
-              </div>
+                  );
+                };
+
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "All" },
+                          { id: "active", label: "Active" },
+                          { id: "delivered", label: "Delivered" },
+                          { id: "cancelled", label: "Cancelled" },
+                        ] as const
+                      ).map((pill) => (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={() => setOrderFilter(pill.id)}
+                          className={`rounded-full border px-3 py-1 text-[12px] font-bold transition-colors ${
+                            orderFilter === pill.id
+                              ? "border-[#111827] bg-[#111827] text-white"
+                              : "border-[#EAECEF] bg-white text-[#686B78] hover:bg-[#F4F5F7]"
+                          }`}
+                        >
+                          {pill.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {reorderNotice && (
+                      <div className="flex items-start justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[12px] font-medium text-amber-950">
+                        <span>{reorderNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setReorderNotice(null)}
+                          aria-label="Dismiss reorder notice"
+                          className="text-amber-800 hover:text-amber-950"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {filteredOrders.length === 0 ? (
+                      <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-8 text-center text-[13px] font-medium text-[#686B78]">
+                        No orders in this filter yet.
+                      </div>
+                    ) : orderFilter === "all" ? (
+                      <div className="space-y-5">
+                        {activeGroup.length > 0 && (
+                          <div className="space-y-2.5">
+                            <h2 className="text-[12px] font-extrabold tracking-wide text-[#008F4C] uppercase">
+                              Active Orders ({activeGroup.length})
+                            </h2>
+                            <div className="space-y-3">
+                              {activeGroup.map(renderOrderCard)}
+                            </div>
+                          </div>
+                        )}
+                        {pastGroup.length > 0 && (
+                          <div className="space-y-2.5">
+                            <h2 className="text-[12px] font-extrabold tracking-wide text-[#686B78] uppercase">
+                              Past Orders ({pastGroup.length})
+                            </h2>
+                            <div className="space-y-3">
+                              {pastGroup.map(renderOrderCard)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {filteredOrders.map(renderOrderCard)}
+                      </div>
+                    )}
+
+                    {ordersHasMore && ordersNextOffset !== null && (
+                      <button
+                        type="button"
+                        disabled={loadingMoreOrders}
+                        onClick={() =>
+                          void loadOrders({
+                            append: true,
+                            offset: ordersNextOffset,
+                          })
+                        }
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#EAECEF] bg-white text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7] disabled:opacity-50"
+                      >
+                        {loadingMoreOrders ? (
+                          <>
+                            <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                            <span>Loading more...</span>
+                          </>
+                        ) : (
+                          <span>Load More Orders</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()
             )}
           </div>
         )}
@@ -3297,17 +3648,32 @@ export function CustomerWebApp({
         {/* REFUND CREDITS TAB */}
         {tab === "wallet" && (
           <div className="space-y-4">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setTab("explore")}
-                className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF]"
-              >
-                ← Food
-              </button>
-              <h1 className="text-[20px] font-extrabold tracking-tight text-[#111827]">
-                Food Direct Credits
-              </h1>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab("explore")}
+                  className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF]"
+                >
+                  ← Food
+                </button>
+                <h1 className="text-[20px] font-extrabold tracking-tight text-[#111827]">
+                  Food Direct Refund Credits
+                </h1>
+              </div>
+              {me && (
+                <button
+                  type="button"
+                  disabled={walletLoading}
+                  onClick={() => void loadWallet()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`size-3.5 ${walletLoading ? "animate-spin" : ""}`}
+                  />
+                  <span>Refresh</span>
+                </button>
+              )}
             </div>
 
             {!me ? (
@@ -3328,7 +3694,9 @@ export function CustomerWebApp({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="rounded-2xl bg-[#00A859] p-5 text-white">
                     <p className="text-[11px] font-bold tracking-wide text-white/85 uppercase">
-                      Available Wallet Balance
+                      {walletData?.wallet_topup_enabled === true
+                        ? "Available Wallet Balance"
+                        : "Available Refund Credits"}
                     </p>
                     <p className="mt-1 text-3xl font-extrabold tabular-nums">
                       {formatINR(
@@ -3489,49 +3857,53 @@ export function CustomerWebApp({
                     </p>
                   ) : (
                     <div className="divide-y divide-[#EAECEF]">
-                      {walletData.ledger.map((entry) => (
-                        <div
-                          key={entry.id}
-                          className="flex items-center justify-between gap-3 py-3 text-[12px]"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                                  entry.entry_type === "HOLD" ||
-                                  entry.entry_type === "DEBIT"
-                                    ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
-                                    : ledgerPillClass(entry.entry_type)
+                      {walletData.ledger.map((entry) => {
+                        const signed = formatLedgerSignedAmount(
+                          entry.entry_type,
+                          entry.amount_paise,
+                          formatINR
+                        );
+                        return (
+                          <div
+                            key={entry.id}
+                            className="flex items-center justify-between gap-3 py-3 text-[12px]"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
+                                    signed.isDebit
+                                      ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
+                                      : ledgerPillClass(entry.entry_type)
+                                  }`}
+                                >
+                                  {formatLedgerEntryLabel(entry.entry_type)}
+                                </span>
+                                <span className="truncate font-semibold text-[#111827]">
+                                  {entry.note ?? "Credit transaction"}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#686B78]">
+                                {new Date(entry.created_at).toLocaleString()}
+                              </p>
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <p
+                                className={`font-extrabold ${
+                                  signed.isDebit
+                                    ? "text-[#686B78]"
+                                    : "text-[#008F4C]"
                                 }`}
                               >
-                                {entry.entry_type === "HOLD"
-                                  ? "Reserved"
-                                  : entry.entry_type === "DEBIT"
-                                    ? "Applied to Order"
-                                    : entry.entry_type}
-                              </span>
-                              <span className="truncate font-semibold text-[#111827]">
-                                {entry.note ?? "Credit transaction"}
-                              </span>
+                                {signed.text}
+                              </p>
+                              <p className="text-[11px] text-[#686B78]">
+                                Bal: {formatINR(entry.balance_after_paise)}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-[#686B78]">
-                              {new Date(entry.created_at).toLocaleString()}
-                            </p>
                           </div>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <p className="font-extrabold text-[#111827]">
-                              {entry.entry_type === "DEBIT" ||
-                              entry.entry_type === "HOLD"
-                                ? ""
-                                : "+"}
-                              {formatINR(entry.amount_paise)}
-                            </p>
-                            <p className="text-[11px] text-[#686B78]">
-                              Bal: {formatINR(entry.balance_after_paise)}
-                            </p>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -3572,7 +3944,15 @@ export function CustomerWebApp({
 
       {/* Location Picker Sheet / Modal */}
       {locationSheetOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select delivery location"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLocationSheetOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4"
+        >
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 sm:rounded-2xl">
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
               <h2 className="text-[16px] font-extrabold text-[#111827]">
@@ -3728,7 +4108,17 @@ export function CustomerWebApp({
 
       {/* Checkout Drawer/Modal */}
       {checkoutOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Your Cart and Checkout"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !placingOrder) {
+              setCheckoutOpen(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5">
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
               <h2 className="text-[18px] font-extrabold text-[#111827]">
@@ -3917,6 +4307,22 @@ export function CustomerWebApp({
                         </p>
                       ) : quote ? (
                         <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] pb-2 text-[11px] font-semibold text-[#686B78]">
+                            <span>
+                              Distance:{" "}
+                              <strong className="text-[#111827] tabular-nums">
+                                {quote.distance_meters < 1000
+                                  ? `${Math.round(quote.distance_meters)} m`
+                                  : `${(quote.distance_meters / 1000).toFixed(1)} km`}
+                              </strong>
+                            </span>
+                            <span>
+                              Est. Delivery:{" "}
+                              <strong className="text-[#008F4C] tabular-nums">
+                                {quote.estimated_mins} mins
+                              </strong>
+                            </span>
+                          </div>
                           <div className="flex justify-between">
                             <span className="text-[#686B78]">Items Total</span>
                             <span className="font-bold text-[#111827] tabular-nums">
@@ -3976,8 +4382,19 @@ export function CustomerWebApp({
                     </div>
 
                     {quoteError && (
-                      <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-medium text-[#D32F2F]">
-                        {quoteError}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-medium text-[#D32F2F]">
+                        <span className="min-w-0 flex-1">{quoteError}</span>
+                        {cartItems.length > 0 &&
+                          activeDeliveryLat !== null &&
+                          activeDeliveryLng !== null && (
+                            <button
+                              type="button"
+                              onClick={() => setQuoteRetryNonce((n) => n + 1)}
+                              className="shrink-0 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 py-1 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/10"
+                            >
+                              Retry Quote
+                            </button>
+                          )}
                       </div>
                     )}
 
@@ -4098,7 +4515,22 @@ export function CustomerWebApp({
 
       {/* Live Order Tracking Modal */}
       {trackingOrderId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live Order Tracking"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !cancelling) {
+              setTrackingOrderId(null);
+              setTrackingDetail(null);
+              setTrackingError(null);
+              setCancelConfirmOpen(false);
+              setCancelError(null);
+              setInvoiceOpen(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 print:hidden"
+        >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5">
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
               <h2 className="text-[16px] font-extrabold text-[#111827]">
@@ -4109,7 +4541,9 @@ export function CustomerWebApp({
                 onClick={() => {
                   setTrackingOrderId(null);
                   setTrackingDetail(null);
+                  setTrackingError(null);
                   setCancelConfirmOpen(false);
+                  setCancelError(null);
                   setInvoiceOpen(false);
                 }}
                 aria-label="Close tracking"
@@ -4119,9 +4553,27 @@ export function CustomerWebApp({
               </button>
             </div>
 
-            {trackingLoading || !trackingDetail ? (
-              <p className="py-10 text-center text-[13px] text-[#686B78]">
-                Loading live order status...
+            {trackingError && !trackingDetail ? (
+              <div className="space-y-3 py-8 text-center">
+                <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-[#D32F2F]/10 text-[#D32F2F]">
+                  <AlertTriangle className="size-5" />
+                </div>
+                <p className="text-[13px] font-semibold text-[#D32F2F]">
+                  {trackingError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadOrderDetail(trackingOrderId)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A859] px-4 text-[12px] font-bold text-white hover:bg-[#008F4C]"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : trackingLoading || !trackingDetail ? (
+              <p className="flex items-center justify-center gap-2 py-10 text-center text-[13px] text-[#686B78]">
+                <Loader2 className="size-4 animate-spin text-[#00A859]" />
+                <span>Loading live order status...</span>
               </p>
             ) : (
               <div className="mt-4 space-y-4">
@@ -4150,7 +4602,7 @@ export function CustomerWebApp({
                         trackingDetail.order.status
                       )}`}
                     >
-                      {trackingDetail.order.status}
+                      {formatOrderStatusLabel(trackingDetail.order.status)}
                     </span>
                   </div>
                 </div>
@@ -4431,6 +4883,7 @@ export function CustomerWebApp({
                               type="button"
                               disabled={handoverBusy}
                               onClick={() => {
+                                setHandoverError(null);
                                 setIssueSelectedIds(
                                   trackingDetail.items.map((it) => it.id)
                                 );
@@ -4443,7 +4896,10 @@ export function CustomerWebApp({
                             <button
                               type="button"
                               disabled={handoverBusy}
-                              onClick={() => setGateDropModalOpen(true)}
+                              onClick={() => {
+                                setHandoverError(null);
+                                setGateDropModalOpen(true);
+                              }}
                               className="h-10 rounded-xl border border-[#EAECEF] bg-white text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
                             >
                               Skip Check &amp; Leave at Gate
@@ -4461,7 +4917,7 @@ export function CustomerWebApp({
                       <span>Order Cancelled</span>
                     </div>
                     <p className="mt-1">
-                      Stage: {trackingDetail.order.cancel_stage ?? "CANCELLED"}
+                      {formatCancelStageLabel(trackingDetail.order.cancel_stage)}
                     </p>
                   </div>
                 ) : (
@@ -4633,7 +5089,10 @@ export function CustomerWebApp({
                         <button
                           type="button"
                           disabled={cancelling}
-                          onClick={() => setCancelConfirmOpen(false)}
+                          onClick={() => {
+                            setCancelConfirmOpen(false);
+                            setCancelError(null);
+                          }}
                           className="h-9 flex-1 rounded-lg border border-[#EAECEF] bg-white font-bold text-[#111827]"
                         >
                           Keep Order
@@ -4642,11 +5101,19 @@ export function CustomerWebApp({
                           type="button"
                           disabled={cancelling}
                           onClick={() => void handleCancelOrder()}
-                          className="h-9 flex-1 rounded-lg bg-[#D32F2F] font-bold text-white"
+                          className="h-9 flex-1 rounded-lg bg-[#D32F2F] font-bold text-white disabled:opacity-60"
                         >
                           {cancelling ? "Cancelling..." : "Confirm Cancel"}
                         </button>
                       </div>
+                      {cancelError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-2.5 py-2 text-[11px] font-semibold text-[#D32F2F]"
+                        >
+                          {cancelError}
+                        </div>
+                      )}
                     </div>
                   ))}
               </div>
@@ -4657,8 +5124,16 @@ export function CustomerWebApp({
 
       {/* Compact Section 9(5) Tax Invoice Modal */}
       {invoiceOpen && trackingDetail?.tax_invoice && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tax Invoice"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInvoiceOpen(false);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 print:static print:bg-white print:p-0"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 print:max-h-none print:max-w-none print:rounded-none print:shadow-none">
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
               <div>
                 <h3 className="text-[16px] font-extrabold text-[#111827]">
@@ -4672,7 +5147,7 @@ export function CustomerWebApp({
                 type="button"
                 onClick={() => setInvoiceOpen(false)}
                 aria-label="Close invoice"
-                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7] print:hidden"
               >
                 <X className="size-4" />
               </button>
@@ -4834,20 +5309,38 @@ export function CustomerWebApp({
                 {trackingDetail.tax_invoice.section_9_5_note}
               </p>
 
-              <button
-                type="button"
-                onClick={() => setInvoiceOpen(false)}
-                className="h-10 w-full rounded-xl bg-[#111827] text-[12px] font-bold text-white hover:bg-[#111827]/90"
-              >
-                Close Invoice
-              </button>
+              <div className="flex gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#00A859] text-[12px] font-bold text-white hover:bg-[#008F4C]"
+                >
+                  <Printer className="size-3.5" />
+                  <span>Print / Save PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceOpen(false)}
+                  className="h-10 flex-1 rounded-xl bg-[#111827] text-[12px] font-bold text-white hover:bg-[#111827]/90"
+                >
+                  Close Invoice
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
       {/* Cross-Restaurant Cart Replace Modal */}
       {pendingCartReplace && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Replace cart items"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingCartReplace(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4"
+        >
           <div className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5">
             <div className="space-y-1.5">
               <h3 className="text-[16px] font-extrabold text-[#111827]">
@@ -4885,7 +5378,15 @@ export function CustomerWebApp({
 
       {/* Photo 1 Lightbox: Order Picked Up — View Packed Order */}
       {packedPhotoOpen && trackingDetail?.order.pickup_bill_photo_url && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Packed Order Photo"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPackedPhotoOpen(false);
+          }}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4"
+        >
           <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-4">
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-extrabold text-[#111827]">
@@ -4893,6 +5394,7 @@ export function CustomerWebApp({
               </h3>
               <button
                 type="button"
+                aria-label="Close packed order photo"
                 onClick={() => setPackedPhotoOpen(false)}
                 className="flex size-8 items-center justify-center rounded-full bg-[#F4F5F7]"
               >
@@ -4915,7 +5417,18 @@ export function CustomerWebApp({
 
       {/* Path 2 Modal: Item Missing / Damaged */}
       {issueModalOpen && trackingDetail && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Report Missing or Damaged Item"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !handoverBusy) {
+              setIssueModalOpen(false);
+              setHandoverError(null);
+            }
+          }}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+        >
           <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-extrabold text-[#111827]">
@@ -4923,7 +5436,11 @@ export function CustomerWebApp({
               </h3>
               <button
                 type="button"
-                onClick={() => setIssueModalOpen(false)}
+                aria-label="Close missing or damaged item modal"
+                onClick={() => {
+                  setIssueModalOpen(false);
+                  setHandoverError(null);
+                }}
                 className="flex size-8 items-center justify-center rounded-full bg-[#F4F5F7]"
               >
                 <X className="size-4" />
@@ -4993,6 +5510,15 @@ export function CustomerWebApp({
               className="w-full rounded-xl border border-[#EAECEF] p-2.5 text-[12px]"
             />
 
+            {handoverError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-semibold text-[#D32F2F]"
+              >
+                {handoverError}
+              </div>
+            )}
+
             <button
               type="button"
               disabled={
@@ -5015,7 +5541,18 @@ export function CustomerWebApp({
 
       {/* Path 3 Modal: Skip Check & Leave at Gate Waiver */}
       {gateDropModalOpen && trackingDetail && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Skip Check and Leave at Gate"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !handoverBusy) {
+              setGateDropModalOpen(false);
+              setHandoverError(null);
+            }
+          }}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+        >
           <div className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5">
             <h3 className="text-[16px] font-extrabold text-[#111827]">
               Skip Check &amp; Leave at Gate?
@@ -5029,11 +5566,22 @@ export function CustomerWebApp({
               drop using the GPS-locked handover photo. Food-quality claims
               remain open for 2 hours with a photo.
             </p>
+            {handoverError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-semibold text-[#D32F2F]"
+              >
+                {handoverError}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
                 disabled={handoverBusy}
-                onClick={() => setGateDropModalOpen(false)}
+                onClick={() => {
+                  setGateDropModalOpen(false);
+                  setHandoverError(null);
+                }}
                 className="h-10 flex-1 rounded-xl border border-[#EAECEF] text-[12px] font-bold text-[#111827]"
               >
                 Go Back
@@ -5140,15 +5688,18 @@ export function CustomerWebApp({
           if (targetId) void loadOrderDetail(targetId);
           void loadOrders();
         }}
-        onOpenCancel={
-          helpOrderCtx?.id &&
-          trackingDetail?.order.id === helpOrderCtx.id &&
-          trackingDetail.cancel_policy.can_cancel
-            ? () => {
-                setCancelConfirmOpen(true);
-              }
-            : undefined
-        }
+        onOpenCancel={(targetOrderId) => {
+          if (trackingDetail?.order.id === targetOrderId) {
+            setCancelError(null);
+            setCancelConfirmOpen(true);
+            return;
+          }
+          setTrackingOrderId(targetOrderId);
+          setTrackingError(null);
+          setCancelError(null);
+          setCancelConfirmOpen(true);
+          void loadOrderDetail(targetOrderId);
+        }}
       />
     </div>
   );

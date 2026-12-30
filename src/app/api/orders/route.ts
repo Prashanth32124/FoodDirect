@@ -14,16 +14,31 @@ export async function GET(request: Request) {
   try {
     const user = await requireRole(request, ["customer", "admin"]);
     const admin = createAdminClient();
+    const url = new URL(request.url);
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(50, Math.floor(rawLimit))
+        : 30;
+    const rawOffset = Number(url.searchParams.get("offset"));
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset >= 0
+        ? Math.floor(rawOffset)
+        : 0;
 
     const ordersSelectCols =
       "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, qr_scanned_at, delivered_at, merchant_deadline_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, handover_photo_url, all_items_confirmed, handover_mode, otp_unlocked_at, otp_verified_at, cancel_stage, created_at, updated_at";
 
-    const { data: orders, error } = await admin
+    const ordersQuery = admin
       .from("orders")
       .select(ordersSelectCols)
       .eq("customer_id", user.id)
-      .order("created_at", { ascending: false })
-      .limit(30);
+      .order("created_at", { ascending: false });
+
+    const { data: orders, error } =
+      offset > 0
+        ? await ordersQuery.range(offset, offset + limit)
+        : await ordersQuery.limit(limit + 1);
 
     if (error) {
       return NextResponse.json(
@@ -32,7 +47,9 @@ export async function GET(request: Request) {
       );
     }
 
-    let orderList = (orders ?? []) as OrderRow[];
+    const fetchedOrders = (orders ?? []) as OrderRow[];
+    let hasMore = fetchedOrders.length > limit;
+    let orderList = fetchedOrders.slice(0, limit);
 
     // Lazy expiry only when this customer has an overdue PAID_ESCROW or stale CREATED order
     const nowMs = Date.now();
@@ -48,14 +65,19 @@ export async function GET(request: Request) {
       await expireUnconfirmedOrders({ customerId: user.id }).catch((err) => {
         console.warn("[FoodDirect][OrdersList] lazy expire error:", err);
       });
-      const { data: refreshed } = await admin
+      const refreshQuery = admin
         .from("orders")
         .select(ordersSelectCols)
         .eq("customer_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(30);
+        .order("created_at", { ascending: false });
+      const { data: refreshed } =
+        offset > 0
+          ? await refreshQuery.range(offset, offset + limit)
+          : await refreshQuery.limit(limit + 1);
       if (refreshed) {
-        orderList = refreshed as OrderRow[];
+        const refreshedRows = refreshed as OrderRow[];
+        hasMore = refreshedRows.length > limit;
+        orderList = refreshedRows.slice(0, limit);
       }
     }
     const restaurantIds = [...new Set(orderList.map((o) => o.restaurant_id))];
@@ -179,7 +201,11 @@ export async function GET(request: Request) {
       })
     );
 
-    return NextResponse.json({ orders: signedOrders });
+    return NextResponse.json({
+      orders: signedOrders,
+      has_more: hasMore,
+      next_offset: hasMore ? offset + limit : null,
+    });
   } catch (error) {
     return authErrorResponse(error);
   }

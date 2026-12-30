@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   CheckCircle2,
   Loader2,
   Lock,
+  Mail,
   MessageCircle,
+  Trash2,
   UserRound,
   X,
 } from "lucide-react";
@@ -13,6 +16,7 @@ import {
 interface EditProfileUser {
   full_name: string | null;
   phone: string;
+  email?: string | null;
   phone_verified?: boolean;
   role?: string;
 }
@@ -50,10 +54,19 @@ export function EditProfileModal({
     }
   }, [open, user?.full_name]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, saving, onClose]);
+
   if (!open || !user) return null;
 
-  const isPhoneUnverified =
-    user.role === "customer" && user.phone_verified === false;
+  const isPhoneUnverified = user.phone_verified === false;
+  const isNameUnchanged = nameInput.trim() === (user.full_name ?? "").trim();
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -118,6 +131,9 @@ export function EditProfileModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-profile-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
     >
       <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-[0_20px_50px_rgba(17,24,39,0.22)]">
         <div className="flex items-start justify-between border-b border-[#EAECEF] px-5 py-4">
@@ -194,6 +210,18 @@ export function EditProfileModal({
             </p>
           </div>
 
+          {user.email && (
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                Signed-in Email
+              </span>
+              <div className="flex h-11 w-full items-center gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 text-[13px] font-semibold text-[#686B78]">
+                <Mail className="size-4 shrink-0 text-[#686B78]" />
+                <span className="truncate">{user.email}</span>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
@@ -241,28 +269,38 @@ export function EditProfileModal({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EAECEF] pt-3">
+            <Link
+              href="/delete-account"
               onClick={onClose}
-              className="inline-flex h-10 items-center justify-center rounded-xl border border-[#EAECEF] bg-white px-4 text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+              className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#D32F2F] hover:underline"
             >
-              Close
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#00A859] px-5 text-[13px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-60"
-            >
-              {saving ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Saving...</span>
-                </>
-              ) : (
-                <span>Save Name</span>
-              )}
-            </button>
+              <Trash2 className="size-3.5" />
+              <span>Delete Account</span>
+            </Link>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-10 items-center justify-center rounded-xl border border-[#EAECEF] bg-white px-4 text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isNameUnchanged}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#00A859] px-5 text-[13px] font-extrabold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+              >
+                {saving ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <span>Save Name</span>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

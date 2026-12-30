@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Clock, Landmark, Wallet } from "lucide-react";
+import { Check, CheckCircle2, Clock, Copy, Landmark, Wallet } from "lucide-react";
 import { formatINR } from "@/lib/money";
 
 export interface RefundTicketSummary {
@@ -48,7 +48,22 @@ export function RefundTrackerCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedRrn, setCopiedRrn] = useState(false);
+  const [copyFallback, setCopyFallback] = useState(false);
   const completed = getCompletedCount(ticket.status);
+
+  async function handleCopyRrn() {
+    if (!ticket.rrn_number) return;
+    setCopyFallback(false);
+    try {
+      await navigator.clipboard.writeText(ticket.rrn_number);
+      setCopiedRrn(true);
+      window.setTimeout(() => setCopiedRrn(false), 2000);
+    } catch {
+      setCopiedRrn(false);
+      setCopyFallback(true);
+    }
+  }
 
   async function selectDestination(destination: "WALLET" | "ORIGINAL_SOURCE") {
     setBusy(true);
@@ -87,7 +102,7 @@ export function RefundTrackerCard({
           </p>
           <p className="text-[11px] text-[#686B78]">
             {ticket.destination === "WALLET"
-              ? "In-App Wallet (credited within 5 mins)"
+              ? "Food Direct Refund Credits (instant)"
               : "Original Payment Source (2 hrs wallets • 5–7 business days UPI/cards)"}
           </p>
         </div>
@@ -97,9 +112,17 @@ export function RefundTrackerCard({
       </div>
 
       {ticket.status === "REJECTED" ? (
-        <p className="rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 font-semibold text-[#D32F2F]">
-          This refund request was rejected. Contact support if you need a review.
-        </p>
+        <div className="space-y-1 rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[#D32F2F]">
+          <p className="font-semibold">
+            This refund request was rejected. Contact support if you need a
+            review.
+          </p>
+          {ticket.notes && (
+            <p className="text-[11px] font-medium text-[#111827]">
+              Reason: {ticket.notes}
+            </p>
+          )}
+        </div>
       ) : (
         <div className="grid grid-cols-4 gap-1.5">
           {STEPS.map((step, idx) => {
@@ -141,10 +164,40 @@ export function RefundTrackerCard({
         </div>
       )}
 
-      {ticket.rrn_number ? (
-        <p className="rounded-lg bg-white px-2.5 py-1.5 font-mono text-[11px] font-bold text-[#111827] tabular-nums">
-          Bank Reference (RRN): {ticket.rrn_number}
+      {ticket.status !== "REJECTED" && ticket.notes && (
+        <p className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] text-[#686B78]">
+          Note: <span className="font-medium text-[#111827]">{ticket.notes}</span>
         </p>
+      )}
+
+      {ticket.rrn_number ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5">
+          <p className="select-all font-mono text-[11px] font-bold text-[#111827] tabular-nums">
+            Bank Reference (RRN): {ticket.rrn_number}
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleCopyRrn()}
+            className="inline-flex items-center gap-1 rounded-md border border-[#EAECEF] bg-[#F4F5F7] px-2 py-0.5 text-[10px] font-bold text-[#111827] hover:bg-[#EAECEF]"
+          >
+            {copiedRrn ? (
+              <>
+                <Check className="size-3 text-[#00A859]" />
+                <span className="text-[#008F4C]">Copied!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span>Copy RRN</span>
+              </>
+            )}
+          </button>
+          {copyFallback && (
+            <span className="w-full text-[10px] font-medium text-amber-800">
+              Select and copy the RRN manually.
+            </span>
+          )}
+        </div>
       ) : ticket.destination === "ORIGINAL_SOURCE" &&
         ticket.status === "APPROVED" ? (
         <p className="rounded-lg border border-[#F59E0B]/30 bg-[#FEF3C7]/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#92400E]">
@@ -155,29 +208,48 @@ export function RefundTrackerCard({
 
       {ticket.status === "APPROVED" && (
         <div className="space-y-2 border-t border-[#00A859]/20 pt-2.5">
-          <p className="text-[11px] font-bold text-[#111827]">
-            Choose where to receive your refund:
-          </p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void selectDestination("WALLET")}
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-[#00A859] px-3 py-2 text-[11px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
-            >
-              <Wallet className="size-3.5" />
-              <span>Instant Wallet (5 mins • Recommended)</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void selectDestination("ORIGINAL_SOURCE")}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-[#111827]/20 bg-white px-3 py-2 text-[11px] font-bold text-[#111827] hover:bg-[#F4F5F7] disabled:opacity-50"
-            >
-              <Landmark className="size-3.5" />
-              <span>Original Source (RRN • 2 hrs / 5–7d)</span>
-            </button>
-          </div>
+          {ticket.destination === "ORIGINAL_SOURCE" ? (
+            <>
+              <p className="text-[11px] font-bold text-[#111827]">
+                Need it sooner?
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void selectDestination("WALLET")}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#00A859] px-3 py-2 text-[11px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+              >
+                <Wallet className="size-3.5" />
+                <span>Switch to Instant Refund Credits instead</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-[11px] font-bold text-[#111827]">
+                Choose where to receive your refund:
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void selectDestination("WALLET")}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#00A859] px-3 py-2 text-[11px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                >
+                  <Wallet className="size-3.5" />
+                  <span>Instant Refund Credits (Recommended)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void selectDestination("ORIGINAL_SOURCE")}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#111827]/20 bg-white px-3 py-2 text-[11px] font-bold text-[#111827] hover:bg-[#F4F5F7] disabled:opacity-50"
+                >
+                  <Landmark className="size-3.5" />
+                  <span>Original Source (RRN • 2 hrs / 5–7d)</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

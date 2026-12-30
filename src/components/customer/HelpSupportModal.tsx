@@ -24,6 +24,7 @@ import {
   RefundTrackerCard,
   type RefundTicketSummary,
 } from "@/components/customer/RefundTrackerCard";
+import { formatOrderStatusLabel } from "@/lib/order-display-helpers";
 import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
@@ -38,7 +39,8 @@ type TriageCategory =
   | "MISSING_WRONG_ITEM"
   | "FOOD_QUALITY"
   | "PAYMENT_REFUND"
-  | "CANCEL_ORDER";
+  | "CANCEL_ORDER"
+  | "GENERAL_QUERY";
 
 export interface SupportOrderOption {
   id: string;
@@ -87,7 +89,7 @@ export function HelpSupportModal({
   isSignedIn?: boolean;
   onClose: () => void;
   onOrderRefresh?: () => void;
-  onOpenCancel?: () => void;
+  onOpenCancel?: (orderId: string) => void;
 }) {
   const [activeOrderId, setActiveOrderId] = useState<string | null>(
     orderId ?? null
@@ -119,6 +121,8 @@ export function HelpSupportModal({
   );
   const [ticketsLoading, setTicketsLoading] = useState(false);
   const [ticketsUnauthorized, setTicketsUnauthorized] = useState(false);
+  const [showAllRefundTickets, setShowAllRefundTickets] = useState(false);
+  const [showAllSupportTickets, setShowAllSupportTickets] = useState(false);
 
   const effectiveOrderId = orderId ?? activeOrderId;
   const effectiveOrderCode = orderId ? orderCode ?? null : activeOrderCode;
@@ -171,10 +175,21 @@ export function HelpSupportModal({
     setNotes("");
     setClaimPhoto(null);
     setFetchedTickets([]);
+    setShowAllRefundTickets(false);
+    setShowAllSupportTickets(false);
     if (open) {
       void loadMyTickets(orderId ?? null);
     }
   }, [open, orderId, orderCode, loadMyTickets]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !cameraOpen && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, cameraOpen, busy, onClose]);
 
   if (!open) return null;
 
@@ -193,6 +208,21 @@ export function HelpSupportModal({
       setError(
         "Please select a recent order above for order-specific help, or tap WhatsApp / Call Customer Care."
       );
+      return;
+    }
+
+    if (
+      (category === "MISSING_WRONG_ITEM" || category === "FOOD_QUALITY") &&
+      !(overridePhoto ?? claimPhoto)
+    ) {
+      setError(
+        "Please capture a mandatory live photo before submitting this claim."
+      );
+      return;
+    }
+
+    if (category === "GENERAL_QUERY" && notes.trim().length < 5) {
+      setError("Please describe your question (at least 5 characters).");
       return;
     }
 
@@ -224,8 +254,13 @@ export function HelpSupportModal({
         setFetchedTickets((json.refund_tickets ?? []) as RefundTicketSummary[]);
         setResultMsg(
           json.auto_reversal_triggered
-            ? "Auto-reversal completed and credited to your Food Direct Wallet."
+            ? "Auto-reversal completed and credited to your Food Direct Refund Credits."
             : "Showing your live refund status below."
+        );
+      } else if (category === "GENERAL_QUERY") {
+        setNotes("");
+        setResultMsg(
+          "Your inquiry has been logged. Our support team will follow up shortly."
         );
       } else if (category === "LIVE_DELAY") {
         setResultMsg(
@@ -300,10 +335,31 @@ export function HelpSupportModal({
       desc: "Preview exact cancellation fee & refund before confirming",
       icon: XCircle,
     },
+    {
+      key: "GENERAL_QUERY",
+      label: "General Query / Other Help",
+      desc: "Ask about accounts, ordering, delivery zones, or feedback",
+      icon: Headphones,
+    },
   ];
 
+  const visibleRefundTickets = showAllRefundTickets
+    ? myRefundTickets
+    : myRefundTickets.slice(0, 5);
+  const visibleSupportTickets = showAllSupportTickets
+    ? mySupportTickets
+    : mySupportTickets.slice(0, 5);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="help-support-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !cameraOpen && !busy) onClose();
+      }}
+    >
       <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
         <div className="flex items-center justify-between border-b border-[#EAECEF] px-5 py-4">
           <div className="flex items-center gap-2">
@@ -311,7 +367,10 @@ export function HelpSupportModal({
               <Headphones className="size-4" />
             </span>
             <div>
-              <h2 className="text-[15px] font-extrabold text-[#111827]">
+              <h2
+                id="help-support-title"
+                className="text-[15px] font-extrabold text-[#111827]"
+              >
                 Help &amp; Support{" "}
                 {effectiveOrderCode ? `• ${effectiveOrderCode}` : ""}
               </h2>
@@ -395,7 +454,7 @@ export function HelpSupportModal({
                       <option key={o.id} value={o.id}>
                         {o.order_code}
                         {o.restaurant_name ? ` — ${o.restaurant_name}` : ""} (
-                        {o.status})
+                        {formatOrderStatusLabel(o.status)})
                       </option>
                     ))}
                   </select>
@@ -442,13 +501,17 @@ export function HelpSupportModal({
                           setError(
                             recentOrders.length > 0
                               ? "Select a recent order above for this issue, or contact us directly via WhatsApp / Call."
-                              : "This option applies to a specific order. For general queries, tap WhatsApp Support or Call +91 8520834294."
+                              : `This option applies to a specific order. For general queries, tap General Query below or call ${PRIMARY_SUPPORT_PHONE}.`
                           );
                           return;
                         }
-                        if (key === "CANCEL_ORDER" && onOpenCancel && orderId) {
+                        if (
+                          key === "CANCEL_ORDER" &&
+                          onOpenCancel &&
+                          effectiveOrderId
+                        ) {
                           onClose();
-                          onOpenCancel();
+                          onOpenCancel(effectiveOrderId);
                           return;
                         }
                         setSelected(key);
@@ -521,7 +584,7 @@ export function HelpSupportModal({
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {myRefundTickets.slice(0, 5).map((t) => (
+                    {visibleRefundTickets.map((t) => (
                       <RefundTrackerCard
                         key={t.id}
                         ticket={t}
@@ -531,7 +594,18 @@ export function HelpSupportModal({
                         }}
                       />
                     ))}
-                    {mySupportTickets.slice(0, 5).map((t) => (
+                    {myRefundTickets.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRefundTickets((v) => !v)}
+                        className="w-full rounded-lg border border-[#EAECEF] bg-white py-1.5 text-[11px] font-bold text-[#008F4C] hover:bg-[#F4F5F7]"
+                      >
+                        {showAllRefundTickets
+                          ? "Show fewer refund tickets"
+                          : `Show all (${myRefundTickets.length}) refund tickets`}
+                      </button>
+                    )}
+                    {visibleSupportTickets.map((t) => (
                       <div
                         key={t.id}
                         className="space-y-1 rounded-xl border border-[#EAECEF] bg-[#F9FAFB] p-3 text-[12px]"
@@ -550,6 +624,17 @@ export function HelpSupportModal({
                         </p>
                       </div>
                     ))}
+                    {mySupportTickets.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllSupportTickets((v) => !v)}
+                        className="w-full rounded-lg border border-[#EAECEF] bg-white py-1.5 text-[11px] font-bold text-[#008F4C] hover:bg-[#F4F5F7]"
+                      >
+                        {showAllSupportTickets
+                          ? "Show fewer support tickets"
+                          : `Show all (${mySupportTickets.length}) support tickets`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -651,7 +736,12 @@ export function HelpSupportModal({
 
               {selected === "PAYMENT_REFUND" && (
                 <div className="space-y-2.5">
-                  {displayTickets.length === 0 ? (
+                  {busy ? (
+                    <div className="flex items-center justify-center gap-2 py-4 text-[12px] text-[#686B78]">
+                      <Loader2 className="size-4 animate-spin text-[#00A859]" />
+                      <span>Checking payment &amp; refund status...</span>
+                    </div>
+                  ) : displayTickets.length === 0 ? (
                     <p className="text-[12px] text-[#686B78]">
                       No refund tickets found yet.
                     </p>
