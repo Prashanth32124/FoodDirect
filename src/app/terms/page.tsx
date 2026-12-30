@@ -3,13 +3,22 @@ import { LegalPageShell } from "@/components/legal-page-shell";
 
 export const metadata: Metadata = {
   title: "Terms & Conditions",
+  alternates: { canonical: "/terms" },
+  openGraph: {
+    title: "Terms & Conditions | Food Direct",
+    description:
+      "Terms governing orders, pricing, taxes, Refund Credits, and delivery OTP verification on Food Direct.",
+    url: "/terms",
+  },
 };
 
 export default function TermsPage() {
   return (
-    <LegalPageShell title="Terms & Conditions" updatedAt="December 26, 2026">
+    <LegalPageShell title="Terms & Conditions" updatedAt="December 30, 2026">
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">1. Platform Overview</h2>
+        <h2 className="text-base font-extrabold text-[#111827]">
+          1. Platform Overview
+        </h2>
         <p>
           Food Direct is owned and operated by MUDUNURI PRASHANTH (Sole
           Proprietor, Udyam Registration: UDYAM-AP-20-0125704). Food Direct
@@ -20,7 +29,9 @@ export default function TermsPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">2. Pricing &amp; Taxes</h2>
+        <h2 className="text-base font-extrabold text-[#111827]">
+          2. Pricing &amp; Taxes
+        </h2>
         <p>
           Customer-facing menu prices and delivery fees are computed exclusively
           on our servers in integer paise and displayed inclusive of applicable
@@ -31,7 +42,9 @@ export default function TermsPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">3. Instant Order Refunds &amp; Refund Credits</h2>
+        <h2 className="text-base font-extrabold text-[#111827]">
+          3. Instant Order Refunds &amp; Refund Credits
+        </h2>
         <p>
           Orders are paid per transaction via UPI, card, or net banking. When a
           cancellation or stock-out refund is issued, the eligible amount is
@@ -42,7 +55,9 @@ export default function TermsPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">4. Delivery OTP &amp; Settlement</h2>
+        <h2 className="text-base font-extrabold text-[#111827]">
+          4. Delivery OTP &amp; Settlement
+        </h2>
         <p>
           Customers must share the 4-digit Delivery OTP with the rider upon
           receiving their order. Riders settle partner kitchen payouts at the
@@ -52,7 +67,9 @@ export default function TermsPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">5. Governing Law</h2>
+        <h2 className="text-base font-extrabold text-[#111827]">
+          5. Governing Law
+        </h2>
         <p>
           These terms are governed by the laws of India, with exclusive
           jurisdiction of the courts in Vijayawada, Andhra Pradesh.

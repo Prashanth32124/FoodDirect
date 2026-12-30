@@ -21,6 +21,12 @@ import {
   extractPartnerFormDefaults,
   mergePartnerDocumentsForSubmit,
 } from "@/lib/partner-helpers";
+import {
+  GRIEVANCE_OFFICER_EMAIL,
+  isConfiguredEmail,
+  PRIMARY_SUPPORT_PHONE,
+  PRIMARY_SUPPORT_TEL,
+} from "@/lib/support-constants";
 import type { PartnerApprovalStatus, PartnerType } from "@/types/database";
 
 interface SubmittedDoc {
@@ -70,8 +76,6 @@ const MERCHANT_DOC_FIELDS: readonly DocFieldSpec[] = [
 ];
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const GRIEVANCE_EMAIL =
-  process.env.NEXT_PUBLIC_GRIEVANCE_EMAIL || "2200032124cseh@gmail.com";
 
 export function PartnerVerificationGate({
   partnerType,
@@ -461,12 +465,21 @@ export function PartnerVerificationGate({
                 <p className="font-bold text-[#111827]">
                   Need help or want to appeal?
                 </p>
-                <a
-                  href={`mailto:${GRIEVANCE_EMAIL}`}
-                  className="mt-1 inline-block font-bold text-[#00A859] underline"
-                >
-                  {GRIEVANCE_EMAIL}
-                </a>
+                {isConfiguredEmail(GRIEVANCE_OFFICER_EMAIL) ? (
+                  <a
+                    href={`mailto:${GRIEVANCE_OFFICER_EMAIL}`}
+                    className="mt-1 inline-block font-bold text-[#00A859] underline"
+                  >
+                    {GRIEVANCE_OFFICER_EMAIL}
+                  </a>
+                ) : (
+                  <a
+                    href={PRIMARY_SUPPORT_TEL}
+                    className="mt-1 inline-block font-bold text-[#00A859] underline"
+                  >
+                    {PRIMARY_SUPPORT_PHONE}
+                  </a>
+                )}
               </div>
             </div>
           )}

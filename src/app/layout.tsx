@@ -41,6 +41,9 @@ export const metadata: Metadata = {
     ],
   },
   openGraph: {
+    type: "website",
+    siteName: "Food Direct",
+    locale: "en_IN",
     title: "Food Direct",
     description:
       "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
@@ -58,7 +61,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
   viewportFit: "cover",
   themeColor: "#009E59",
 };

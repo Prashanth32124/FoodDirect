@@ -10,6 +10,13 @@ import { CustomerWebApp } from "./customer-web-app";
 
 export const metadata: Metadata = {
   title: "Order Food at Exact Menu Prices",
+  alternates: { canonical: "/" },
+  openGraph: {
+    title: "Food Direct — Order Food at Exact Menu Prices",
+    description:
+      "Zero-commission direct food delivery in Vijayawada at exact dine-in menu prices.",
+    url: "/",
+  },
 };
 
 export const dynamic = "force-dynamic";

@@ -3,30 +3,21 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Loader2, MessageCircle, ShieldCheck } from "lucide-react";
+import {
+  resolveAuthenticatedRedirect,
+  resolveSafeNextPath,
+  type RedirectUserContext,
+} from "@/lib/auth-redirect";
 import { getPortalPathForRole } from "@/lib/phone";
 import { createClient } from "@/lib/supabase/client";
 
 const OAUTH_NEXT_COOKIE = "fd_oauth_next";
 
-function resolveSafeNextPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith("/") ||
-    trimmed.startsWith("//") ||
-    trimmed === "/login" ||
-    trimmed.startsWith("/login?") ||
-    trimmed.startsWith("/login/") ||
-    trimmed === "/auth/callback" ||
-    trimmed.startsWith("/auth/callback?")
-  ) {
-    return "/app";
-  }
-  return trimmed;
-}
-
 interface LoginClientProps {
   devBypassEnabled: boolean;
   nextPath: string;
+  hasExplicitNext?: boolean;
+  errorCode?: string | null;
   initialError?: string | null;
 }
 
@@ -75,12 +66,14 @@ function getNextDestinationLabel(nextPath: string): string | null {
 export function LoginClient({
   devBypassEnabled,
   nextPath,
+  hasExplicitNext = false,
+  errorCode = null,
   initialError = null,
 }: LoginClientProps) {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialError);
 
-  const safeNextPath = resolveSafeNextPath(nextPath);
+  const safeNextPath = resolveSafeNextPath(nextPath) ?? "/app";
   const destinationLabel = getNextDestinationLabel(safeNextPath);
 
   // Re-check auth on mount and on bfcache restore (`pageshow`) so signed-in
@@ -96,10 +89,15 @@ export function LoginClient({
         });
         if (!active || !res.ok) return;
         const data = (await res.json().catch(() => null)) as {
-          user?: { is_active?: boolean };
+          user?: RedirectUserContext & { is_active?: boolean };
         } | null;
         if (data?.user && data.user.is_active !== false) {
-          window.location.replace(safeNextPath);
+          window.location.replace(
+            resolveAuthenticatedRedirect(
+              data.user,
+              hasExplicitNext ? safeNextPath : null
+            )
+          );
         }
       } catch {
         // Stay on /login if network check fails
@@ -119,7 +117,7 @@ export function LoginClient({
       active = false;
       window.removeEventListener("pageshow", handlePageShow);
     };
-  }, [safeNextPath]);
+  }, [hasExplicitNext, safeNextPath]);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -238,8 +236,19 @@ export function LoginClient({
 
       {/* Error Banner */}
       {error && (
-        <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/8 px-3.5 py-2.5 text-[13px] font-semibold text-[#D32F2F]">
-          {error}
+        <div
+          role="alert"
+          className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/8 px-3.5 py-2.5 text-[13px] font-semibold text-[#D32F2F]"
+        >
+          <p>{error}</p>
+          {errorCode === "account_disabled" && (
+            <Link
+              href="/contact"
+              className="mt-1.5 inline-block text-[12px] font-bold text-[#111827] underline"
+            >
+              Contact Support
+            </Link>
+          )}
         </div>
       )}
 
@@ -286,6 +295,29 @@ export function LoginClient({
           </Link>
           .
         </p>
+
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-[#EAECEF] pt-3 text-[11px] font-semibold text-[#686B78]">
+          <Link
+            href="/login?next=/merchant"
+            className="hover:text-[#008F4C] hover:underline"
+          >
+            Partner Kitchen
+          </Link>
+          <span>•</span>
+          <Link
+            href="/login?next=/driver"
+            className="hover:text-[#008F4C] hover:underline"
+          >
+            Delivery Partner
+          </Link>
+          <span>•</span>
+          <Link
+            href="/delete-account"
+            className="hover:text-[#111827] hover:underline"
+          >
+            Delete Account
+          </Link>
+        </div>
       </div>
 
       {/* Strictly Non-Production Dev Bypass Panel */}

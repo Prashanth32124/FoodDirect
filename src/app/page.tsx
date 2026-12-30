@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { CustomerFooter } from "@/components/customer/CustomerFooter";
 import { CustomerWebApp } from "@/app/(customer)/app/customer-web-app";
 import { getWalletSummaryForUser } from "@/lib/auth";
@@ -6,6 +7,17 @@ import {
   isMockPaymentCompleteAllowed,
 } from "@/lib/payments/provider";
 import { getServerSessionUser } from "@/lib/server-auth";
+
+export const metadata: Metadata = {
+  title: "Order Food at Exact Menu Prices",
+  alternates: { canonical: "/" },
+  openGraph: {
+    title: "Food Direct — Order Food at Exact Menu Prices",
+    description:
+      "Zero-commission direct food delivery in Vijayawada at exact dine-in menu prices.",
+    url: "/",
+  },
+};
 
 export const dynamic = "force-dynamic";
 

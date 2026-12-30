@@ -61,7 +61,7 @@ export function DeleteAccountClient() {
       if (!res.ok) {
         setError(
           json.error ??
-            "Could not delete your account right now. Please try again or email support@fooddirect.in."
+            "Could not delete your account right now. Please try again or reach out via Contact Us."
         );
         return;
       }
@@ -76,8 +76,8 @@ export function DeleteAccountClient() {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/40 p-4 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
+      <div className="flex items-center gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4 text-xs text-[#686B78]">
+        <Loader2 className="size-4 animate-spin text-[#00A859]" />
         <span>Checking your sign-in status...</span>
       </div>
     );
@@ -85,17 +85,39 @@ export function DeleteAccountClient() {
 
   if (result?.deleted) {
     return (
-      <div className="space-y-2 rounded-xl border border-[#00A859]/30 bg-[#00A859]/8 p-4 text-xs">
+      <div className="space-y-3 rounded-xl border border-[#00A859]/30 bg-[#00A859]/8 p-4 text-xs">
         <div className="flex items-center gap-2 text-sm font-bold text-[#008F4C]">
           <CheckCircle2 className="size-4 shrink-0" />
           <span>Your Food Direct account has been deleted</span>
         </div>
         {result.timeline && (
-          <p className="text-foreground/90">{result.timeline}</p>
+          <p className="text-[#111827]">{result.timeline}</p>
+        )}
+        {result.deleted_data && result.deleted_data.length > 0 && (
+          <div className="space-y-1 rounded-lg bg-white/80 p-3">
+            <p className="font-bold text-[#111827]">Removed immediately:</p>
+            <ul className="list-disc space-y-0.5 pl-4 text-[#374151]">
+              {result.deleted_data.map((entry) => (
+                <li key={entry}>{entry}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {result.retained_data && result.retained_data.length > 0 && (
+          <div className="space-y-1 rounded-lg bg-white/80 p-3">
+            <p className="font-bold text-[#111827]">
+              Retained (anonymized for tax/legal compliance):
+            </p>
+            <ul className="list-disc space-y-0.5 pl-4 text-[#686B78]">
+              {result.retained_data.map((entry) => (
+                <li key={entry}>{entry}</li>
+              ))}
+            </ul>
+          </div>
         )}
         <Link
           href="/"
-          className="mt-2 inline-flex h-9 items-center rounded-lg bg-[#00A859] px-4 text-xs font-bold text-white hover:bg-[#008F4C]"
+          className="inline-flex h-9 items-center rounded-lg bg-[#00A859] px-4 text-xs font-bold text-white hover:bg-[#008F4C]"
         >
           Return to Food Direct
         </Link>
@@ -105,10 +127,10 @@ export function DeleteAccountClient() {
 
   if (!me) {
     return (
-      <div className="space-y-3 rounded-xl border border-border bg-muted/40 p-4">
-        <p className="text-xs font-medium text-foreground/90">
+      <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+        <p className="text-xs font-medium text-[#374151]">
           Sign in to your Food Direct account to delete it immediately online,
-          or email us below if you no longer have access to the app.
+          or reach out below if you no longer have access to the app.
         </p>
         <Link
           href="/login?next=/delete-account"
@@ -122,24 +144,24 @@ export function DeleteAccountClient() {
   }
 
   return (
-    <div className="space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4">
+    <div className="space-y-3 rounded-xl border border-[#D32F2F]/30 bg-[#D32F2F]/5 p-4">
       <div className="space-y-0.5 text-xs">
-        <p className="font-bold text-primary">
+        <p className="font-bold text-[#111827]">
           Signed in as: {me.user.full_name || "Food Direct Account"}
         </p>
-        <p className="text-muted-foreground tabular-nums">{me.user.phone}</p>
+        <p className="text-[#686B78] tabular-nums">{me.user.phone}</p>
       </div>
 
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-destructive/30 bg-white px-3 py-2 text-xs font-semibold text-destructive"
+          className="rounded-lg border border-[#D32F2F]/30 bg-white px-3 py-2 text-xs font-semibold text-[#D32F2F]"
         >
           {error}
         </div>
       )}
 
-      <label className="flex cursor-pointer items-start gap-2.5 text-xs font-medium text-foreground/90">
+      <label className="flex cursor-pointer items-start gap-2.5 text-xs font-medium text-[#374151]">
         <input
           type="checkbox"
           checked={confirmed}

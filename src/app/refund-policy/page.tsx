@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { MessageCircle, Phone, ShieldCheck } from "lucide-react";
 import { LegalPageShell } from "@/components/legal-page-shell";
 import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
   ESCALATION_DESK_TEL,
+  GRIEVANCE_OFFICER_DESIGNATION,
   GRIEVANCE_OFFICER_EMAIL,
+  GRIEVANCE_OFFICER_NAME,
+  GRIEVANCE_SLA_TEXT,
   isConfiguredEmail,
   PRIMARY_SUPPORT_PHONE,
   PRIMARY_SUPPORT_TEL,
@@ -14,13 +18,20 @@ import {
 
 export const metadata: Metadata = {
   title: "Refund & Cancellation Policy",
+  alternates: { canonical: "/refund-policy" },
+  openGraph: {
+    title: "Refund & Cancellation Policy | Food Direct",
+    description:
+      "Free cancellation window, doorstep verification guarantee, and Refund Credits turnaround times on Food Direct.",
+    url: "/refund-policy",
+  },
 };
 
 export default function RefundPolicyPage() {
   return (
     <LegalPageShell
       title="Refund & Cancellation Policy"
-      updatedAt="December 27, 2026"
+      updatedAt="December 30, 2026"
     >
       <p>
         Food Direct is owned and operated by MUDUNURI PRASHANTH (Sole
@@ -30,7 +41,7 @@ export default function RefundPolicyPage() {
       </p>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">
+        <h2 className="text-base font-extrabold text-[#111827]">
           1. Free Cancellation Window (100% Full Refund)
         </h2>
         <ul className="list-disc space-y-1 pl-5">
@@ -62,7 +73,7 @@ export default function RefundPolicyPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">
+        <h2 className="text-base font-extrabold text-[#111827]">
           2. Post-Acceptance Cancellation Fees
         </h2>
         <p>
@@ -83,7 +94,7 @@ export default function RefundPolicyPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">
+        <h2 className="text-base font-extrabold text-[#111827]">
           3. 2-Photo + Single-Tick OTP Verification Terms
         </h2>
         <ul className="list-disc space-y-1 pl-5">
@@ -100,46 +111,49 @@ export default function RefundPolicyPage() {
           </li>
           <li>
             <strong>Single-Tick OTP Gate:</strong> Your 4-digit Delivery OTP is
-            withheld server-side until you inspect your order and either (a)
-            tick the confirmation box (<code>ALL_ITEMS_CONFIRMED</code>), (b)
-            report a missing/damaged item and receive an Issue/Return OTP after
-            the rider uploads Photo 3 of the opened bag + bill (
-            <code>DOORSTEP_ISSUE_OTP</code>), or (c) choose Gate Drop (
-            <code>GATE_DROP_WAIVED</code>).
+            withheld server-side until you inspect your order and choose one of
+            three options: (a) <strong>Confirm All Items Received</strong>, (b)
+            report a missing or damaged item and receive a{" "}
+            <strong>Doorstep Issue / Return OTP</strong> after the rider uploads
+            Photo 3 of the opened bag and printed bill, or (c) choose{" "}
+            <strong>Contactless Gate Drop (OTP Waived)</strong>.
           </li>
           <li>
-            <strong>Missing-Item &amp; Spillage Claims:</strong> Once you select{" "}
-            <code>ALL_ITEMS_CONFIRMED</code> or <code>GATE_DROP_WAIVED</code>,
-            missing-item, wrong-item, and spillage refund claims are closed.
+            <strong>Missing-Item &amp; Spillage Claims:</strong> Once you
+            select <strong>Confirm All Items Received</strong> or{" "}
+            <strong>Contactless Gate Drop (OTP Waived)</strong>, missing-item,
+            wrong-item, and spillage refund claims are closed.
           </li>
           <li>
             <strong>Unverified Delivery Guarantee:</strong> If an order is ever
-            marked delivered without OTP verification and without a gate-drop
-            waiver, it is flagged Priority 1 and auto-approved for a 100% refund.
+            marked delivered without OTP verification and without a contactless
+            gate-drop waiver, it is flagged Priority 1 and auto-approved for a
+            100% refund.
           </li>
         </ul>
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">
+        <h2 className="text-base font-extrabold text-[#111827]">
           4. 2-Hour Food Quality Claim Window
         </h2>
         <p>
-          Even after a clean OTP confirmation or gate drop, you may raise a{" "}
-          <strong>food-quality claim</strong> (stale, spoiled, or foreign
-          object) within <strong>2 hours of delivery</strong> with a mandatory
-          clear photo uploaded through the in-app Help button.
+          Even after a clean OTP confirmation or contactless gate drop, you may
+          raise a <strong>food-quality claim</strong> (stale, spoiled, or
+          foreign object) within <strong>2 hours of delivery</strong> with a
+          mandatory clear photo uploaded through the in-app Help button.
         </p>
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-bold text-primary">
+        <h2 className="text-base font-extrabold text-[#111827]">
           5. Refund Destinations &amp; Turnaround Times (TAT)
         </h2>
         <ul className="list-disc space-y-1 pl-5">
           <li>
-            <strong>Instant In-App Wallet Refund (Recommended):</strong>{" "}
-            Credited within <strong>5 minutes</strong>.
+            <strong>Food Direct Refund Credits (Recommended):</strong> Credited
+            instantly (within <strong>5 minutes</strong>) and usable on future
+            orders on Food Direct.
           </li>
           <li>
             <strong>Original Payment Source (with Bank RRN):</strong>{" "}
@@ -149,27 +163,27 @@ export default function RefundPolicyPage() {
             <em>Issue Logged → Approved → Initiated [RRN #] → Credited</em>.
           </li>
         </ul>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-[#686B78]">
           Note: New customer checkouts automatically pause{" "}
           <strong>30 minutes before support closes</strong> so no live order
           ever runs without active support coverage.
         </p>
       </section>
 
-      <section className="space-y-3 rounded-xl border border-border bg-secondary/40 p-4">
-        <h2 className="text-base font-bold text-primary">
+      <section className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
+        <h2 className="text-base font-extrabold text-[#111827]">
           6. Customer Support &amp; Grievance Redressal
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5 rounded-lg border border-border bg-white p-3">
-            <p className="text-xs font-bold text-muted-foreground uppercase">
+          <div className="space-y-1.5 rounded-lg border border-[#EAECEF] bg-white p-3">
+            <p className="text-xs font-bold text-[#686B78] uppercase">
               Primary Customer Care &amp; WhatsApp
             </p>
             <a
               href={PRIMARY_SUPPORT_TEL}
-              className="flex items-center gap-1.5 text-sm font-extrabold text-primary"
+              className="flex items-center gap-1.5 text-sm font-extrabold text-[#111827]"
             >
-              <Phone className="size-4 text-accent" />
+              <Phone className="size-4 text-[#00A859]" />
               <span>{PRIMARY_SUPPORT_PHONE}</span>
             </a>
             <a
@@ -183,48 +197,60 @@ export default function RefundPolicyPage() {
             </a>
           </div>
 
-          <div className="space-y-1.5 rounded-lg border border-border bg-white p-3">
-            <p className="text-xs font-bold text-muted-foreground uppercase">
+          <div className="space-y-1.5 rounded-lg border border-[#EAECEF] bg-white p-3">
+            <p className="text-xs font-bold text-[#686B78] uppercase">
               Priority Escalation &amp; Partner Desk
             </p>
             <a
               href={ESCALATION_DESK_TEL}
-              className="flex items-center gap-1.5 text-sm font-extrabold text-primary"
+              className="flex items-center gap-1.5 text-sm font-extrabold text-[#111827]"
             >
-              <Phone className="size-4 text-accent" />
+              <Phone className="size-4 text-[#00A859]" />
               <span>{ESCALATION_DESK_PHONE}</span>
             </a>
-            <p className="text-xs text-muted-foreground">
-              Email:{" "}
-              <a
-                href={`mailto:${SUPPORT_EMAIL}`}
-                className="font-semibold text-accent underline"
-              >
-                {SUPPORT_EMAIL}
-              </a>
-            </p>
+            {isConfiguredEmail(SUPPORT_EMAIL) ? (
+              <p className="text-xs text-[#686B78]">
+                Email:{" "}
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}`}
+                  className="font-semibold text-[#008F4C] underline"
+                >
+                  {SUPPORT_EMAIL}
+                </a>
+              </p>
+            ) : (
+              <p className="text-xs text-[#686B78]">
+                Reach us anytime via{" "}
+                <Link
+                  href="/contact"
+                  className="font-semibold text-[#008F4C] underline"
+                >
+                  Contact Us
+                </Link>
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="flex items-start gap-2 rounded-lg border border-border bg-white p-3 text-xs">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" />
-          <div>
-            <p className="font-bold text-primary">Grievance Officer</p>
-            <p className="text-muted-foreground">
-              Operations &amp; Compliance Lead • Email:{" "}
-              {isConfiguredEmail(GRIEVANCE_OFFICER_EMAIL) ? (
+        <div className="flex items-start gap-2 rounded-lg border border-[#EAECEF] bg-white p-3 text-xs">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
+          <div className="space-y-0.5">
+            <p className="font-bold text-[#111827]">
+              Grievance Officer: {GRIEVANCE_OFFICER_NAME}
+            </p>
+            <p className="text-[#686B78]">{GRIEVANCE_OFFICER_DESIGNATION}</p>
+            {isConfiguredEmail(GRIEVANCE_OFFICER_EMAIL) && (
+              <p className="text-[#686B78]">
+                Email:{" "}
                 <a
                   href={`mailto:${GRIEVANCE_OFFICER_EMAIL}`}
-                  className="font-semibold text-accent underline"
+                  className="font-semibold text-[#008F4C] underline"
                 >
                   {GRIEVANCE_OFFICER_EMAIL}
                 </a>
-              ) : (
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">
-                  {GRIEVANCE_OFFICER_EMAIL}
-                </code>
-              )}
-            </p>
+              </p>
+            )}
+            <p className="text-[#686B78]">SLA: {GRIEVANCE_SLA_TEXT}</p>
           </div>
         </div>
       </section>

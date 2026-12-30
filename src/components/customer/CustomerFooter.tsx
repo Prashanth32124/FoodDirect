@@ -10,23 +10,11 @@ import {
   buildSupportWhatsAppUrl,
   ESCALATION_DESK_PHONE,
   ESCALATION_DESK_TEL,
+  formatTime12Hour,
   FSSAI_REG_NO,
   PRIMARY_SUPPORT_PHONE,
   PRIMARY_SUPPORT_TEL,
 } from "@/lib/support-constants";
-
-function formatTime12Hour(hhmm: string | null | undefined): string | null {
-  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm.trim())) return null;
-  const [hStr, mStr] = hhmm.trim().split(":");
-  const h = Number(hStr);
-  const m = Number(mStr);
-  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23) {
-    return null;
-  }
-  const suffix = h >= 12 ? "PM" : "AM";
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return m === 0 ? `${h12} ${suffix}` : `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
-}
 
 export function CustomerFooter() {
   const router = useRouter();
@@ -129,6 +117,9 @@ export function CustomerFooter() {
           <Link href="/contact" className="hover:text-[#00A859]">
             Contact Us
           </Link>
+          <Link href="/delete-account" className="hover:text-[#00A859]">
+            Delete Account
+          </Link>
         </nav>
 
         <nav
@@ -145,10 +136,6 @@ export function CustomerFooter() {
           <span>•</span>
           <Link href="/driver" prefetch={false} className="hover:text-[#111827]">
             Delivery Partner
-          </Link>
-          <span>•</span>
-          <Link href="/admin" prefetch={false} className="hover:text-[#111827]">
-            Admin
           </Link>
         </nav>
 

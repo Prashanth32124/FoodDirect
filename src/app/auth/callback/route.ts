@@ -4,6 +4,7 @@ import {
   ensureSupabaseUserProfile,
   isSupabaseAdminConfigured,
 } from "@/lib/auth";
+import { resolveSafeNextPath } from "@/lib/auth-redirect";
 import { DEV_SESSION_COOKIE } from "@/lib/dev-session";
 import { isAdminRole, isSupabaseEmailVerified } from "@/lib/partner-access";
 import { getPortalPathForRole } from "@/lib/phone";
@@ -14,21 +15,6 @@ interface PendingCookie {
   name: string;
   value: string;
   options?: CookieOptions;
-}
-
-function resolveSafeNextPath(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  let candidate = raw;
-  try {
-    candidate = decodeURIComponent(raw);
-  } catch {
-    candidate = raw;
-  }
-  const trimmed = candidate.trim();
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-    return trimmed;
-  }
-  return null;
 }
 
 function buildOriginRedirectUrl(

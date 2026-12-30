@@ -3,6 +3,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowLeft, BadgeCheck, MapPin, Zap } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import {
+  resolveAuthenticatedRedirect,
+  resolveSafeNextPath,
+} from "@/lib/auth-redirect";
 import { isDevAuthBypassAllowed } from "@/lib/dev-session";
 import { getServerSessionUser } from "@/lib/server-auth";
 import { FSSAI_REG_NO } from "@/lib/support-constants";
@@ -10,6 +14,13 @@ import { LoginClient } from "./login-client";
 
 export const metadata: Metadata = {
   title: "Log in or Sign up",
+  alternates: { canonical: "/login" },
+  openGraph: {
+    title: "Log in or Sign up | Food Direct",
+    description:
+      "Sign in with Google to order from Vijayawada kitchens or access your Food Direct partner workspace.",
+    url: "/login",
+  },
 };
 
 export const dynamic = "force-dynamic";
@@ -39,24 +50,14 @@ function getOAuthErrorMessage(reason?: string): string {
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
-  const rawNext = params.next;
-  const nextPath =
-    rawNext &&
-    rawNext.startsWith("/") &&
-    !rawNext.startsWith("//") &&
-    rawNext !== "/login" &&
-    !rawNext.startsWith("/login?") &&
-    !rawNext.startsWith("/login/") &&
-    rawNext !== "/auth/callback" &&
-    !rawNext.startsWith("/auth/callback?")
-      ? rawNext
-      : "/app";
+  const explicitSafeNext = resolveSafeNextPath(params.next);
 
   const existingUser = await getServerSessionUser();
   if (existingUser && existingUser.is_active) {
-    redirect(nextPath);
+    redirect(resolveAuthenticatedRedirect(existingUser, explicitSafeNext));
   }
 
+  const nextPath = explicitSafeNext ?? "/app";
   const initialError =
     params.error === "account_disabled"
       ? "Your account has been disabled. Contact Food Direct support."
@@ -187,6 +188,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <LoginClient
             devBypassEnabled={devBypassEnabled}
             nextPath={nextPath}
+            hasExplicitNext={Boolean(explicitSafeNext)}
+            errorCode={params.error ?? null}
             initialError={initialError}
           />
         </main>
@@ -208,6 +211,12 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             </Link>
             <Link href="/contact" className="hover:text-[#111827] hover:underline">
               Contact
+            </Link>
+            <Link
+              href="/delete-account"
+              className="hover:text-[#111827] hover:underline"
+            >
+              Delete Account
             </Link>
           </nav>
           <p className="mt-1.5 text-[11px] font-semibold text-[#111827]">
