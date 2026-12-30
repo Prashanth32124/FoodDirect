@@ -6,10 +6,12 @@ import {
   AlertTriangle,
   BellRing,
   Bike,
+  Briefcase,
   CheckCircle2,
   ChevronDown,
   Clock,
   Headphones,
+  Home,
   KeyRound,
   Loader2,
   LogOut,
@@ -26,6 +28,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Store,
+  Trash2,
   User,
   Wallet,
   X,
@@ -58,15 +61,27 @@ import {
 } from "@/components/customer/RestaurantMenuView";
 import { WhatsAppVerifyModal } from "@/components/customer/WhatsAppVerifyModal";
 import {
+  canConfirmBrowsingLocation,
+  isIndianDoorNumber,
+  seedCheckoutAddressDraft,
+  shouldRenderCheckoutBillSummary,
+} from "@/lib/address-form-helpers";
+import {
+  clearSavedCustomerLocation,
   composeFullAddress,
+  deleteSavedLabeledAddress,
   detectPresentAddress,
   loadSavedCustomerLocation,
+  loadSavedLabeledAddresses,
   PILOT_CENTER_LAT,
   PILOT_CENTER_LNG,
   PILOT_RADIUS_METERS,
   reverseGeocodeInBrowser,
   saveCustomerLocation,
+  upsertSavedLabeledAddress,
   type CustomerLocation,
+  type SavedAddressLabel,
+  type SavedLabeledAddress,
 } from "@/lib/browser-geo";
 import {
   isNullIsland,
@@ -478,6 +493,8 @@ export function CustomerWebApp({
       fieldErrors: {},
     });
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
+  const [locationSearchAutoFocus, setLocationSearchAutoFocus] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<SavedLabeledAddress[]>([]);
   const [detectingGps, setDetectingGps] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -589,6 +606,9 @@ export function CustomerWebApp({
   const mockTopUpRef = useRef(false);
   const gatewayTopUpRef = useRef(false);
   const cartHydratedRef = useRef(false);
+  const hasFreshGpsFixRef = useRef(false);
+  const suppressNextReverseRef = useRef(false);
+  const checkoutPersistTimerRef = useRef<number | null>(null);
   const checkoutIdempRef = useRef<{ sig: string; key: string } | null>(null);
   const trackingInFlightRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -917,9 +937,24 @@ export function CustomerWebApp({
     }
   }, [me]);
 
-  // Hydrate persisted present address and cart from localStorage after mount (SSR-safe)
+  // Hydrate persisted cart once after mount (SSR-safe)
   useEffect(() => {
-    const saved = loadSavedCustomerLocation();
+    const savedCart = loadSavedCart();
+    if (savedCart) {
+      setCartRest(savedCart.rest);
+      setCartItems(savedCart.items);
+    }
+    cartHydratedRef.current = true;
+  }, []);
+
+  // Hydrate user-scoped location & saved labeled addresses (never overwrite a fresh GPS fix)
+  useEffect(() => {
+    if (!authLoaded) return;
+    const uid = me?.user.id ?? null;
+    setSavedAddresses(loadSavedLabeledAddresses(uid));
+    if (hasFreshGpsFixRef.current) return;
+
+    const saved = loadSavedCustomerLocation(uid);
     if (saved) {
       setDetectedLocation(saved);
       setAddressDraft({
@@ -936,12 +971,14 @@ export function CustomerWebApp({
         pin_mismatch_confirmed: false,
       });
     }
-    const savedCart = loadSavedCart();
-    if (savedCart) {
-      setCartRest(savedCart.rest);
-      setCartItems(savedCart.items);
-    }
-    cartHydratedRef.current = true;
+  }, [authLoaded, me?.user.id]);
+
+  useEffect(() => {
+    return () => {
+      if (checkoutPersistTimerRef.current !== null) {
+        window.clearTimeout(checkoutPersistTimerRef.current);
+      }
+    };
   }, []);
 
   // Persist cart changes to localStorage so browsing logged out survives /login redirect
@@ -1025,7 +1062,7 @@ export function CustomerWebApp({
             await Promise.all([loadMe(), loadOrders(), loadWallet()]);
             const hasCart = Boolean(loadSavedCart());
             if (hasCart) {
-              setCheckoutOpen(true);
+              openCheckout();
               setQuoteError(
                 "Payment was not completed. Your cart is still saved — please try again."
               );
@@ -1695,6 +1732,16 @@ export function CustomerWebApp({
     setQuoteError(null);
     setCheckoutNotice(null);
 
+    // Sync latest checkout address edits to header & user-scoped storage immediately
+    persistDraftLocation(
+      {
+        ...addressDraft,
+        lat: activeDeliveryLat,
+        lng: activeDeliveryLng,
+      },
+      addressDraft.location_source === "GPS"
+    );
+
     const itemsSig = [...cartItems]
       .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id))
       .map((i) => `${i.menu_item_id}:${i.qty}`)
@@ -1837,7 +1884,7 @@ export function CustomerWebApp({
           }).catch(() => undefined);
           await Promise.all([loadMe(), loadWallet(), loadOrders()]);
           checkoutIdempRef.current = null;
-          setCheckoutOpen(true);
+          openCheckout();
           setQuoteError(
             outcome.status === "failed"
               ? outcome.error
@@ -1922,7 +1969,7 @@ export function CustomerWebApp({
         setQuoteError(
           "Mock UPI failed — any applied refund credits were released back."
         );
-        setCheckoutOpen(true);
+        openCheckout();
       }
     } catch (err) {
       setQuoteError(
@@ -2143,6 +2190,23 @@ export function CustomerWebApp({
     } catch {
       // Ignore if public env unavailable
     }
+    clearSavedCustomerLocation(me?.user.id ?? null);
+    hasFreshGpsFixRef.current = false;
+    setDetectedLocation(null);
+    setSavedAddresses([]);
+    setAddressDraft({
+      house_flat_no: "",
+      building_street: "",
+      landmark: "",
+      area_locality: "",
+      city: "",
+      pincode: "",
+      lat: null,
+      lng: null,
+      accuracy_m: null,
+      location_source: "MAP_PIN",
+      pin_mismatch_confirmed: false,
+    });
     setMe(null);
     setOrders([]);
     setWalletData(null);
@@ -2150,23 +2214,30 @@ export function CustomerWebApp({
     window.location.replace("/login?next=/app");
   }
 
-  function persistDraftLocation(nextDraft: StructuredAddressDraft, isGpsVerified: boolean) {
+  function buildLocationFromDraft(
+    nextDraft: StructuredAddressDraft,
+    isGpsVerified: boolean
+  ): CustomerLocation | null {
     if (
       typeof nextDraft.lat !== "number" ||
       typeof nextDraft.lng !== "number" ||
       isNullIsland(nextDraft.lat, nextDraft.lng)
     ) {
-      return;
+      return null;
     }
     const loc: CustomerLocation = {
-      area: nextDraft.area_locality.trim() || nextDraft.city.trim() || "Pinned Location",
+      area:
+        nextDraft.area_locality.trim() ||
+        nextDraft.building_street.trim() ||
+        nextDraft.city.trim() ||
+        "Pinned Location",
       formattedAddress: "",
       street: nextDraft.building_street.trim(),
       house_flat_no: nextDraft.house_flat_no.trim(),
       building_street: nextDraft.building_street.trim(),
       area_locality: nextDraft.area_locality.trim(),
       city: nextDraft.city.trim(),
-      state: "Andhra Pradesh",
+      state: detectedLocation?.state || "Andhra Pradesh",
       pincode: nextDraft.pincode.trim(),
       landmark: nextDraft.landmark.trim(),
       lat: nextDraft.lat,
@@ -2177,22 +2248,99 @@ export function CustomerWebApp({
       geocodeFailed: false,
     };
     loc.formattedAddress = composeFullAddress(loc);
-    setDetectedLocation(loc);
-    saveCustomerLocation(loc);
+    return loc;
   }
 
-  function openLocationPicker() {
-    setGpsError(null);
-    if (!addressDraft.lat && !detectedLocation) {
-      setAddressDraft((prev) => ({
-        ...prev,
-        lat: PILOT_CENTER_LAT,
-        lng: PILOT_CENTER_LNG,
-        location_source: "MAP_PIN",
-        accuracy_m: null,
-      }));
+  function persistDraftLocation(
+    nextDraft: StructuredAddressDraft,
+    isGpsVerified: boolean
+  ) {
+    const loc = buildLocationFromDraft(nextDraft, isGpsVerified);
+    if (!loc) return;
+    setDetectedLocation(loc);
+    saveCustomerLocation(loc, me?.user.id ?? null);
+  }
+
+  function scheduleCheckoutDraftPersist(
+    nextDraft: StructuredAddressDraft,
+    immediate = false
+  ) {
+    if (checkoutPersistTimerRef.current !== null) {
+      window.clearTimeout(checkoutPersistTimerRef.current);
+      checkoutPersistTimerRef.current = null;
     }
+    if (immediate) {
+      persistDraftLocation(nextDraft, nextDraft.location_source === "GPS");
+      return;
+    }
+    checkoutPersistTimerRef.current = window.setTimeout(() => {
+      persistDraftLocation(nextDraft, nextDraft.location_source === "GPS");
+      checkoutPersistTimerRef.current = null;
+    }, 350);
+  }
+
+  function openCheckout() {
+    setGpsError(null);
+    setAddressDraft((prev) => seedCheckoutAddressDraft(prev, detectedLocation));
+    setCheckoutOpen(true);
+  }
+
+  function openLocationPicker(focusSearch = false) {
+    setGpsError(null);
+    setLocationSearchAutoFocus(focusSearch);
+    setAddressDraft((prev) => seedCheckoutAddressDraft(prev, detectedLocation));
     setLocationSheetOpen(true);
+  }
+
+  function handleSaveCurrentAsLabeled(tag: SavedAddressLabel) {
+    const loc = buildLocationFromDraft(
+      addressDraft,
+      addressDraft.location_source === "GPS"
+    );
+    if (!loc) {
+      setGpsError("Place your pin on the map before saving this address.");
+      return;
+    }
+    const updated = upsertSavedLabeledAddress(
+      {
+        ...loc,
+        id: tag === "Other" ? `other-${Date.now()}` : tag.toLowerCase(),
+        tag,
+      },
+      me?.user.id ?? null
+    );
+    setSavedAddresses(updated);
+    setDetectedLocation(loc);
+    saveCustomerLocation(loc, me?.user.id ?? null);
+    setGpsError(null);
+  }
+
+  function handleSelectSavedAddress(addr: SavedLabeledAddress) {
+    suppressNextReverseRef.current = true;
+    const nextDraft: StructuredAddressDraft = {
+      house_flat_no: addr.house_flat_no ?? "",
+      building_street: addr.building_street ?? "",
+      landmark: addr.landmark ?? "",
+      area_locality: addr.area_locality ?? addr.area ?? "",
+      city: addr.city ?? "",
+      pincode: addr.pincode ?? "",
+      lat: addr.lat,
+      lng: addr.lng,
+      accuracy_m: addr.accuracy_m ?? null,
+      location_source: addr.location_source ?? "MAP_PIN",
+      pin_mismatch_confirmed: false,
+    };
+    setAddressDraft(nextDraft);
+    setDetectedLocation(addr);
+    saveCustomerLocation(addr, me?.user.id ?? null);
+    setGpsError(null);
+    window.setTimeout(() => {
+      suppressNextReverseRef.current = false;
+    }, 650);
+  }
+
+  function handleDeleteSavedAddress(id: string) {
+    setSavedAddresses(deleteSavedLabeledAddress(id, me?.user.id ?? null));
   }
 
   async function handleDetectGps() {
@@ -2205,6 +2353,7 @@ export function CustomerWebApp({
         setGpsError(result.message);
         return;
       }
+      hasFreshGpsFixRef.current = true;
       const loc = result.location;
       const nextDraft: StructuredAddressDraft = {
         house_flat_no: loc.house_flat_no || "",
@@ -2221,53 +2370,66 @@ export function CustomerWebApp({
       };
       setAddressDraft(nextDraft);
       setDetectedLocation(loc);
-      saveCustomerLocation(loc);
+      saveCustomerLocation(loc, me?.user.id ?? null);
     } finally {
       setDetectingGps(false);
     }
   }
 
   async function handlePinDragEnd(newLat: number, newLng: number) {
-    setAddressDraft((prev) => ({
-      ...prev,
+    if (suppressNextReverseRef.current) {
+      suppressNextReverseRef.current = false;
+      return;
+    }
+    const movedDraft: StructuredAddressDraft = {
+      ...addressDraft,
       lat: newLat,
       lng: newLng,
       location_source: "MAP_PIN",
       accuracy_m: null,
       pin_mismatch_confirmed: false,
-    }));
+    };
+    setAddressDraft(movedDraft);
+    persistDraftLocation(movedDraft, false);
+
     const rev = await reverseGeocodeInBrowser(newLat, newLng);
     if (!rev) return;
+    const buildingIsDoor = Boolean(
+      rev.building && isIndianDoorNumber(rev.building)
+    );
+    const revHouse = [rev.house_number, buildingIsDoor ? rev.building : ""]
+      .filter(Boolean)
+      .join(", ")
+      .trim();
+    const revStreet = [buildingIsDoor ? "" : rev.building, rev.road]
+      .filter(Boolean)
+      .join(", ")
+      .trim();
     const normalizedCity = rev.city.toLowerCase().includes("vijayawada")
       ? "Vijayawada"
       : rev.city;
-    setAddressDraft((prev) => ({
-      ...prev,
-      lat: newLat,
-      lng: newLng,
-      location_source: "MAP_PIN",
-      accuracy_m: null,
-      building_street:
-        prev.building_street.trim() ||
-        [rev.building, rev.road].filter(Boolean).join(", ").trim(),
-      area_locality: rev.neighbourhood || rev.area || prev.area_locality,
-      city: normalizedCity || prev.city,
-      pincode: rev.pincode || prev.pincode,
-      pin_mismatch_confirmed: false,
-    }));
+    setAddressDraft((prev) => {
+      const merged: StructuredAddressDraft = {
+        ...prev,
+        lat: newLat,
+        lng: newLng,
+        location_source: "MAP_PIN",
+        accuracy_m: null,
+        house_flat_no: prev.house_flat_no.trim() || revHouse,
+        building_street: prev.building_street.trim() || revStreet,
+        area_locality: rev.neighbourhood || rev.area || prev.area_locality,
+        city: normalizedCity || prev.city,
+        pincode: rev.pincode || prev.pincode,
+        pin_mismatch_confirmed: false,
+      };
+      persistDraftLocation(merged, false);
+      return merged;
+    });
   }
 
   function handleConfirmDraftLocation() {
-    if (
-      typeof addressDraft.lat !== "number" ||
-      typeof addressDraft.lng !== "number" ||
-      isNullIsland(addressDraft.lat, addressDraft.lng)
-    ) {
+    if (!canConfirmBrowsingLocation(addressDraft)) {
       setGpsError("Please place the pin on your delivery location first.");
-      return;
-    }
-    if (!addressValidationResult.valid) {
-      setGpsError(addressValidationResult.message);
       return;
     }
     persistDraftLocation(addressDraft, addressDraft.location_source === "GPS");
@@ -2276,7 +2438,7 @@ export function CustomerWebApp({
   }
 
   function handleSelectPreset(preset: LocationPreset) {
-    // Only move the map pin & pre-fill neighbourhood/city — never inject dummy street/door text.
+    suppressNextReverseRef.current = true;
     const nextDraft: StructuredAddressDraft = {
       house_flat_no: "",
       building_street: "",
@@ -2293,6 +2455,9 @@ export function CustomerWebApp({
     setAddressDraft(nextDraft);
     persistDraftLocation(nextDraft, false);
     setGpsError(null);
+    window.setTimeout(() => {
+      suppressNextReverseRef.current = false;
+    }, 650);
   }
 
   const availableCravingIds = useMemo(() => {
@@ -2411,8 +2576,8 @@ export function CustomerWebApp({
               </Link>
               <button
                 type="button"
-                onClick={openLocationPicker}
-                className="flex min-w-0 items-center gap-1.5 text-left focus:outline-none"
+                onClick={() => openLocationPicker(false)}
+                className="touch-manipulation hidden min-w-0 items-center gap-1.5 text-left focus:outline-none sm:flex"
               >
                 <MapPin className="size-4 shrink-0 fill-[#00A859] text-[#00A859]" />
                 <div className="min-w-0">
@@ -2427,10 +2592,13 @@ export function CustomerWebApp({
                   <p className="truncate text-[11px] font-medium text-[#686B78]">
                     {detectedLocation
                       ? composeFullAddress(detectedLocation)
-                      : "Tap to detect GPS or choose delivery area"}
+                      : "Search area, street, or landmark — or detect GPS"}
                   </p>
                 </div>
               </button>
+              <span className="text-[15px] font-extrabold tracking-tight text-[#111827] sm:hidden">
+                Food Direct
+              </span>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -2660,9 +2828,53 @@ export function CustomerWebApp({
             </div>
           </div>
 
-          {/* Row 2: Rounded-xl search bar directly below (Home Explore view) */}
+          {/* Row 2: Prominent Homepage Location Bar + Dish Search (Home Explore view) */}
           {tab === "explore" && !selectedRest && (
-            <div className="pb-3">
+            <div className="space-y-2 pb-3">
+              <div className="flex items-center gap-2 rounded-xl border border-[#EAECEF] bg-white p-1.5 pl-3 shadow-[0_2px_8px_rgba(17,24,39,0.04)]">
+                <button
+                  type="button"
+                  onClick={() => openLocationPicker(true)}
+                  className="touch-manipulation flex min-w-0 flex-1 items-center gap-2 text-left focus:outline-none"
+                >
+                  <MapPin className="size-4 shrink-0 fill-[#00A859] text-[#00A859]" />
+                  <div className="min-w-0 flex-1">
+                    {detectedLocation ? (
+                      <>
+                        <div className="flex items-center gap-1">
+                          <span className="truncate text-[13px] font-extrabold text-[#111827]">
+                            {detectedLocation.area}
+                          </span>
+                          <ChevronDown className="size-3.5 shrink-0 text-[#686B78]" />
+                        </div>
+                        <p className="truncate text-[11px] font-medium text-[#686B78]">
+                          {composeFullAddress(detectedLocation) ||
+                            "Tap to adjust pin or add flat details"}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="truncate text-[12px] font-medium text-[#686B78]">
+                        Search area, street, or landmark — or detect GPS
+                      </p>
+                    )}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={detectingGps}
+                  onClick={() => void handleDetectGps()}
+                  className="touch-manipulation inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[#00A859]/10 px-2.5 text-[11px] font-extrabold text-[#008F4C] transition-colors hover:bg-[#00A859]/20 disabled:opacity-60"
+                >
+                  {detectingGps ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Navigation className="size-3.5" />
+                  )}
+                  <span className="hidden min-[380px]:inline">
+                    {detectingGps ? "Locating..." : "Detect GPS"}
+                  </span>
+                </button>
+              </div>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
                 <input
@@ -2746,6 +2958,48 @@ export function CustomerWebApp({
         {/* HOME EXPLORE TAB */}
         {tab === "explore" && !selectedRest && (
           <div className="space-y-6">
+            {/* Fallback Location Disclosure or Out-of-Zone Warning */}
+            {gpsError && (
+              <div className="flex items-start gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3.5 py-2.5 text-[12px] font-medium text-[#D32F2F]">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span>{gpsError}</span>
+              </div>
+            )}
+            {!detectedLocation ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#00A859]/20 bg-[#00A859]/6 px-3.5 py-2.5 text-[12px]">
+                <span className="font-medium text-[#111827]">
+                  Showing kitchens near <strong>Benz Circle</strong> (default) —
+                  set your location for accurate distance &amp; delivery fee.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openLocationPicker(true)}
+                  className="touch-manipulation shrink-0 rounded-lg bg-[#00A859] px-3 py-1 text-[11px] font-extrabold text-white hover:bg-[#008F4C]"
+                >
+                  Set location
+                </button>
+              </div>
+            ) : (
+              isOutsidePilotZone(detectedLocation.lat, detectedLocation.lng) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-950">
+                  <span className="flex items-center gap-2 font-medium">
+                    <AlertTriangle className="size-4 shrink-0 text-amber-700" />
+                    <span>
+                      Your pinned location is outside the Vijayawada pilot zone
+                      — showing kitchens near Benz Circle.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openLocationPicker(true)}
+                    className="touch-manipulation shrink-0 rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    Change pin
+                  </button>
+                </div>
+              )
+            )}
+
             {/* Craving Carousel */}
             <CravingCarousel
               selectedCraving={selectedCraving}
@@ -3292,7 +3546,7 @@ export function CustomerWebApp({
         <div className="fixed bottom-4 left-1/2 z-30 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 md:max-w-xl">
           <button
             type="button"
-            onClick={() => setCheckoutOpen(true)}
+            onClick={openCheckout}
             className="flex w-full items-center justify-between rounded-2xl bg-[#00A859] px-5 py-3.5 text-white shadow-[0_8px_24px_rgba(0,168,89,0.28)] transition-colors hover:bg-[#008F4C]"
           >
             <div className="flex min-w-0 items-center gap-2 text-left">
@@ -3335,11 +3589,66 @@ export function CustomerWebApp({
             </div>
 
             <div className="mt-4 space-y-4">
+              {/* Saved Labeled Addresses */}
+              {savedAddresses.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                    Saved Addresses
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedAddresses.map((addr) => (
+                      <div
+                        key={addr.id}
+                        className="inline-flex items-center overflow-hidden rounded-full border border-[#EAECEF] bg-[#F4F5F7]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectSavedAddress(addr)}
+                          className="touch-manipulation inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:bg-[#00A859]/10 hover:text-[#008F4C]"
+                        >
+                          {addr.tag === "Home" ? (
+                            <Home className="size-3 text-[#00A859]" />
+                          ) : addr.tag === "Work" ? (
+                            <Briefcase className="size-3 text-[#00A859]" />
+                          ) : (
+                            <MapPin className="size-3 text-[#00A859]" />
+                          )}
+                          <span>{addr.tag}</span>
+                          <span className="max-w-[110px] truncate font-medium text-[#686B78]">
+                            · {addr.area_locality || addr.area}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove saved ${addr.tag} address`}
+                          onClick={() => handleDeleteSavedAddress(addr.id)}
+                          className="touch-manipulation pr-2 text-[#686B78] hover:text-[#D32F2F]"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <DeliveryAddressForm
                 value={addressDraft}
-                onChange={(next) => {
+                mode="browsing"
+                showTopSearch
+                autoFocusSearch={locationSearchAutoFocus}
+                onSuppressNextReverse={() => {
+                  suppressNextReverseRef.current = true;
+                  window.setTimeout(() => {
+                    suppressNextReverseRef.current = false;
+                  }, 650);
+                }}
+                onChange={(next, meta) => {
                   setAddressDraft(next);
                   setGpsError(null);
+                  if (meta?.fromSuggestion) {
+                    persistDraftLocation(next, next.location_source === "GPS");
+                  }
                 }}
                 onUseGps={() => void handleDetectGps()}
                 detectingGps={detectingGps}
@@ -3348,14 +3657,50 @@ export function CustomerWebApp({
                 onVerificationChange={setAddressVerification}
               />
 
+              {canConfirmBrowsingLocation(addressDraft) &&
+                addressDraft.lat !== null &&
+                addressDraft.lng !== null &&
+                isOutsidePilotZone(addressDraft.lat, addressDraft.lng) && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-700" />
+                    <span>
+                      Your pinned location is outside the Vijayawada pilot zone.
+                      You can still browse kitchens near Benz Circle.
+                    </span>
+                  </div>
+                )}
+
               <button
                 type="button"
-                disabled={isCheckoutAddressBlocked}
+                disabled={!canConfirmBrowsingLocation(addressDraft)}
                 onClick={handleConfirmDraftLocation}
-                className="h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
+                className="touch-manipulation h-11 w-full rounded-xl bg-[#00A859] text-[13px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
               >
-                Confirm Delivery Address
+                Confirm Delivery Location
               </button>
+
+              {canConfirmBrowsingLocation(addressDraft) && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-bold text-[#686B78]">Save pin as:</span>
+                  {(["Home", "Work", "Other"] as const).map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleSaveCurrentAsLabeled(tag)}
+                      className="touch-manipulation inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 py-1 font-bold text-[#111827] hover:border-[#00A859] hover:text-[#008F4C]"
+                    >
+                      {tag === "Home" ? (
+                        <Home className="size-3 text-[#00A859]" />
+                      ) : tag === "Work" ? (
+                        <Briefcase className="size-3 text-[#00A859]" />
+                      ) : (
+                        <MapPin className="size-3 text-[#00A859]" />
+                      )}
+                      <span>{tag}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* Quick Pilot Zone Pin Shortcuts */}
               <div className="space-y-2 border-t border-[#EAECEF] pt-3">
@@ -3368,7 +3713,7 @@ export function CustomerWebApp({
                       key={preset.label}
                       type="button"
                       onClick={() => handleSelectPreset(preset)}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                      className="touch-manipulation inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-white px-3 py-1.5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
                     >
                       <MapPin className="size-3.5 text-[#00A859]" />
                       <span>{preset.label}</span>
@@ -3472,11 +3817,41 @@ export function CustomerWebApp({
                       ))}
                     </div>
                   </div>
+                  {savedAddresses.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {savedAddresses.map((addr) => (
+                        <button
+                          key={addr.id}
+                          type="button"
+                          onClick={() => handleSelectSavedAddress(addr)}
+                          className="touch-manipulation inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:border-[#00A859] hover:text-[#008F4C]"
+                        >
+                          {addr.tag === "Home" ? (
+                            <Home className="size-3 text-[#00A859]" />
+                          ) : addr.tag === "Work" ? (
+                            <Briefcase className="size-3 text-[#00A859]" />
+                          ) : (
+                            <MapPin className="size-3 text-[#00A859]" />
+                          )}
+                          <span>{addr.tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <DeliveryAddressForm
                     value={addressDraft}
-                    onChange={(next) => {
+                    mode="checkout"
+                    showTopSearch
+                    onSuppressNextReverse={() => {
+                      suppressNextReverseRef.current = true;
+                      window.setTimeout(() => {
+                        suppressNextReverseRef.current = false;
+                      }, 650);
+                    }}
+                    onChange={(next, meta) => {
                       setAddressDraft(next);
                       setGpsError(null);
+                      scheduleCheckoutDraftPersist(next, Boolean(meta?.fromSuggestion));
                     }}
                     onUseGps={() => void handleDetectGps()}
                     detectingGps={detectingGps}
@@ -3485,6 +3860,21 @@ export function CustomerWebApp({
                     onVerificationChange={setAddressVerification}
                     compactMap
                   />
+                  {canConfirmBrowsingLocation(addressDraft) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-bold text-[#686B78]">Save as:</span>
+                      {(["Home", "Work", "Other"] as const).map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => handleSaveCurrentAsLabeled(tag)}
+                          className="touch-manipulation inline-flex items-center gap-1 rounded-full border border-[#EAECEF] bg-white px-2 py-0.5 font-bold text-[#111827] hover:border-[#00A859] hover:text-[#008F4C]"
+                        >
+                          <span>{tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {activeDeliveryLat !== null &&
                     activeDeliveryLng !== null &&
                     !isNullIsland(activeDeliveryLat, activeDeliveryLng) &&
@@ -3512,7 +3902,10 @@ export function CustomerWebApp({
                 ) : (
                   <>
                     <div className="space-y-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-3.5 text-[13px]">
-                      {!detectedLocation ? (
+                      {!shouldRenderCheckoutBillSummary(
+                        activeDeliveryLat,
+                        activeDeliveryLng
+                      ) ? (
                         <p className="text-[#686B78]">
                           Choose a delivery location above to see your exact
                           bill summary.

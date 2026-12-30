@@ -33,6 +33,7 @@ export interface CachedForwardGeocodeResult {
 
 export interface CachedAddressSuggestion {
   label: string;
+  house_number?: string;
   building_street: string;
   landmark: string;
   area_locality: string;

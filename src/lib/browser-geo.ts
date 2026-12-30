@@ -1,3 +1,4 @@
+import { isIndianDoorNumber } from "@/lib/address-form-helpers";
 import type { LocationSource } from "@/lib/delivery-address";
 
 export interface CustomerLocation {
@@ -23,6 +24,27 @@ export const PILOT_CENTER_LAT = 16.4971;
 export const PILOT_CENTER_LNG = 80.656;
 export const PILOT_RADIUS_METERS = 2500;
 export const LOCATION_STORAGE_KEY = "fd_customer_location_v1";
+export const LOCATION_STORAGE_PREFIX = "fd_customer_location_v2:";
+export const SAVED_ADDRESSES_PREFIX = "fd_saved_addresses_v1:";
+
+export type SavedAddressLabel = "Home" | "Work" | "Other";
+
+export interface SavedLabeledAddress extends CustomerLocation {
+  id: string;
+  tag: SavedAddressLabel;
+  customLabel?: string;
+  updatedAt: string;
+}
+
+export function getLocationStorageKey(userId?: string | null): string {
+  const scope = userId?.trim() || "guest";
+  return `${LOCATION_STORAGE_PREFIX}${scope}`;
+}
+
+export function getSavedAddressesStorageKey(userId?: string | null): string {
+  const scope = userId?.trim() || "guest";
+  return `${SAVED_ADDRESSES_PREFIX}${scope}`;
+}
 
 export type GeoErrorResult = {
   ok: false;
@@ -256,7 +278,13 @@ export async function detectPresentAddress(): Promise<
   const rev = await reverseGeocodeInBrowser(lat, lng);
 
   if (rev && (rev.formattedAddress || rev.area || rev.city)) {
-    const buildingStreet = [rev.building, rev.road]
+    const buildingIsDoor = Boolean(rev.building && isIndianDoorNumber(rev.building));
+    const houseFlatNo = [rev.house_number, buildingIsDoor ? rev.building : ""]
+      .filter(Boolean)
+      .join(", ")
+      .trim();
+    const cleanBuilding = buildingIsDoor ? "" : rev.building;
+    const buildingStreet = [cleanBuilding, rev.road]
       .filter(Boolean)
       .join(", ")
       .trim();
@@ -271,11 +299,11 @@ export async function detectPresentAddress(): Promise<
         area: areaLocality || normalizedCity || "Pinned Location",
         formattedAddress:
           rev.formattedAddress ||
-          [buildingStreet, areaLocality, normalizedCity, rev.pincode]
+          [houseFlatNo, buildingStreet, areaLocality, normalizedCity, rev.pincode]
             .filter(Boolean)
             .join(", "),
         street: buildingStreet || rev.street,
-        house_flat_no: rev.house_number || "",
+        house_flat_no: houseFlatNo,
         building_street: buildingStreet,
         area_locality: areaLocality,
         city: normalizedCity,
@@ -331,74 +359,190 @@ export function composeFullAddress(loc: CustomerLocation): string {
   return stripZoneLabelsClient(loc.formattedAddress);
 }
 
-export function loadSavedCustomerLocation(): CustomerLocation | null {
+function parseStoredLocation(
+  parsed: Partial<CustomerLocation>
+): CustomerLocation | null {
+  if (
+    typeof parsed.lat !== "number" ||
+    !Number.isFinite(parsed.lat) ||
+    typeof parsed.lng !== "number" ||
+    !Number.isFinite(parsed.lng) ||
+    (Math.abs(parsed.lat) < 1e-6 && Math.abs(parsed.lng) < 1e-6)
+  ) {
+    return null;
+  }
+  return {
+    area:
+      typeof parsed.area === "string" && parsed.area.trim()
+        ? stripZoneLabelsClient(parsed.area)
+        : "Pinned Location",
+    formattedAddress:
+      typeof parsed.formattedAddress === "string"
+        ? stripZoneLabelsClient(parsed.formattedAddress)
+        : "",
+    street:
+      typeof parsed.street === "string"
+        ? stripZoneLabelsClient(parsed.street)
+        : "",
+    house_flat_no:
+      typeof parsed.house_flat_no === "string" ? parsed.house_flat_no : "",
+    building_street:
+      typeof parsed.building_street === "string"
+        ? stripZoneLabelsClient(parsed.building_street)
+        : "",
+    area_locality:
+      typeof parsed.area_locality === "string"
+        ? stripZoneLabelsClient(parsed.area_locality)
+        : "",
+    city:
+      typeof parsed.city === "string"
+        ? stripZoneLabelsClient(parsed.city)
+        : "",
+    state:
+      typeof parsed.state === "string"
+        ? stripZoneLabelsClient(parsed.state)
+        : "",
+    pincode: typeof parsed.pincode === "string" ? parsed.pincode : "",
+    landmark: typeof parsed.landmark === "string" ? parsed.landmark : "",
+    lat: parsed.lat,
+    lng: parsed.lng,
+    accuracy_m:
+      typeof parsed.accuracy_m === "number" && Number.isFinite(parsed.accuracy_m)
+        ? parsed.accuracy_m
+        : null,
+    location_source: parsed.location_source === "GPS" ? "GPS" : "MAP_PIN",
+    isGpsVerified: Boolean(parsed.isGpsVerified),
+    geocodeFailed: Boolean(parsed.geocodeFailed),
+  };
+}
+
+export function loadSavedCustomerLocation(
+  userId?: string | null
+): CustomerLocation | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(LOCATION_STORAGE_KEY);
+    const scopedKey = getLocationStorageKey(userId);
+    let raw = window.localStorage.getItem(scopedKey);
+    // Legacy v1 fallback strictly for guest sessions so signed-in users never inherit another account's address
+    if (!raw && !userId) {
+      raw = window.localStorage.getItem(LOCATION_STORAGE_KEY);
+    }
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CustomerLocation>;
-    if (
-      typeof parsed.lat !== "number" ||
-      !Number.isFinite(parsed.lat) ||
-      typeof parsed.lng !== "number" ||
-      !Number.isFinite(parsed.lng) ||
-      (Math.abs(parsed.lat) < 1e-6 && Math.abs(parsed.lng) < 1e-6)
-    ) {
-      return null;
-    }
-    return {
-      area:
-        typeof parsed.area === "string" && parsed.area.trim()
-          ? stripZoneLabelsClient(parsed.area)
-          : "Pinned Location",
-      formattedAddress:
-        typeof parsed.formattedAddress === "string"
-          ? stripZoneLabelsClient(parsed.formattedAddress)
-          : "",
-      street:
-        typeof parsed.street === "string"
-          ? stripZoneLabelsClient(parsed.street)
-          : "",
-      house_flat_no:
-        typeof parsed.house_flat_no === "string" ? parsed.house_flat_no : "",
-      building_street:
-        typeof parsed.building_street === "string"
-          ? stripZoneLabelsClient(parsed.building_street)
-          : "",
-      area_locality:
-        typeof parsed.area_locality === "string"
-          ? stripZoneLabelsClient(parsed.area_locality)
-          : "",
-      city:
-        typeof parsed.city === "string"
-          ? stripZoneLabelsClient(parsed.city)
-          : "",
-      state:
-        typeof parsed.state === "string"
-          ? stripZoneLabelsClient(parsed.state)
-          : "",
-      pincode: typeof parsed.pincode === "string" ? parsed.pincode : "",
-      landmark: typeof parsed.landmark === "string" ? parsed.landmark : "",
-      lat: parsed.lat,
-      lng: parsed.lng,
-      accuracy_m:
-        typeof parsed.accuracy_m === "number" && Number.isFinite(parsed.accuracy_m)
-          ? parsed.accuracy_m
-          : null,
-      location_source: parsed.location_source === "GPS" ? "GPS" : "MAP_PIN",
-      isGpsVerified: Boolean(parsed.isGpsVerified),
-      geocodeFailed: Boolean(parsed.geocodeFailed),
-    };
+    return parseStoredLocation(parsed);
   } catch {
     return null;
   }
 }
 
-export function saveCustomerLocation(loc: CustomerLocation): void {
+export function saveCustomerLocation(
+  loc: CustomerLocation,
+  userId?: string | null
+): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(LOCATION_STORAGE_KEY, JSON.stringify(loc));
+    window.localStorage.setItem(
+      getLocationStorageKey(userId),
+      JSON.stringify(loc)
+    );
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function clearSavedCustomerLocation(userId?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(LOCATION_STORAGE_KEY);
+    window.localStorage.removeItem(getLocationStorageKey(null));
+    window.localStorage.removeItem(getSavedAddressesStorageKey(null));
+    if (userId) {
+      window.localStorage.removeItem(getLocationStorageKey(userId));
+      window.localStorage.removeItem(getSavedAddressesStorageKey(userId));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSavedLabeledAddresses(
+  userId?: string | null
+): SavedLabeledAddress[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(getSavedAddressesStorageKey(userId));
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    const out: SavedLabeledAddress[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const loc = parseStoredLocation(item as Partial<CustomerLocation>);
+      if (!loc) continue;
+      const tagRaw = (item as Partial<SavedLabeledAddress>).tag;
+      const tag: SavedAddressLabel =
+        tagRaw === "Home" || tagRaw === "Work" ? tagRaw : "Other";
+      const id =
+        typeof (item as Partial<SavedLabeledAddress>).id === "string" &&
+        (item as Partial<SavedLabeledAddress>).id!.trim()
+          ? (item as Partial<SavedLabeledAddress>).id!
+          : `${tag.toLowerCase()}-${out.length}`;
+      const customLabel =
+        typeof (item as Partial<SavedLabeledAddress>).customLabel === "string"
+          ? (item as Partial<SavedLabeledAddress>).customLabel
+          : undefined;
+      const updatedAt =
+        typeof (item as Partial<SavedLabeledAddress>).updatedAt === "string"
+          ? (item as Partial<SavedLabeledAddress>).updatedAt!
+          : new Date(0).toISOString();
+      out.push({ ...loc, id, tag, customLabel, updatedAt });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function upsertSavedLabeledAddress(
+  entry: Omit<SavedLabeledAddress, "updatedAt">,
+  userId?: string | null
+): SavedLabeledAddress[] {
+  if (typeof window === "undefined") return [];
+  const nextItem: SavedLabeledAddress = {
+    ...entry,
+    updatedAt: new Date().toISOString(),
+  };
+  const existing = loadSavedLabeledAddresses(userId);
+  const filtered = existing.filter(
+    (item) => item.id !== nextItem.id && (nextItem.tag === "Other" || item.tag !== nextItem.tag)
+  );
+  const updated = [nextItem, ...filtered].slice(0, 6);
+  try {
+    window.localStorage.setItem(
+      getSavedAddressesStorageKey(userId),
+      JSON.stringify(updated)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  return updated;
+}
+
+export function deleteSavedLabeledAddress(
+  id: string,
+  userId?: string | null
+): SavedLabeledAddress[] {
+  if (typeof window === "undefined") return [];
+  const updated = loadSavedLabeledAddresses(userId).filter(
+    (item) => item.id !== id
+  );
+  try {
+    window.localStorage.setItem(
+      getSavedAddressesStorageKey(userId),
+      JSON.stringify(updated)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  return updated;
 }

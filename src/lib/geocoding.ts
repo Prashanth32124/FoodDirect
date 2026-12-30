@@ -1,3 +1,7 @@
+import {
+  isIndianDoorNumber,
+  stripDistanceSuffix,
+} from "@/lib/address-form-helpers";
 import { haversineDistanceMeters } from "@/lib/geo";
 import {
   getCachedForwardGeocode,
@@ -134,49 +138,85 @@ function pickPlacesV1Component(
   return "";
 }
 
+function cleanPlaceText(value: string | undefined | null): string {
+  return stripDistanceSuffix(stripZoneLabels(value));
+}
+
+function normCompare(value: string | undefined | null): string {
+  return cleanPlaceText(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 function mapPlacesV1ToSuggestion(
   place: PlacesV1Place,
   input: SuggestNearbyInput
 ): AddressSuggestion {
   const comps = place.addressComponents;
-  const displayName = stripZoneLabels(place.displayName?.text);
-  const subpremise = pickPlacesV1Component(comps, ["subpremise"]);
-  const streetNumber = pickPlacesV1Component(comps, ["street_number"]);
-  const premise = pickPlacesV1Component(comps, ["premise"]);
-  const poi = pickPlacesV1Component(comps, ["point_of_interest", "establishment"]);
-  const route = pickPlacesV1Component(comps, ["route"]);
-  const area = pickPlacesV1Component(comps, [
-    "sublocality_level_2",
-    "sublocality_level_1",
-    "neighborhood",
-    "sublocality",
-  ]);
-  const city = pickPlacesV1Component(comps, [
-    "locality",
-    "administrative_area_level_2",
-  ]);
+  const displayName = cleanPlaceText(place.displayName?.text);
+  const subpremise = cleanPlaceText(pickPlacesV1Component(comps, ["subpremise"]));
+  const streetNumber = cleanPlaceText(pickPlacesV1Component(comps, ["street_number"]));
+  let house_number = dedupeJoin([subpremise, streetNumber]);
+  const rawPremise = cleanPlaceText(pickPlacesV1Component(comps, ["premise"]));
+  const poi = cleanPlaceText(
+    pickPlacesV1Component(comps, ["point_of_interest", "establishment"])
+  );
+  const route = cleanPlaceText(pickPlacesV1Component(comps, ["route"]));
+  const area = cleanPlaceText(
+    pickPlacesV1Component(comps, [
+      "sublocality_level_2",
+      "sublocality_level_1",
+      "neighborhood",
+      "sublocality",
+    ])
+  );
+  const city = cleanPlaceText(
+    pickPlacesV1Component(comps, ["locality", "administrative_area_level_2"])
+  );
   const pincode = pickPlacesV1Component(comps, ["postal_code"])
     .replace(/\D/g, "")
     .slice(0, 6);
 
+  // Route Indian door numbers (e.g. "34-2-79/A") into house_number rather than building/landmark
+  let premise = rawPremise;
+  if (premise && isIndianDoorNumber(premise)) {
+    house_number = dedupeJoin([house_number, premise]);
+    premise = "";
+  }
+  const cleanDisplayName = isIndianDoorNumber(displayName) ? "" : displayName;
+  if (displayName && isIndianDoorNumber(displayName)) {
+    house_number = dedupeJoin([house_number, displayName]);
+  }
+
   const buildingStreet =
-    displayName ||
-    dedupeJoin([premise || poi, subpremise, streetNumber, route]);
-  const landmark = displayName || poi || premise || route || area;
+    cleanDisplayName || dedupeJoin([premise || poi, route]);
+
+  // Only populate landmark with a DISTINCT named POI/establishment (never a door number or duplicate)
+  const rawLandmarkCandidate =
+    poi &&
+    !isIndianDoorNumber(poi) &&
+    normCompare(poi) !== normCompare(buildingStreet) &&
+    normCompare(poi) !== normCompare(area) &&
+    normCompare(poi) !== normCompare(city)
+      ? poi
+      : "";
+
   const areaLocality =
-    input.field === "area_locality" ? area || displayName : area;
+    input.field === "area_locality" ? area || cleanDisplayName : area;
   const label =
     displayName ||
-    stripZoneLabels(place.shortFormattedAddress) ||
-    stripZoneLabels(place.formattedAddress) ||
-    dedupeJoin([buildingStreet, areaLocality, city, pincode]);
+    cleanPlaceText(place.shortFormattedAddress) ||
+    cleanPlaceText(place.formattedAddress) ||
+    dedupeJoin([house_number, buildingStreet, areaLocality, city, pincode]);
   const lat = place.location?.latitude;
   const lng = place.location?.longitude;
 
   return {
     label,
-    building_street: buildingStreet || label,
-    landmark,
+    ...(house_number ? { house_number } : {}),
+    building_street: buildingStreet,
+    landmark: rawLandmarkCandidate,
     area_locality: areaLocality,
     city,
     pincode,
@@ -204,27 +244,47 @@ function dedupeAndRankSuggestions(
   const out: AddressSuggestion[] = [];
 
   for (const raw of items) {
-    const city = stripZoneLabels(raw.city);
+    const city = cleanPlaceText(raw.city);
+    let house_number = cleanPlaceText(raw.house_number);
     const area_locality = isBareCityName(raw.area_locality, city)
       ? ""
-      : stripZoneLabels(raw.area_locality);
-    const building_street = isBareCityName(raw.building_street, city)
+      : cleanPlaceText(raw.area_locality);
+    let building_street = isBareCityName(raw.building_street, city)
       ? ""
-      : stripZoneLabels(raw.building_street);
-    const landmark = isBareCityName(raw.landmark, city)
+      : cleanPlaceText(raw.building_street);
+    let landmark = isBareCityName(raw.landmark, city)
       ? ""
-      : stripZoneLabels(raw.landmark);
-    const rawLabel = stripZoneLabels(raw.label);
+      : cleanPlaceText(raw.landmark);
+    const rawLabel = cleanPlaceText(raw.label);
     const pincode = stripZoneLabels(raw.pincode).replace(/\D/g, "").slice(0, 6);
 
-    // Skip city-only entries when building, street, landmark, and area are all empty
-    if (!building_street && !landmark && !area_locality) continue;
+    // Route Indian door numbers into house_number and keep them out of landmark
+    if (building_street && isIndianDoorNumber(building_street)) {
+      house_number = dedupeJoin([house_number, building_street]);
+      building_street = "";
+    }
+    if (landmark && isIndianDoorNumber(landmark)) {
+      house_number = dedupeJoin([house_number, landmark]);
+      landmark = "";
+    }
+    // Never duplicate building_street, area_locality, or city inside landmark
+    if (
+      landmark &&
+      (normCompare(landmark) === normCompare(building_street) ||
+        normCompare(landmark) === normCompare(area_locality) ||
+        normCompare(landmark) === normCompare(city))
+    ) {
+      landmark = "";
+    }
+
+    // Skip city-only entries when house/building/street/landmark/area are all empty
+    if (!house_number && !building_street && !landmark && !area_locality) continue;
     if (isBareCityName(rawLabel, city)) continue;
 
     // Prefer building/place/road name first in chip labels (never "Vijayawada • 2.0km")
     const effectiveLabel =
       (rawLabel && !isBareCityName(rawLabel.split(",")[0], city) ? rawLabel : "") ||
-      dedupeJoin([building_street || landmark, area_locality, city]);
+      dedupeJoin([house_number, building_street || landmark, area_locality, city]);
     if (!effectiveLabel || isBareCityName(effectiveLabel, city)) continue;
 
     const key = effectiveLabel.toLowerCase();
@@ -242,6 +302,7 @@ function dedupeAndRankSuggestions(
 
     out.push({
       label: effectiveLabel,
+      ...(house_number ? { house_number } : {}),
       building_street,
       landmark,
       area_locality,
@@ -303,12 +364,16 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
     const topResults = results.slice(0, 4);
     const subpremise = pickGoogleComponentFromResults(topResults, ["subpremise"]);
     const streetNumber = pickGoogleComponentFromResults(topResults, ["street_number"]);
-    const house_number = dedupeJoin([subpremise, streetNumber]);
-    const building = pickGoogleComponentFromResults(topResults, [
+    let house_number = dedupeJoin([subpremise, streetNumber]);
+    let building = pickGoogleComponentFromResults(topResults, [
       "premise",
       "point_of_interest",
       "establishment",
     ]);
+    if (building && isIndianDoorNumber(building)) {
+      house_number = dedupeJoin([house_number, building]);
+      building = "";
+    }
     const road = pickGoogleComponentFromResults(topResults, ["route"]);
     const neighbourhood = pickGoogleComponentFromResults(topResults, [
       "sublocality_level_2",
@@ -553,20 +618,24 @@ function mapNominatimPlaceToSuggestion(
   fallbackLng: number
 ): AddressSuggestion {
   const addr = item.address;
-  const named = stripZoneLabels(item.namedetails?.name || item.name);
-  const houseNumber = stripZoneLabels(addr?.house_number);
-  const rawCity = stripZoneLabels(
+  const named = cleanPlaceText(item.namedetails?.name || item.name);
+  let houseNumber = cleanPlaceText(addr?.house_number);
+  const rawCity = cleanPlaceText(
     addr?.city || addr?.town || addr?.village || addr?.state_district || addr?.county
   );
-  const buildingRaw = stripZoneLabels(
+  const rawBuilding = cleanPlaceText(
     addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office || named
   );
-  const building = isBareCityName(buildingRaw, rawCity) ? "" : buildingRaw;
-  const roadRaw = stripZoneLabels(
+  let building = isBareCityName(rawBuilding, rawCity) ? "" : rawBuilding;
+  if (building && isIndianDoorNumber(building)) {
+    houseNumber = dedupeJoin([houseNumber, building]);
+    building = "";
+  }
+  const roadRaw = cleanPlaceText(
     addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
   );
   const road = isBareCityName(roadRaw, rawCity) ? "" : roadRaw;
-  const areaRaw = stripZoneLabels(
+  const areaRaw = cleanPlaceText(
     addr?.neighbourhood ||
       addr?.suburb ||
       addr?.quarter ||
@@ -578,13 +647,31 @@ function mapNominatimPlaceToSuggestion(
   const area = isBareCityName(areaRaw, rawCity) ? "" : areaRaw;
   const city = rawCity;
   const pincode = stripZoneLabels(addr?.postcode).replace(/\D/g, "").slice(0, 6);
-  const buildingStreet = dedupeJoin([houseNumber, building, road]);
-  const landmark = building || road || area;
+  const buildingStreet = dedupeJoin([building, road]);
+
+  // Only set landmark when there is a DISTINCT named amenity/shop/office POI
+  const distinctPoi = cleanPlaceText(addr?.amenity || addr?.shop || addr?.office);
+  const landmark =
+    distinctPoi &&
+    !isBareCityName(distinctPoi, rawCity) &&
+    !isIndianDoorNumber(distinctPoi) &&
+    normCompare(distinctPoi) !== normCompare(buildingStreet) &&
+    normCompare(distinctPoi) !== normCompare(area)
+      ? distinctPoi
+      : "";
+
   const lat = Number(item.lat);
   const lng = Number(item.lon);
 
   return {
-    label: dedupeJoin([buildingStreet || (isBareCityName(named, city) ? "" : named), area, city, pincode]),
+    label: dedupeJoin([
+      houseNumber,
+      buildingStreet || (isBareCityName(named, city) ? "" : named),
+      area,
+      city,
+      pincode,
+    ]),
+    ...(houseNumber ? { house_number: houseNumber } : {}),
     building_street: buildingStreet,
     landmark,
     area_locality: area,
@@ -631,11 +718,15 @@ class NominatimGeocodingProvider implements GeocodingProvider {
         addr?.state_district ||
         addr?.county
     );
-    const house_number = stripZoneLabels(addr?.house_number);
+    let house_number = stripZoneLabels(addr?.house_number);
     const buildingRaw = stripZoneLabels(
       addr?.building || addr?.house_name || addr?.amenity || addr?.shop || addr?.office
     );
-    const building = isBareCityName(buildingRaw, city) ? "" : buildingRaw;
+    let building = isBareCityName(buildingRaw, city) ? "" : buildingRaw;
+    if (building && isIndianDoorNumber(building)) {
+      house_number = dedupeJoin([house_number, building]);
+      building = "";
+    }
     const roadRaw = stripZoneLabels(
       addr?.road || addr?.pedestrian || addr?.footway || addr?.residential || addr?.path
     );
@@ -907,8 +998,12 @@ function buildQuickChipsFromReverse(
   const city = stripZoneLabels(rev.city);
   const rawArea = stripZoneLabels(rev.neighbourhood || rev.area);
   const area = isBareCityName(rawArea, city) ? "" : rawArea;
-  const building = isBareCityName(rev.building, city) ? "" : stripZoneLabels(rev.building);
-  const road = isBareCityName(rev.road, city) ? "" : stripZoneLabels(rev.road);
+  const rawHouse = cleanPlaceText(rev.house_number);
+  const rawBuilding = isBareCityName(rev.building, city) ? "" : cleanPlaceText(rev.building);
+  const houseIsDoor = rawBuilding && isIndianDoorNumber(rawBuilding);
+  const house_number = houseIsDoor ? dedupeJoin([rawHouse, rawBuilding]) : rawHouse;
+  const building = houseIsDoor ? "" : rawBuilding;
+  const road = isBareCityName(rev.road, city) ? "" : cleanPlaceText(rev.road);
   const pincode = stripZoneLabels(rev.pincode || rev.postcode)
     .replace(/\D/g, "")
     .slice(0, 6);
@@ -916,8 +1011,9 @@ function buildQuickChipsFromReverse(
   if (building) {
     chips.push({
       label: dedupeJoin([building, area]),
+      ...(house_number ? { house_number } : {}),
       building_street: dedupeJoin([building, road]),
-      landmark: building,
+      landmark: "",
       area_locality: area,
       city,
       pincode,
@@ -929,8 +1025,9 @@ function buildQuickChipsFromReverse(
   if (road) {
     chips.push({
       label: dedupeJoin([road, area]),
+      ...(house_number ? { house_number } : {}),
       building_street: road,
-      landmark: road,
+      landmark: "",
       area_locality: area,
       city,
       pincode,
@@ -943,7 +1040,7 @@ function buildQuickChipsFromReverse(
     chips.push({
       label: dedupeJoin([area, city]),
       building_street: "",
-      landmark: area,
+      landmark: "",
       area_locality: area,
       city,
       pincode,

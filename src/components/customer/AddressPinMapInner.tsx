@@ -43,6 +43,7 @@ export default function AddressPinMapInner({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const programmaticMoveRef = useRef(false);
   const onPinChangeRef = useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
 
@@ -74,6 +75,7 @@ export default function AddressPinMapInner({
     }).addTo(map);
 
     marker.on("dragend", () => {
+      if (programmaticMoveRef.current) return;
       const pos = marker.getLatLng();
       onPinChangeRef.current(pos.lat, pos.lng);
     });
@@ -86,7 +88,12 @@ export default function AddressPinMapInner({
     mapRef.current = map;
     markerRef.current = marker;
 
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
+
     return () => {
+      window.clearTimeout(resizeTimer);
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
@@ -104,8 +111,12 @@ export default function AddressPinMapInner({
       Math.abs(current.lat - lat) > 0.00001 ||
       Math.abs(current.lng - lng) > 0.00001
     ) {
+      programmaticMoveRef.current = true;
       marker.setLatLng([lat, lng]);
       map.setView([lat, lng], Math.max(map.getZoom(), 17), { animate: true });
+      window.setTimeout(() => {
+        programmaticMoveRef.current = false;
+      }, 0);
     }
   }, [lat, lng]);
 
@@ -115,7 +126,7 @@ export default function AddressPinMapInner({
         className={`relative w-full overflow-hidden rounded-xl border border-[#EAECEF] bg-[#F4F5F7] ${heightClassName}`}
       >
         <div ref={containerRef} className="h-full w-full" />
-        <div className="pointer-events-none absolute left-2.5 top-2.5 z-[400]">
+        <div className="pointer-events-none absolute right-2 top-2 z-[400]">
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-bold shadow-sm ${
               isCoarseGps
