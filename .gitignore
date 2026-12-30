@@ -39,8 +39,13 @@ yarn-error.log*
 # vercel
 .vercel
 
+# android / mobile builds & keystores
+*.apk
+*.aab
+*.jks
+*.keystore
+mobile/dist/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-
-.vercel
