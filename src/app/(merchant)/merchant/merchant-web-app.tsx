@@ -10,15 +10,20 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   IndianRupee,
+  Info,
   LogOut,
   Printer,
   QrCode,
   RefreshCw,
+  Search,
   ShoppingBag,
   Store,
   UtensilsCrossed,
+  X,
 } from "lucide-react";
+import { ConfirmActionModal } from "@/components/admin/ConfirmActionModal";
 import { BrandLogo } from "@/components/brand-logo";
 import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
 import type { AdminRole, PartnerApprovalStatus } from "@/types/database";
@@ -26,6 +31,12 @@ import { FoodImage } from "@/components/customer/FoodImage";
 import { VegNonVegIcon } from "@/components/customer/VegNonVegIcon";
 import { getDishVisualMeta } from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
+import {
+  filterMerchantMenuItems,
+  filterMerchantOrdersByOutlet,
+  filterMerchantPayoutsByOutlet,
+  resolveItemVegStatus,
+} from "@/lib/partner-helpers";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   playChimeBeep,
@@ -82,6 +93,7 @@ interface MerchantOrder {
 interface PayoutRow {
   id: string;
   order_id: string;
+  recipient_id?: string | null;
   amount_paise: number;
   pg_transfer_ref: string | null;
   status: string;
@@ -112,6 +124,13 @@ type MerchantTab = "orders" | "qr" | "menu" | "payouts";
 type OrderFilter = "new" | "preparing" | "ready" | "completed";
 
 const DEADLINE_WINDOW_MS = 3 * 60_000;
+
+const QUICK_REJECT_REASONS = [
+  "Item out of stock",
+  "Kitchen closing soon",
+  "High kitchen load / delay",
+  "Equipment / power issue",
+] as const;
 
 function getTodayIstDateString(): string {
   return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
@@ -185,15 +204,37 @@ export function MerchantWebApp({
   const [togglingOutletId, setTogglingOutletId] = useState<string | null>(null);
 
   const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const [dismissedSoundBanner, setDismissedSoundBanner] = useState(false);
   const alertsEnabledRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const seenIncomingRef = useRef<Set<string>>(new Set());
   const ordersInFlightRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const [rejectTarget, setRejectTarget] = useState<MerchantOrder | null>(null);
+  const [rejectReason, setRejectReason] = useState<string>(QUICK_REJECT_REASONS[0]);
+  const [rejectSubmitting, setRejectSubmitting] = useState(false);
+  const [rejectError, setRejectError] = useState<string | null>(null);
+
+  const [closeOutletTarget, setCloseOutletTarget] =
+    useState<MerchantOutlet | null>(null);
+  const [closeOutletError, setCloseOutletError] = useState<string | null>(null);
+
   useEffect(() => {
     alertsEnabledRef.current = alertsEnabled;
   }, [alertsEnabled]);
+
+  useEffect(() => {
+    if (!rejectTarget) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !rejectSubmitting) {
+        setRejectTarget(null);
+        setRejectError(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [rejectTarget, rejectSubmitting]);
 
   const [selectedOutletId, setSelectedOutletId] = useState<string>("");
   const [qrData, setQrData] = useState<MerchantQrData | null>(null);
@@ -201,6 +242,8 @@ export function MerchantWebApp({
   const [copiedQr, setCopiedQr] = useState(false);
 
   const [menuItems, setMenuItems] = useState<MerchantMenuItem[]>([]);
+  const [menuSearch, setMenuSearch] = useState("");
+  const [menuCategory, setMenuCategory] = useState("ALL");
   const [menuLoading, setMenuLoading] = useState(false);
   const [togglingMenuId, setTogglingMenuId] = useState<string | null>(null);
 
@@ -346,6 +389,8 @@ export function MerchantWebApp({
 
   useEffect(() => {
     if (!selectedOutletId || me?.user.merchant_status !== "APPROVED") return;
+    setMenuSearch("");
+    setMenuCategory("ALL");
     // Load menu early so VegNonVegIcon accurately resolves on Live Orders too
     void loadMenu(selectedOutletId);
   }, [selectedOutletId, me?.user.merchant_status, loadMenu]);
@@ -388,6 +433,7 @@ export function MerchantWebApp({
       // Ignore
     }
     setAlertsEnabled(true);
+    setDismissedSoundBanner(true);
     setActionMsg(
       perm === "granted"
         ? "Order alerts and sound chime enabled."
@@ -395,11 +441,26 @@ export function MerchantWebApp({
     );
   }
 
+  function handleToggleSoundAlerts() {
+    if (alertsEnabled) {
+      setAlertsEnabled(false);
+      setActionMsg("Kitchen sound alerts muted.");
+    } else {
+      void handleEnableAlerts();
+    }
+  }
+
   async function handleRespond(
     order: MerchantOrder,
-    action: "ACCEPT" | "REJECT"
-  ) {
-    setRespondingId(order.id);
+    action: "ACCEPT" | "REJECT",
+    customReason?: string
+  ): Promise<boolean> {
+    if (action === "REJECT") {
+      setRejectSubmitting(true);
+      setRejectError(null);
+    } else {
+      setRespondingId(order.id);
+    }
     setActionMsg(null);
     setError(null);
     try {
@@ -409,7 +470,10 @@ export function MerchantWebApp({
         body: JSON.stringify({
           action,
           ...(action === "REJECT"
-            ? { reject_reason: "Out of stock confirmed by kitchen" }
+            ? {
+                reject_reason:
+                  customReason?.trim() || "Out of stock confirmed by kitchen",
+              }
             : {}),
         }),
       });
@@ -421,15 +485,23 @@ export function MerchantWebApp({
           ? `Accepted ${order.order_code}. Delivery partners notified.`
           : `Rejected ${order.order_code}. ${formatINR(
               order.total_paise
-            )} refunded to customer wallet.`
+            )} refunded to customer Refund Credits.`
       );
       if (action === "ACCEPT") setOrderFilter("preparing");
       await loadOrders();
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to respond.");
+      const message = err instanceof Error ? err.message : "Failed to respond.";
+      if (action === "REJECT") {
+        setRejectError(message);
+      } else {
+        setError(message);
+      }
       await loadOrders();
+      return false;
     } finally {
       setRespondingId(null);
+      setRejectSubmitting(false);
     }
   }
 
@@ -458,20 +530,102 @@ export function MerchantWebApp({
     }
   }
 
-  async function handleToggleOutlet(outlet: MerchantOutlet) {
+  async function executeToggleOutlet(
+    outlet: MerchantOutlet,
+    nextOpen: boolean
+  ): Promise<boolean> {
     setTogglingOutletId(outlet.id);
+    setError(null);
+    setCloseOutletError(null);
+    setActionMsg(null);
     try {
       const res = await fetch(
         `/api/merchant/restaurants/${outlet.id}/status`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ is_open: !outlet.is_open }),
+          body: JSON.stringify({ is_open: nextOpen }),
         }
       );
-      if (res.ok) await loadOrders();
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        const message =
+          json.error ?? `Failed to mark ${outlet.name} ${nextOpen ? "Open" : "Closed"}.`;
+        if (!nextOpen) setCloseOutletError(message);
+        setError(message);
+        return false;
+      }
+      setActionMsg(
+        `${outlet.name} is now ${nextOpen ? "OPEN and accepting orders" : "CLOSED for new orders"}.`
+      );
+      await loadOrders();
+      return true;
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Network error while updating outlet status.";
+      if (!nextOpen) setCloseOutletError(message);
+      setError(message);
+      return false;
     } finally {
       setTogglingOutletId(null);
+    }
+  }
+
+  function handleOutletToggleClick(outlet: MerchantOutlet) {
+    if (outlet.is_open) {
+      setCloseOutletError(null);
+      setCloseOutletTarget(outlet);
+    } else {
+      void executeToggleOutlet(outlet, true);
+    }
+  }
+
+  function handleDownloadQrPng() {
+    if (!qrData) return;
+    const safeSlug = qrData.restaurant_name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const anchor = document.createElement("a");
+    anchor.href = qrData.qr_data_url;
+    anchor.download = `food-direct-qr-${safeSlug || qrData.restaurant_id}.png`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  async function handleCopyQrPayload() {
+    if (!qrData) return;
+    setError(null);
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(qrData.qr_payload);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = qrData.qr_payload;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const copied = document.execCommand("copy");
+        textarea.remove();
+        if (!copied) {
+          throw new Error("Clipboard copy blocked by browser.");
+        }
+      }
+      setCopiedQr(true);
+      setTimeout(() => setCopiedQr(false), 3_000);
+    } catch {
+      setError(
+        "Could not copy QR payload automatically. Please select and copy it manually."
+      );
     }
   }
 
@@ -528,32 +682,66 @@ export function MerchantWebApp({
     return map;
   }, [menuItems]);
 
+  const activeOutlet =
+    restaurants.find((r) => r.id === selectedOutletId) ?? restaurants[0] ?? null;
+  const activeOutletId = activeOutlet?.id ?? selectedOutletId ?? null;
+  const isMultiBranch = restaurants.length > 1;
+
+  const outletIncoming = useMemo(
+    () => filterMerchantOrdersByOutlet(incoming, activeOutletId),
+    [incoming, activeOutletId]
+  );
+
+  const outletActiveOrders = useMemo(
+    () => filterMerchantOrdersByOutlet(activeOrders, activeOutletId),
+    [activeOrders, activeOutletId]
+  );
+
+  const outletHistory = useMemo(
+    () => filterMerchantOrdersByOutlet(history, activeOutletId),
+    [history, activeOutletId]
+  );
+
   const preparingOrders = useMemo(
     () =>
-      activeOrders.filter(
+      outletActiveOrders.filter(
         (o) =>
           !o.merchant_ready_at &&
           (o.status === "CONFIRMED" || o.status === "DRIVER_ASSIGNED")
       ),
-    [activeOrders]
+    [outletActiveOrders]
   );
 
   const readyOrders = useMemo(
     () =>
-      activeOrders.filter(
+      outletActiveOrders.filter(
         (o) =>
           Boolean(o.merchant_ready_at) ||
           o.status === "DRIVER_AT_RESTAURANT" ||
           o.status === "QR_SCANNED_PAID" ||
           o.status === "OUT_FOR_DELIVERY"
       ),
-    [activeOrders]
+    [outletActiveOrders]
+  );
+
+  const outletOrderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const o of outletIncoming) ids.add(o.id);
+    for (const o of outletActiveOrders) ids.add(o.id);
+    for (const o of outletHistory) ids.add(o.id);
+    return ids;
+  }, [outletIncoming, outletActiveOrders, outletHistory]);
+
+  const outletPayouts = useMemo(
+    () =>
+      filterMerchantPayoutsByOutlet(payouts, activeOutletId, outletOrderIds),
+    [payouts, activeOutletId, outletOrderIds]
   );
 
   const todaySettledPaise = useMemo(() => {
     const todayIst = getTodayIstDateString();
     let total = 0;
-    for (const p of payouts) {
+    for (const p of outletPayouts) {
       if (
         (p.status === "SUCCESS" || p.status === "MANUAL_PAID") &&
         getIstDateString(p.created_at) === todayIst
@@ -562,11 +750,33 @@ export function MerchantWebApp({
       }
     }
     return total;
-  }, [payouts]);
+  }, [outletPayouts]);
 
   const ordersFulfilled = useMemo(
-    () => history.filter((h) => h.status === "DELIVERED").length,
-    [history]
+    () => outletHistory.filter((h) => h.status === "DELIVERED").length,
+    [outletHistory]
+  );
+
+  const menuCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of menuItems) {
+      if (item.category?.trim()) set.add(item.category.trim());
+    }
+    return ["ALL", ...Array.from(set)];
+  }, [menuItems]);
+
+  const filteredMenuItems = useMemo(
+    () =>
+      filterMerchantMenuItems(menuItems, {
+        search: menuSearch,
+        category: menuCategory,
+      }),
+    [menuItems, menuSearch, menuCategory]
+  );
+
+  const otherBranchIncomingCount = Math.max(
+    0,
+    incoming.length - outletIncoming.length
   );
 
   if (!authLoaded) {
@@ -617,23 +827,19 @@ export function MerchantWebApp({
     );
   }
 
-  const activeOutlet =
-    restaurants.find((r) => r.id === selectedOutletId) ?? restaurants[0] ?? null;
-  const isMultiBranch = restaurants.length > 1;
-
   const displayedOrders =
     orderFilter === "new"
-      ? incoming
+      ? outletIncoming
       : orderFilter === "preparing"
         ? preparingOrders
         : orderFilter === "ready"
           ? readyOrders
-          : history;
+          : outletHistory;
 
   return (
     <div className="min-h-dvh bg-white text-[#111827]">
       {/* Clean Sticky Header */}
-      <header className="sticky top-0 z-20 border-b border-[#EAECEF] bg-white">
+      <header className="sticky top-0 z-20 border-b border-[#EAECEF] bg-white print:hidden">
         <div className="mx-auto max-w-6xl px-4">
           {/* Row 1: Restaurant Name + Open/Closed Toggle + Actions */}
           <div className="flex h-16 items-center justify-between gap-3">
@@ -675,8 +881,8 @@ export function MerchantWebApp({
                 <button
                   type="button"
                   disabled={togglingOutletId === activeOutlet.id}
-                  onClick={() => void handleToggleOutlet(activeOutlet)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors ${
+                  onClick={() => handleOutletToggleClick(activeOutlet)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors disabled:opacity-60 ${
                     activeOutlet.is_open
                       ? "bg-[#00A859] text-white hover:bg-[#008F4C]"
                       : "bg-[#D32F2F] text-white hover:opacity-90"
@@ -689,8 +895,17 @@ export function MerchantWebApp({
 
               <button
                 type="button"
-                onClick={() => void handleEnableAlerts()}
-                aria-label="Enable kitchen alerts"
+                onClick={handleToggleSoundAlerts}
+                aria-label={
+                  alertsEnabled
+                    ? "Mute kitchen sound alerts"
+                    : "Enable kitchen sound alerts"
+                }
+                title={
+                  alertsEnabled
+                    ? "Sound alerts ON — click to mute"
+                    : "Enable sound alerts"
+                }
                 className={`flex size-8 items-center justify-center rounded-full border transition-colors ${
                   alertsEnabled
                     ? "border-[#00A859]/30 bg-[#00A859]/10 text-[#00A859]"
@@ -722,7 +937,7 @@ export function MerchantWebApp({
                 key: "orders" as const,
                 label: "Live Orders",
                 icon: BellRing,
-                badge: incoming.length > 0 ? incoming.length : null,
+                badge: outletIncoming.length > 0 ? outletIncoming.length : null,
               },
               {
                 key: "qr" as const,
@@ -774,16 +989,56 @@ export function MerchantWebApp({
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-5">
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 print:max-w-none print:space-y-0 print:p-0">
+        {!alertsEnabled && !dismissedSoundBanner && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[13px] print:hidden">
+            <div className="flex items-center gap-2 font-semibold text-amber-900">
+              <Bell className="size-4 shrink-0 text-amber-700" />
+              <span>
+                Sound alerts are off. Enable chimes so you never miss a paid
+                order.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleEnableAlerts()}
+                className="h-8 rounded-lg bg-[#00A859] px-3 text-[12px] font-bold text-white hover:bg-[#008F4C]"
+              >
+                Enable Sound Alerts
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedSoundBanner(true)}
+                aria-label="Dismiss sound alert prompt"
+                className="rounded-full p-1 text-amber-800 hover:bg-amber-100"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isMultiBranch && otherBranchIncomingCount > 0 && (
+          <div className="flex items-center gap-2 rounded-xl border border-[#FF2E7E]/30 bg-[#FF2E7E]/5 px-4 py-2.5 text-[12px] font-bold text-[#FF2E7E] print:hidden">
+            <BellRing className="size-4 shrink-0" />
+            <span>
+              {otherBranchIncomingCount} new order
+              {otherBranchIncomingCount > 1 ? "s" : ""} waiting at another
+              branch — switch outlet above to respond.
+            </span>
+          </div>
+        )}
+
         {actionMsg && (
-          <div className="flex items-center gap-2 rounded-xl border border-[#1BA672]/25 bg-[#1BA672]/10 px-4 py-3 text-[13px] font-semibold text-[#111827]">
+          <div className="flex items-center gap-2 rounded-xl border border-[#1BA672]/25 bg-[#1BA672]/10 px-4 py-3 text-[13px] font-semibold text-[#111827] print:hidden">
             <CheckCircle2 className="size-4 shrink-0 text-[#1BA672]" />
             <span>{actionMsg}</span>
           </div>
         )}
 
         {error && (
-          <div className="flex items-center gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-semibold text-[#D32F2F]">
+          <div className="flex items-center gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-semibold text-[#D32F2F] print:hidden">
             <AlertTriangle className="size-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -799,8 +1054,8 @@ export function MerchantWebApp({
                   {
                     key: "new" as const,
                     label: "New",
-                    count: incoming.length,
-                    urgent: incoming.length > 0,
+                    count: outletIncoming.length,
+                    urgent: outletIncoming.length > 0,
                   },
                   {
                     key: "preparing" as const,
@@ -817,7 +1072,7 @@ export function MerchantWebApp({
                   {
                     key: "completed" as const,
                     label: "Completed",
-                    count: history.length,
+                    count: outletHistory.length,
                     urgent: false,
                   },
                 ].map((pill) => {
@@ -922,10 +1177,10 @@ export function MerchantWebApp({
                         {/* Itemized List */}
                         <ul className="space-y-2">
                           {order.items.map((item) => {
-                            const isVeg =
-                              vegByName.get(
-                                item.item_name_snapshot.trim().toLowerCase()
-                              ) ?? true;
+                            const vegStatus = resolveItemVegStatus(
+                              vegByName,
+                              item.item_name_snapshot
+                            );
                             const linePaise =
                               (item.unit_base_price_paise ??
                                 item.unit_price_paise) * item.qty;
@@ -935,7 +1190,15 @@ export function MerchantWebApp({
                                 className="flex items-center justify-between gap-2 text-[13px]"
                               >
                                 <span className="flex min-w-0 items-center gap-2 font-semibold text-[#111827]">
-                                  <VegNonVegIcon isVeg={isVeg} size={14} />
+                                  {vegStatus !== null ? (
+                                    <VegNonVegIcon isVeg={vegStatus} size={14} />
+                                  ) : (
+                                    <span
+                                      className="inline-block size-2.5 shrink-0 rounded-full bg-[#CBD5E1]"
+                                      title="Dietary indicator unavailable"
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                   <span className="truncate">
                                     {item.qty} × {item.item_name_snapshot}
                                   </span>
@@ -976,7 +1239,11 @@ export function MerchantWebApp({
                             <button
                               type="button"
                               disabled={respondingId === order.id}
-                              onClick={() => void handleRespond(order, "REJECT")}
+                              onClick={() => {
+                                setRejectError(null);
+                                setRejectReason(QUICK_REJECT_REASONS[0]);
+                                setRejectTarget(order);
+                              }}
                               className="h-11 rounded-xl border border-[#D32F2F]/35 bg-white px-4 text-[13px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
                             >
                               Reject
@@ -1039,7 +1306,7 @@ export function MerchantWebApp({
         {/* COUNTER QR TAB */}
         {tab === "qr" && (
           <div className="space-y-6">
-            <div className="mx-auto max-w-md rounded-2xl border border-[#EAECEF] bg-white p-6 text-center">
+            <div className="mx-auto max-w-md rounded-2xl border border-[#EAECEF] bg-white p-6 text-center print:max-w-[420px] print:border-0 print:p-0 print:shadow-none">
               {qrLoading || !qrData ? (
                 <div className="py-16 text-[13px] font-medium text-[#686B78]">
                   Loading signed Counter QR...
@@ -1067,22 +1334,27 @@ export function MerchantWebApp({
                     Driver scans at pickup for instant payout
                   </p>
 
-                  <div className="flex gap-2 print:hidden">
+                  <div className="flex flex-wrap gap-2 print:hidden">
                     <button
                       type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(qrData.qr_payload);
-                        setCopiedQr(true);
-                      }}
-                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                      onClick={() => void handleCopyQrPayload()}
+                      className="inline-flex h-10 min-w-[110px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
                     >
                       <Copy className="size-3.5" />
                       <span>{copiedQr ? "Copied QR" : "Copy Payload"}</span>
                     </button>
                     <button
                       type="button"
+                      onClick={handleDownloadQrPng}
+                      className="inline-flex h-10 min-w-[110px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                    >
+                      <Download className="size-3.5" />
+                      <span>Download PNG</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => window.print()}
-                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#00A859] text-[12px] font-bold text-white hover:bg-[#008F4C]"
+                      className="inline-flex h-10 min-w-[110px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#00A859] px-3 text-[12px] font-bold text-white hover:bg-[#008F4C]"
                     >
                       <Printer className="size-3.5" />
                       <span>Print QR</span>
@@ -1093,19 +1365,19 @@ export function MerchantWebApp({
             </div>
 
             {/* Recent QR-Verified Pickup Payouts */}
-            <div className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
+            <div className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-[#EAECEF] bg-white print:hidden">
               <div className="border-b border-[#EAECEF] bg-[#F4F5F7] px-4 py-3">
                 <h3 className="text-[13px] font-extrabold text-[#111827]">
                   Recent QR-Verified Pickup Payouts
                 </h3>
               </div>
-              {payouts.length === 0 ? (
+              {outletPayouts.length === 0 ? (
                 <p className="px-4 py-8 text-center text-[13px] text-[#686B78]">
-                  No QR-verified payouts settled yet.
+                  No QR-verified payouts settled yet for this outlet.
                 </p>
               ) : (
                 <div className="divide-y divide-[#EAECEF]">
-                  {payouts.slice(0, 8).map((p) => (
+                  {outletPayouts.slice(0, 8).map((p) => (
                     <div
                       key={p.id}
                       className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]"
@@ -1141,11 +1413,11 @@ export function MerchantWebApp({
         {/* MENU TAB */}
         {tab === "menu" && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[17px] font-extrabold tracking-tight text-[#111827]">
                 Menu Availability{" "}
                 <span className="text-[13px] font-semibold text-[#686B78] tabular-nums">
-                  ({menuItems.length} dishes)
+                  ({filteredMenuItems.length} of {menuItems.length} dishes)
                 </span>
               </h2>
               <button
@@ -1158,6 +1430,48 @@ export function MerchantWebApp({
               </button>
             </div>
 
+            <div className="flex items-start gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 py-2.5 text-[12px] text-[#4B5563]">
+              <Info className="mt-0.5 size-4 shrink-0 text-[#00A859]" />
+              <p>
+                Toggle <strong>In Stock / Out of Stock</strong> anytime here. To
+                preserve verified 100% dine-in menu pricing, adding dishes or
+                updating prices is managed by the Food Direct Ops team.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative w-full sm:w-72">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
+                <input
+                  type="text"
+                  value={menuSearch}
+                  onChange={(e) => setMenuSearch(e.target.value)}
+                  aria-label="Search merchant menu"
+                  placeholder="Search dishes or categories..."
+                  className="h-9 w-full rounded-xl bg-[#F4F5F7] pl-9 pr-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
+                />
+              </div>
+
+              {menuCategories.length > 2 && (
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+                  {menuCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setMenuCategory(cat)}
+                      className={`h-8 shrink-0 rounded-full px-3 text-[11px] font-bold transition-colors ${
+                        menuCategory === cat
+                          ? "bg-[#111827] text-white"
+                          : "border border-[#EAECEF] bg-white text-[#686B78] hover:text-[#111827]"
+                      }`}
+                    >
+                      {cat === "ALL" ? "All Categories" : cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
               {menuLoading ? (
                 <p className="px-4 py-12 text-center text-[13px] text-[#686B78]">
@@ -1167,9 +1481,13 @@ export function MerchantWebApp({
                 <p className="px-4 py-12 text-center text-[13px] text-[#686B78]">
                   No menu items found for this outlet.
                 </p>
+              ) : filteredMenuItems.length === 0 ? (
+                <p className="px-4 py-12 text-center text-[13px] text-[#686B78]">
+                  No dishes match your search or category filter.
+                </p>
               ) : (
                 <div className="divide-y divide-[#EAECEF]">
-                  {menuItems.map((item) => {
+                  {filteredMenuItems.map((item) => {
                     const dishMeta = getDishVisualMeta(item);
                     const basePaise =
                       item.base_price_paise ?? item.dine_in_price_paise;
@@ -1284,9 +1602,9 @@ export function MerchantWebApp({
             </div>
 
             <div className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
-              {payouts.length === 0 ? (
+              {outletPayouts.length === 0 ? (
                 <p className="px-4 py-10 text-center text-[13px] text-[#686B78]">
-                  No payout transfers yet.
+                  No payout transfers yet for this outlet.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
@@ -1300,7 +1618,7 @@ export function MerchantWebApp({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EAECEF]">
-                      {payouts.map((p) => (
+                      {outletPayouts.map((p) => (
                         <tr key={p.id} className="hover:bg-[#F9FAFB]">
                           <td className="px-4 py-3 font-mono text-[12px] font-bold text-[#111827] tabular-nums">
                             {p.pg_transfer_ref ?? p.order_id.slice(0, 8)}
@@ -1330,6 +1648,168 @@ export function MerchantWebApp({
           </div>
         )}
       </main>
+
+      {/* Reject Order Confirmation Modal with Quick Reason Chips */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 print:hidden"
+          onClick={() => {
+            if (!rejectSubmitting) {
+              setRejectTarget(null);
+              setRejectError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="merchant-reject-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#EAECEF] bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#EAECEF] pb-3">
+              <div>
+                <h3
+                  id="merchant-reject-modal-title"
+                  className="text-[16px] font-extrabold text-[#111827]"
+                >
+                  Reject Order {rejectTarget.order_code}
+                </h3>
+                <p className="mt-0.5 text-[12px] text-[#686B78]">
+                  Customer receives an instant{" "}
+                  <strong className="text-[#111827]">
+                    {formatINR(rejectTarget.total_paise)}
+                  </strong>{" "}
+                  Refund Credit.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={rejectSubmitting}
+                onClick={() => {
+                  setRejectTarget(null);
+                  setRejectError(null);
+                }}
+                aria-label="Close reject modal"
+                className="rounded-full p-1 text-[#686B78] hover:bg-[#F4F5F7] disabled:opacity-50"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <p className="text-[12px] font-bold text-[#111827]">
+                Select a quick reason
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_REJECT_REASONS.map((chip) => {
+                  const selected = rejectReason === chip;
+                  return (
+                    <button
+                      key={chip}
+                      type="button"
+                      disabled={rejectSubmitting}
+                      onClick={() => setRejectReason(chip)}
+                      className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                        selected
+                          ? "border-[#D32F2F] bg-[#D32F2F] text-white"
+                          : "border-[#EAECEF] bg-[#F4F5F7] text-[#111827] hover:border-[#D32F2F]/40"
+                      }`}
+                    >
+                      {chip}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="merchant-reject-reason"
+                  className="mb-1 block text-[12px] font-bold text-[#111827]"
+                >
+                  Rejection Reason
+                </label>
+                <textarea
+                  id="merchant-reject-reason"
+                  rows={2}
+                  maxLength={250}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Enter reason for rejecting this order..."
+                  className="w-full rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3 py-2 text-[13px] text-[#111827] placeholder:text-[#686B78] focus:border-[#00A859] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {rejectError && (
+                <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-semibold text-[#D32F2F]">
+                  {rejectError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={rejectSubmitting}
+                  onClick={() => {
+                    setRejectTarget(null);
+                    setRejectError(null);
+                  }}
+                  className="h-10 rounded-xl border border-[#EAECEF] bg-white px-4 text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
+                >
+                  Keep Order
+                </button>
+                <button
+                  type="button"
+                  disabled={rejectSubmitting || !rejectReason.trim()}
+                  onClick={async () => {
+                    const ok = await handleRespond(
+                      rejectTarget,
+                      "REJECT",
+                      rejectReason.trim()
+                    );
+                    if (ok) {
+                      setRejectTarget(null);
+                      setRejectError(null);
+                    }
+                  }}
+                  className="h-10 rounded-xl bg-[#D32F2F] px-4 text-[13px] font-bold text-white hover:bg-[#B71C1C] disabled:opacity-50"
+                >
+                  {rejectSubmitting ? "Rejecting..." : "Confirm Reject"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Close Outlet Confirmation Modal */}
+      {closeOutletTarget && (
+        <ConfirmActionModal
+          open
+          title="Close Outlet for New Orders?"
+          description="Customers will temporarily see this kitchen as Closed and won't be able to place new orders until you reopen it."
+          details={[
+            { label: "Outlet", value: closeOutletTarget.name },
+            { label: "Area", value: closeOutletTarget.area },
+          ]}
+          confirmLabel="Close Outlet"
+          tone="danger"
+          submitting={togglingOutletId === closeOutletTarget.id}
+          error={closeOutletError}
+          onCancel={() => {
+            if (!togglingOutletId) {
+              setCloseOutletTarget(null);
+              setCloseOutletError(null);
+            }
+          }}
+          onConfirm={async () => {
+            const ok = await executeToggleOutlet(closeOutletTarget, false);
+            if (ok) {
+              setCloseOutletTarget(null);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

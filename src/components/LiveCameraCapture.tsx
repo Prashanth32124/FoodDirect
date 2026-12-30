@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Camera, Check, RefreshCw, X } from "lucide-react";
 import { getCurrentPositionWithFallback } from "@/lib/browser-geo";
 
@@ -22,8 +22,11 @@ function compressVideoFrameToJpeg(video: HTMLVideoElement): {
   sizeKb: number;
 } {
   const maxWidth = 1024;
-  const srcW = video.videoWidth || 640;
-  const srcH = video.videoHeight || 480;
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
+  if (!srcW || !srcH || srcW <= 0 || srcH <= 0) {
+    throw new Error("Camera feed is still warming up. Wait a moment and try again.");
+  }
   const scale = srcW > maxWidth ? maxWidth / srcW : 1;
   const targetW = Math.max(320, Math.round(srcW * scale));
   const targetH = Math.max(240, Math.round(srcH * scale));
@@ -72,15 +75,20 @@ export function LiveCameraCapture({
   onClose: () => void;
   onConfirm: (payload: CapturedPhotoPayload) => Promise<void> | void;
 }) {
+  const titleId = useId();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
   const [previewSizeKb, setPreviewSizeKb] = useState<number>(0);
   const [gpsLoading, setGpsLoading] = useState(false);
 
+  const uploadLocked = submitting || gpsLoading;
+
   const stopStream = useCallback(() => {
+    setCameraReady(false);
     const stream = streamRef.current;
     streamRef.current = null;
     if (stream) {
@@ -90,8 +98,15 @@ export function LiveCameraCapture({
     }
   }, []);
 
+  const markVideoReadyIfSized = useCallback((video: HTMLVideoElement | null) => {
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      setCameraReady(true);
+    }
+  }, []);
+
   const startCamera = useCallback(async () => {
     setCameraError(null);
+    setCameraReady(false);
     stopStream();
 
     if (
@@ -114,6 +129,7 @@ export function LiveCameraCapture({
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
+        markVideoReadyIfSized(videoRef.current);
       }
     } catch (err) {
       setCameraError(
@@ -122,7 +138,7 @@ export function LiveCameraCapture({
           : "Camera permission denied. Enable live camera access to proceed."
       );
     }
-  }, [stopStream]);
+  }, [stopStream, markVideoReadyIfSized]);
 
   useEffect(() => {
     if (!open) {
@@ -140,13 +156,28 @@ export function LiveCameraCapture({
     };
   }, [open, previewDataUrl, startCamera, stopStream]);
 
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !uploadLocked) {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, uploadLocked, onClose]);
+
   if (!open) return null;
 
   function handleSnap() {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || !cameraReady || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      setCameraError("Camera feed is still starting. Wait a second and try again.");
+      return;
+    }
     try {
       const { dataUrl, sizeKb } = compressVideoFrameToJpeg(video);
+      setCameraError(null);
       setPreviewDataUrl(dataUrl);
       setPreviewSizeKb(sizeKb);
       stopStream();
@@ -192,19 +223,29 @@ export function LiveCameraCapture({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3">
-      <div className="flex w-full max-w-md flex-col overflow-hidden rounded-2xl bg-[#111827] text-white shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="flex max-h-[95dvh] w-full max-w-md flex-col overflow-y-auto rounded-2xl bg-[#111827] text-white shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div>
-            <p className="text-[14px] font-extrabold">{title}</p>
+            <p id={titleId} className="text-[14px] font-extrabold">
+              {title}
+            </p>
             <p className="text-[11px] text-white/70">
-              Live camera only • Gallery uploads disabled
+              {uploadLocked
+                ? "Upload in progress — please keep this window open"
+                : "Live camera only • Gallery uploads disabled"}
             </p>
           </div>
           <button
             type="button"
+            disabled={uploadLocked}
             onClick={onClose}
             aria-label="Close camera"
-            className="flex size-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+            className="flex size-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <X className="size-4" />
           </button>
@@ -224,6 +265,8 @@ export function LiveCameraCapture({
               playsInline
               muted
               autoPlay
+              onLoadedMetadata={(e) => markVideoReadyIfSized(e.currentTarget)}
+              onCanPlay={(e) => markVideoReadyIfSized(e.currentTarget)}
               className="h-full w-full object-cover"
             />
           )}
@@ -238,6 +281,14 @@ export function LiveCameraCapture({
             )}
           </div>
 
+          {!previewDataUrl && !cameraReady && !cameraError && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/40">
+              <p className="rounded-full bg-black/70 px-3 py-1.5 text-[12px] font-bold text-white/90">
+                Starting live camera...
+              </p>
+            </div>
+          )}
+
           {previewDataUrl && (
             <div className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-bold text-white/90">
               Compressed: ~{previewSizeKb} KB
@@ -246,8 +297,18 @@ export function LiveCameraCapture({
         </div>
 
         {cameraError && (
-          <div className="bg-[#D32F2F]/20 px-4 py-2 text-[12px] font-medium text-[#FCA5A5]">
-            {cameraError}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#D32F2F]/20 px-4 py-2 text-[12px] font-medium text-[#FCA5A5]">
+            <span className="min-w-0 flex-1">{cameraError}</span>
+            {!previewDataUrl && (
+              <button
+                type="button"
+                onClick={() => void startCamera()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/25 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20"
+              >
+                <RefreshCw className="size-3" />
+                <span>Retry Camera</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -255,18 +316,25 @@ export function LiveCameraCapture({
           {!previewDataUrl ? (
             <button
               type="button"
+              disabled={!cameraReady || Boolean(cameraError)}
               onClick={handleSnap}
-              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[14px] font-extrabold text-white hover:bg-[#008F4C]"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[14px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
             >
               <Camera className="size-4" />
-              <span>Capture Live Photo</span>
+              <span>
+                {cameraReady ? "Capture Live Photo" : "Starting camera..."}
+              </span>
             </button>
           ) : (
             <>
               <button
                 type="button"
-                disabled={submitting || gpsLoading}
-                onClick={() => setPreviewDataUrl(null)}
+                disabled={uploadLocked}
+                onClick={() => {
+                  setCameraReady(false);
+                  setCameraError(null);
+                  setPreviewDataUrl(null);
+                }}
                 className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 text-[13px] font-bold text-white disabled:opacity-50"
               >
                 <RefreshCw className="size-4" />
@@ -274,7 +342,7 @@ export function LiveCameraCapture({
               </button>
               <button
                 type="button"
-                disabled={submitting || gpsLoading}
+                disabled={uploadLocked}
                 onClick={() => void handleConfirmPhoto()}
                 className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#00A859] text-[13px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
               >

@@ -46,6 +46,10 @@ import {
   DEFAULT_ROAD_DISTANCE_FACTOR,
 } from "@/lib/orders/driver-dispatch";
 import { sanitizeTelHref } from "@/lib/orders/privacy";
+import {
+  formatSignedLedgerPaise,
+  shouldGoOfflineAfterDelivery,
+} from "@/lib/partner-helpers";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   ESCALATION_DESK_PHONE,
@@ -200,8 +204,12 @@ export function DriverWebApp({
   const [authLoaded, setAuthLoaded] = useState(initialUser !== undefined);
 
   const [isOnline, setIsOnline] = useState(false);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
   const [togglingOnline, setTogglingOnline] = useState(false);
   const [goOfflineAfterDelivery, setGoOfflineAfterDelivery] = useState(false);
+  const [notifiedOrderIds, setNotifiedOrderIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [activeOrder, setActiveOrder] = useState<DriverOrder | null>(null);
   const [availableJobs, setAvailableJobs] = useState<DriverOrder[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -242,6 +250,10 @@ export function DriverWebApp({
 
   const [qrInput, setQrInput] = useState("");
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [qrFacingMode, setQrFacingMode] = useState<"environment" | "user">(
+    "environment"
+  );
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
   const qrScannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
   const qrSubmittingRef = useRef(false);
@@ -357,8 +369,25 @@ export function DriverWebApp({
         driverCoordsRef.current = seeded;
         setDriverCoords(seeded);
       }
-      const nextActive = (json.active_order ?? null) as DriverOrder | null;
+      const nextActiveRaw = (json.active_order ?? null) as DriverOrder | null;
       const prevActive = prevActiveOrderRef.current;
+      const nextActive =
+        nextActiveRaw &&
+        prevActive &&
+        prevActive.id === nextActiveRaw.id &&
+        prevActive.driver_arrived_at &&
+        !nextActiveRaw.driver_arrived_at
+          ? { ...nextActiveRaw, driver_arrived_at: prevActive.driver_arrived_at }
+          : nextActiveRaw;
+
+      if (nextActive?.driver_arrived_at) {
+        setNotifiedOrderIds((prev) => {
+          if (prev.has(nextActive.id)) return prev;
+          const next = new Set(prev);
+          next.add(nextActive.id);
+          return next;
+        });
+      }
 
       // Clear stale "Arrived at restaurant..." banner once order advances to OUT_FOR_DELIVERY
       if (
@@ -422,6 +451,7 @@ export function DriverWebApp({
       // Quiet retry on next poll
     } finally {
       jobsInFlightRef.current = false;
+      setJobsLoaded(true);
     }
   }, [loadEarnings]);
 
@@ -560,9 +590,7 @@ export function DriverWebApp({
       const minIntervalMs = hasActiveDelivery ? 5_000 : 15_000;
       const minMoveMeters = hasActiveDelivery ? 15 : 50;
 
-      if (hasActiveDelivery) {
-        setGpsShareStatus("sharing");
-      }
+      setGpsShareStatus("sharing");
       setErrorIsGps(false);
 
       if (
@@ -842,6 +870,27 @@ export function DriverWebApp({
     }
   }
 
+  async function maybeGoOfflineAfterDelivery(): Promise<boolean> {
+    if (!shouldGoOfflineAfterDelivery(goOfflineAfterDelivery, true)) {
+      return false;
+    }
+    try {
+      const offlineRes = await fetch("/api/driver/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_online: false }),
+      });
+      if (offlineRes.ok) {
+        setIsOnline(false);
+        setGoOfflineAfterDelivery(false);
+        return true;
+      }
+    } catch {
+      // Leave online if status switch fails transiently
+    }
+    return false;
+  }
+
   async function handleCompleteGateDrop(orderId: string) {
     setBusyId(orderId);
     setError(null);
@@ -854,7 +903,11 @@ export function DriverWebApp({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Gate drop completion failed.");
       completingOrderIdRef.current = orderId;
-      setActionMsg("Gate drop completed! Earnings credited.");
+      let msg = "Gate drop completed! Earnings credited.";
+      if (await maybeGoOfflineAfterDelivery()) {
+        msg += " You are now Offline.";
+      }
+      setActionMsg(msg);
       await Promise.all([loadJobs(), loadEarnings()]);
     } catch (err) {
       setError(
@@ -1241,16 +1294,27 @@ export function DriverWebApp({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to notify customer.");
+      const arrivedAt =
+        (json.driver_arrived_at as string | null) ?? new Date().toISOString();
+      setNotifiedOrderIds((prev) => {
+        const next = new Set(prev);
+        next.add(orderId);
+        return next;
+      });
       setActiveOrder((prev) =>
         prev && prev.id === orderId
           ? {
               ...prev,
-              driver_arrived_at:
-                (json.driver_arrived_at as string | null) ??
-                new Date().toISOString(),
+              driver_arrived_at: arrivedAt,
             }
           : prev
       );
+      if (prevActiveOrderRef.current?.id === orderId) {
+        prevActiveOrderRef.current = {
+          ...prevActiveOrderRef.current,
+          driver_arrived_at: arrivedAt,
+        };
+      }
       setActionMsg(
         json.already_arrived
           ? "Customer was already notified of your arrival."
@@ -1335,6 +1399,21 @@ export function DriverWebApp({
 
     void (async () => {
       try {
+        if (
+          typeof navigator !== "undefined" &&
+          navigator.mediaDevices &&
+          typeof navigator.mediaDevices.enumerateDevices === "function"
+        ) {
+          const devices = await navigator.mediaDevices
+            .enumerateDevices()
+            .catch(() => []);
+          const videoCount = devices.filter(
+            (d) => d.kind === "videoinput"
+          ).length;
+          if (!cancelled) {
+            setHasMultipleCameras(videoCount > 1);
+          }
+        }
         const { Html5Qrcode } = await import("html5-qrcode");
         if (cancelled) return;
         const containerEl = document.getElementById("fd-driver-qr-reader");
@@ -1342,7 +1421,7 @@ export function DriverWebApp({
         const scanner = new Html5Qrcode("fd-driver-qr-reader");
         qrScannerRef.current = scanner;
         await scanner.start(
-          { facingMode: "environment" },
+          { facingMode: qrFacingMode },
           { fps: 10, qrbox: { width: 220, height: 220 } },
           (decodedText) => {
             if (cancelled || qrSubmittingRef.current) return;
@@ -1371,7 +1450,7 @@ export function DriverWebApp({
       cancelled = true;
       void stopQrScanner();
     };
-  }, [scannerOpen, stopQrScanner, handleVerifyQrPayout]);
+  }, [scannerOpen, qrFacingMode, stopQrScanner, handleVerifyQrPayout]);
 
   function handleOtpChange(index: number, rawVal: string) {
     const cleaned = rawVal.replace(/\D/g, "");
@@ -1434,17 +1513,8 @@ export function DriverWebApp({
       let completedMsg = `Delivered. Earned ${formatINR(
         activeOrder.delivery_base_paise ?? activeOrder.delivery_fee_paise
       )} instantly.`;
-      if (goOfflineAfterDelivery) {
-        const offlineRes = await fetch("/api/driver/status", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ is_online: false }),
-        });
-        if (offlineRes.ok) {
-          setIsOnline(false);
-          setGoOfflineAfterDelivery(false);
-          completedMsg += " You are now Offline.";
-        }
+      if (await maybeGoOfflineAfterDelivery()) {
+        completedMsg += " You are now Offline.";
       }
       setActionMsg(completedMsg);
       await Promise.all([loadJobs(), loadEarnings()]);
@@ -1479,6 +1549,7 @@ export function DriverWebApp({
       // Ignore
     }
     setMe(null);
+    setJobsLoaded(false);
     window.location.replace("/login?next=/driver");
   }
 
@@ -1585,19 +1656,25 @@ export function DriverWebApp({
             {/* Online / Offline Toggle Pill */}
             <button
               type="button"
-              disabled={togglingOnline || (isOnline && Boolean(activeOrder))}
+              disabled={
+                !jobsLoaded || togglingOnline || (isOnline && Boolean(activeOrder))
+              }
               title={
-                isOnline && activeOrder
-                  ? "Complete your active delivery before going offline"
-                  : undefined
+                !jobsLoaded
+                  ? "Checking duty status..."
+                  : isOnline && activeOrder
+                    ? "Complete your active delivery before going offline"
+                    : undefined
               }
               onClick={() => void handleToggleOnline()}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors ${
-                isOnline && activeOrder
-                  ? "cursor-not-allowed bg-[#00A859] text-white opacity-90"
-                  : isOnline
-                    ? "bg-[#00A859] text-white hover:bg-[#008F4C]"
-                    : "border border-[#EAECEF] bg-[#F4F5F7] text-[#686B78] hover:text-[#111827]"
+                !jobsLoaded
+                  ? "cursor-wait border border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
+                  : isOnline && activeOrder
+                    ? "cursor-not-allowed bg-[#00A859] text-white opacity-90"
+                    : isOnline
+                      ? "bg-[#00A859] text-white hover:bg-[#008F4C]"
+                      : "border border-[#EAECEF] bg-[#F4F5F7] text-[#686B78] hover:text-[#111827]"
               }`}
             >
               {isOnline && activeOrder ? (
@@ -1605,16 +1682,22 @@ export function DriverWebApp({
               ) : (
                 <span
                   className={`size-2 rounded-full ${
-                    isOnline ? "bg-white" : "bg-[#686B78]"
+                    !jobsLoaded
+                      ? "animate-pulse bg-[#94A3B8]"
+                      : isOnline
+                        ? "bg-white"
+                        : "bg-[#686B78]"
                   }`}
                 />
               )}
               <span>
-                {togglingOnline
-                  ? "Updating"
-                  : isOnline
-                    ? "Online"
-                    : "Offline"}
+                {!jobsLoaded
+                  ? "Checking..."
+                  : togglingOnline
+                    ? "Updating"
+                    : isOnline
+                      ? "Online"
+                      : "Offline"}
               </span>
             </button>
 
@@ -1693,6 +1776,54 @@ export function DriverWebApp({
             </p>
           </div>
         </section>
+
+        {/* Global GPS Status & Retry Bar while Online */}
+        {jobsLoaded && (isOnline || Boolean(activeOrder)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-3.5 py-2 text-[12px]">
+            <div className="flex items-center gap-2 font-semibold text-[#111827]">
+              <span
+                className={`size-2 shrink-0 rounded-full ${
+                  gpsShareStatus === "sharing"
+                    ? "animate-pulse bg-[#1BA672]"
+                    : gpsShareStatus === "denied" || gpsShareStatus === "error"
+                      ? "bg-[#D32F2F]"
+                      : "bg-[#D97706]"
+                }`}
+              />
+              <span>
+                {gpsShareStatus === "sharing"
+                  ? activeOrder
+                    ? `Live GPS sharing active${
+                        gpsAccuracyMeters ? ` (±${gpsAccuracyMeters}m)` : ""
+                      }`
+                    : `Live GPS active${
+                        gpsAccuracyMeters ? ` (±${gpsAccuracyMeters}m)` : ""
+                      }`
+                  : gpsShareStatus === "denied"
+                    ? "GPS permission denied — enable location services"
+                    : gpsShareStatus === "error"
+                      ? "GPS signal unavailable"
+                      : gpsShareStatus === "paused"
+                        ? "GPS paused — retrying"
+                        : "Acquiring GPS fix..."}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRetryGps()}
+              className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition-colors ${
+                gpsShareStatus === "sharing"
+                  ? "border-[#EAECEF] bg-white text-[#111827] hover:bg-[#EAECEF]/50"
+                  : "border-[#D32F2F]/35 bg-white text-[#D32F2F] hover:bg-red-50"
+              }`}
+            >
+              <RefreshCw className="size-3" />
+              <span>
+                {gpsShareStatus === "sharing" ? "Refresh GPS" : "Retry GPS"}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Active Delivery Lock Notice */}
         {activeOrder && isOnline && (
@@ -2086,24 +2217,55 @@ export function DriverWebApp({
                             id="fd-driver-qr-reader"
                             className="overflow-hidden rounded-xl border border-[#EAECEF] bg-black"
                           />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setScannerOpen(false);
-                              void stopQrScanner();
-                            }}
-                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                          >
-                            <X className="size-4" />
-                            <span>Close Camera</span>
-                          </button>
+                          <div className="flex gap-2">
+                            {hasMultipleCameras && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQrFacingMode((prev) =>
+                                    prev === "environment"
+                                      ? "user"
+                                      : "environment"
+                                  )
+                                }
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                              >
+                                <RefreshCw className="size-4" />
+                                <span>
+                                  {qrFacingMode === "environment"
+                                    ? "Switch to Front"
+                                    : "Switch to Rear"}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScannerOpen(false);
+                                void stopQrScanner();
+                              }}
+                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                            >
+                              <X className="size-4" />
+                              <span>Close Camera</span>
+                            </button>
+                          </div>
                         </div>
                       )}
 
                       {scannerError && (
-                        <p className="rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-[12px] font-medium text-[#D32F2F]">
-                          {scannerError}
-                        </p>
+                        <div className="space-y-2 rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2.5 text-[12px] font-medium text-[#D32F2F]">
+                          <p>{scannerError}</p>
+                          <a
+                            href={ESCALATION_DESK_TEL}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 text-[11px] font-bold text-[#D32F2F] hover:bg-red-50"
+                          >
+                            <Phone className="size-3.5" />
+                            <span>
+                              Call Escalation Desk ({ESCALATION_DESK_PHONE})
+                            </span>
+                          </a>
+                        </div>
                       )}
 
                       {devBypassEnabled && (
@@ -2135,14 +2297,25 @@ export function DriverWebApp({
                       )}
 
                       {qrTimeoutRefId && (
-                        <div className="rounded-xl border border-[#FF2E7E]/30 bg-white p-3 text-[12px] font-medium text-[#111827]">
-                          <AlertTriangle className="mr-1.5 inline size-4 text-[#FF2E7E]" />
-                          Bank server slow — support alerted (Ref:{" "}
-                          <span className="font-mono font-bold tabular-nums">
-                            {qrTimeoutRefId}
-                          </span>
-                          ). We&apos;ll automatically update as soon as payout
-                          settles.
+                        <div className="space-y-2 rounded-xl border border-[#FF2E7E]/30 bg-white p-3 text-[12px] font-medium text-[#111827]">
+                          <p>
+                            <AlertTriangle className="mr-1.5 inline size-4 text-[#FF2E7E]" />
+                            Bank server slow — support alerted (Ref:{" "}
+                            <span className="font-mono font-bold tabular-nums">
+                              {qrTimeoutRefId}
+                            </span>
+                            ). We&apos;ll automatically update as soon as payout
+                            settles.
+                          </p>
+                          <a
+                            href={ESCALATION_DESK_TEL}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 text-[11px] font-bold text-[#D32F2F] hover:bg-red-50"
+                          >
+                            <Phone className="size-3.5" />
+                            <span>
+                              Call Escalation Desk ({ESCALATION_DESK_PHONE})
+                            </span>
+                          </a>
                         </div>
                       )}
                     </div>
@@ -2350,19 +2523,48 @@ export function DriverWebApp({
                             </span>
                           </button>
 
-                          {!hasHandoverPhoto && (
-                            <button
-                              type="button"
-                              disabled={!within50m || busyId === activeOrder.id}
-                              onClick={() =>
-                                void handleMarkArrivedAtCustomer(activeOrder.id)
-                              }
-                              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00A859]/30 bg-white text-[12px] font-bold text-[#008F4C] disabled:opacity-50"
-                            >
-                              <BellRing className="size-3.5" />
-                              <span>Notify Customer I&apos;m Here</span>
-                            </button>
-                          )}
+                          {!hasHandoverPhoto && (() => {
+                            const customerNotified =
+                              Boolean(activeOrder.driver_arrived_at) ||
+                              notifiedOrderIds.has(activeOrder.id);
+                            if (customerNotified) {
+                              return (
+                                <div className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#1BA672]/35 bg-[#1BA672]/10 px-3 text-[12px] font-bold text-[#0F8A65]">
+                                  <CheckCircle2 className="size-3.5" />
+                                  <span>
+                                    Customer Notified
+                                    {activeOrder.driver_arrived_at
+                                      ? ` (${new Date(
+                                          activeOrder.driver_arrived_at
+                                        ).toLocaleTimeString([], {
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })})`
+                                      : ""}
+                                  </span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                disabled={!within50m || busyId === activeOrder.id}
+                                onClick={() =>
+                                  void handleMarkArrivedAtCustomer(
+                                    activeOrder.id
+                                  )
+                                }
+                                className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#00A859]/30 bg-white text-[12px] font-bold text-[#008F4C] disabled:opacity-50"
+                              >
+                                <BellRing className="size-3.5" />
+                                <span>
+                                  {busyId === activeOrder.id
+                                    ? "Notifying..."
+                                    : "Notify Customer I'm Here"}
+                                </span>
+                              </button>
+                            );
+                          })()}
                         </div>
 
                         {/* Path 2 Real-Time 1-Tap Dispute Prompt */}
@@ -2532,7 +2734,16 @@ export function DriverWebApp({
                 </button>
               </div>
 
-              {!isOnline ? (
+              {!jobsLoaded ? (
+                <div className="rounded-2xl border border-dashed border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-10 text-center">
+                  <p className="text-[14px] font-bold text-[#111827]">
+                    Checking duty status...
+                  </p>
+                  <p className="mt-1 text-[12px] text-[#686B78]">
+                    Syncing your active trip and nearby pickups.
+                  </p>
+                </div>
+              ) : !isOnline ? (
                 <div className="rounded-2xl border border-dashed border-[#EAECEF] bg-[#F4F5F7]/60 px-4 py-10 text-center">
                   <p className="text-[14px] font-bold text-[#111827]">
                     You are currently Offline
@@ -2833,6 +3044,7 @@ export function DriverWebApp({
                 <div className="divide-y divide-[#EAECEF]">
                   {(wallet?.ledger ?? []).map((row) => {
                     const badge = ledgerStatusBadge(row.entry_type);
+                    const amount = formatSignedLedgerPaise(row.amount_paise);
                     return (
                       <div
                         key={row.id}
@@ -2851,8 +3063,14 @@ export function DriverWebApp({
                             {new Date(row.created_at).toLocaleString()}
                           </p>
                         </div>
-                        <p className="shrink-0 text-[14px] font-extrabold text-[#1BA672] tabular-nums">
-                          +{formatINR(row.amount_paise)}
+                        <p
+                          className={`shrink-0 text-[14px] font-extrabold tabular-nums ${
+                            amount.isNegative
+                              ? "text-[#D32F2F]"
+                              : "text-[#1BA672]"
+                          }`}
+                        >
+                          {amount.text}
                         </p>
                       </div>
                     );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -13,9 +13,14 @@ import {
   RefreshCw,
   ShieldAlert,
   ShoppingBag,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import {
+  extractPartnerFormDefaults,
+  mergePartnerDocumentsForSubmit,
+} from "@/lib/partner-helpers";
 import type { PartnerApprovalStatus, PartnerType } from "@/types/database";
 
 interface SubmittedDoc {
@@ -46,17 +51,23 @@ interface SelectedFileDoc {
   data_url: string;
 }
 
-const DRIVER_DOC_FIELDS = [
-  { key: "driving_license", label: "Driving License (Front/Back)" },
-  { key: "govt_id", label: "Government ID (Aadhaar / PAN)" },
-  { key: "vehicle_rc", label: "Vehicle Registration (RC)" },
-] as const;
+interface DocFieldSpec {
+  key: string;
+  label: string;
+  required: boolean;
+}
 
-const MERCHANT_DOC_FIELDS = [
-  { key: "fssai_license", label: "FSSAI License Certificate" },
-  { key: "pan_gst", label: "PAN Card or GST Certificate" },
-  { key: "bank_proof", label: "Store / Cancelled Cheque Proof" },
-] as const;
+const DRIVER_DOC_FIELDS: readonly DocFieldSpec[] = [
+  { key: "driving_license", label: "Driving License (Front/Back)", required: true },
+  { key: "govt_id", label: "Government ID (Aadhaar / PAN)", required: true },
+  { key: "vehicle_rc", label: "Vehicle Registration (RC)", required: false },
+];
+
+const MERCHANT_DOC_FIELDS: readonly DocFieldSpec[] = [
+  { key: "fssai_license", label: "FSSAI License Certificate", required: true },
+  { key: "pan_gst", label: "PAN Card or GST Certificate", required: true },
+  { key: "bank_proof", label: "Store / Cancelled Cheque Proof", required: false },
+];
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const GRIEVANCE_EMAIL =
@@ -96,9 +107,15 @@ export function PartnerVerificationGate({
   const [filesByKey, setFilesByKey] = useState<Record<string, SelectedFileDoc>>(
     {}
   );
+  const [removedExistingTypes, setRemovedExistingTypes] = useState<Set<string>>(
+    () => new Set()
+  );
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  const prefilledAppIdRef = useRef<string | null>(null);
+  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
     if (status === "NOT_APPLIED") {
@@ -123,6 +140,22 @@ export function PartnerVerificationGate({
         (a) => a.partner_type === partnerType
       );
       setApplication(match ?? null);
+      if (match && prefilledAppIdRef.current !== match.id) {
+        prefilledAppIdRef.current = match.id;
+        const defaults = extractPartnerFormDefaults(
+          partnerType,
+          match.metadata_json
+        );
+        if (defaults.vehicleNumber) {
+          setVehicleNumber((prev) => prev || defaults.vehicleNumber);
+        }
+        if (defaults.businessName) {
+          setBusinessName((prev) => prev || defaults.businessName);
+        }
+        if (defaults.fssaiNumber) {
+          setFssaiNumber((prev) => prev || defaults.fssaiNumber);
+        }
+      }
     } catch {
       // Quiet fallback
     } finally {
@@ -169,7 +202,12 @@ export function PartnerVerificationGate({
 
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result !== "string") return;
+      if (typeof reader.result !== "string") {
+        setFormError(
+          `Could not read "${file.name}" for ${label}. Please try selecting the file again.`
+        );
+        return;
+      }
       setFilesByKey((prev) => ({
         ...prev,
         [docKey]: {
@@ -180,8 +218,51 @@ export function PartnerVerificationGate({
           data_url: reader.result as string,
         },
       }));
+      setRemovedExistingTypes((prev) => {
+        if (!prev.has(docKey)) return prev;
+        const next = new Set(prev);
+        next.delete(docKey);
+        return next;
+      });
+    };
+    reader.onerror = () => {
+      setFormError(
+        `Could not read "${file.name}" for ${label}. Please try selecting the file again.`
+      );
+    };
+    reader.onabort = () => {
+      setFormError(
+        `Reading "${file.name}" for ${label} was cancelled. Please try again.`
+      );
     };
     reader.readAsDataURL(file);
+  }
+
+  function handleRemoveFile(docKey: string) {
+    setFilesByKey((prev) => {
+      if (!(docKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[docKey];
+      return next;
+    });
+    const input = fileInputRefs.current[docKey];
+    if (input) {
+      input.value = "";
+    }
+  }
+
+  function handleRemoveExisting(docKey: string) {
+    setRemovedExistingTypes((prev) => {
+      const next = new Set(prev);
+      next.add(docKey);
+      return next;
+    });
+    handleRemoveFile(docKey);
+  }
+
+  const existingByKey = new Map<string, SubmittedDoc>();
+  for (const doc of application?.documents_json ?? []) {
+    existingByKey.set(doc.doc_type.trim().toLowerCase(), doc);
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -189,18 +270,39 @@ export function PartnerVerificationGate({
     setFormError(null);
     setFormSuccess(null);
 
-    const selectedDocs = Object.values(filesByKey);
-    if (selectedDocs.length === 0) {
-      setFormError("Please upload at least one verification document.");
-      return;
-    }
-
     if (isDriver && !vehicleNumber.trim()) {
       setFormError("Please enter your vehicle registration number.");
       return;
     }
     if (!isDriver && !businessName.trim()) {
       setFormError("Please enter your restaurant / kitchen name.");
+      return;
+    }
+
+    const mergedDocs = mergePartnerDocumentsForSubmit({
+      selectedFiles: filesByKey,
+      existingDocs: application?.documents_json ?? [],
+      removedDocTypes: removedExistingTypes,
+    });
+
+    const coveredDocTypes = new Set(
+      mergedDocs.map((d) => d.doc_type.trim().toLowerCase())
+    );
+    const missingRequired = docFields
+      .filter((f) => f.required && !coveredDocTypes.has(f.key))
+      .map((f) => f.label);
+
+    if (missingRequired.length > 0) {
+      setFormError(
+        `Please upload the required document${
+          missingRequired.length > 1 ? "s" : ""
+        }: ${missingRequired.join(", ")}.`
+      );
+      return;
+    }
+
+    if (mergedDocs.length === 0) {
+      setFormError("Please upload at least one verification document.");
       return;
     }
 
@@ -220,12 +322,7 @@ export function PartnerVerificationGate({
         body: JSON.stringify({
           partner_type: partnerType,
           metadata,
-          documents: selectedDocs.map((d) => ({
-            doc_type: d.doc_type,
-            file_name: d.file_name,
-            content_type: d.content_type,
-            data_url: d.data_url,
-          })),
+          documents: mergedDocs,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
@@ -239,6 +336,8 @@ export function PartnerVerificationGate({
       );
       setShowForm(false);
       setFilesByKey({});
+      setRemovedExistingTypes(new Set());
+      prefilledAppIdRef.current = null;
       await Promise.all([onRefresh(), loadApplication()]);
     } catch {
       setFormError("Network error while uploading documents.");
@@ -307,7 +406,8 @@ export function PartnerVerificationGate({
             </div>
           )}
 
-          {status === "REJECTED" && !showForm && (
+          {/* REJECTED Banner — stays visible even while re-uploading */}
+          {status === "REJECTED" && (
             <div className="space-y-3 text-center">
               <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-red-100 text-[#D32F2F]">
                 <AlertTriangle className="size-7" />
@@ -323,14 +423,16 @@ export function PartnerVerificationGate({
                     "Please review and re-upload clear verification documents."}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowForm(true)}
-                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] px-4 text-sm font-bold text-white hover:bg-[#111827]/90"
-              >
-                <Upload className="size-4" />
-                <span>Re-upload Documents</span>
-              </button>
+              {!showForm && (
+                <button
+                  type="button"
+                  onClick={() => setShowForm(true)}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] px-4 text-sm font-bold text-white hover:bg-[#111827]/90"
+                >
+                  <Upload className="size-4" />
+                  <span>Re-upload Documents</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -387,45 +489,76 @@ export function PartnerVerificationGate({
             </div>
           )}
 
-          {/* Submitted documents summary */}
-          {!showForm &&
-            !loadingApp &&
+          {/* Previously submitted documents — stays visible on re-upload */}
+          {!loadingApp &&
             application &&
             application.documents_json.length > 0 && (
               <div className="space-y-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
                 <p className="text-[12px] font-extrabold tracking-wide text-[#686B78] uppercase">
-                  Submitted Documents ({application.documents_json.length})
+                  {showForm
+                    ? `Previously Uploaded Documents (${application.documents_json.length})`
+                    : `Submitted Documents (${application.documents_json.length})`}
                 </p>
+                {showForm && (
+                  <p className="text-[11px] text-[#686B78]">
+                    Previously uploaded documents are kept automatically unless
+                    you replace or remove them below.
+                  </p>
+                )}
                 <div className="space-y-2">
-                  {application.documents_json.map((doc) => (
-                    <div
-                      key={`${doc.doc_type}-${doc.uploaded_at}`}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-[12px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <FileText className="size-4 shrink-0 text-[#00A859]" />
-                        <div className="min-w-0">
-                          <p className="truncate font-bold text-[#111827]">
-                            {doc.doc_type.replace(/_/g, " ").toUpperCase()}
-                          </p>
-                          <p className="truncate text-[#686B78]">
-                            {doc.file_name}
-                          </p>
+                  {application.documents_json.map((doc) => {
+                    const isImage = doc.content_type.startsWith("image/");
+                    const removed =
+                      removedExistingTypes.has(doc.doc_type) ||
+                      removedExistingTypes.has(doc.doc_type.trim().toLowerCase());
+                    return (
+                      <div
+                        key={`${doc.doc_type}-${doc.uploaded_at}`}
+                        className={`flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-[12px] ${
+                          removed ? "opacity-55" : ""
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          {isImage && doc.signed_url ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={doc.signed_url}
+                              alt={doc.doc_type}
+                              className="size-10 shrink-0 rounded-md border border-[#EAECEF] object-cover"
+                            />
+                          ) : (
+                            <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[#F4F5F7] text-[#00A859]">
+                              <FileText className="size-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-[#111827]">
+                              {doc.doc_type.replace(/_/g, " ").toUpperCase()}
+                              {removed && (
+                                <span className="ml-1.5 text-[10px] font-bold text-[#D32F2F]">
+                                  (Removed)
+                                </span>
+                              )}
+                            </p>
+                            <p className="truncate text-[#686B78]">
+                              {doc.file_name}
+                            </p>
+                          </div>
                         </div>
+                        {doc.signed_url && (
+                          <a
+                            href={doc.signed_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 font-bold text-[#00A859] hover:underline"
+                          >
+                            <span>View</span>
+                            <ExternalLink className="size-3" />
+                          </a>
+                        )}
                       </div>
-                      {doc.signed_url && (
-                        <a
-                          href={doc.signed_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex shrink-0 items-center gap-1 font-bold text-[#00A859] hover:underline"
-                        >
-                          <span>View</span>
-                          <ExternalLink className="size-3" />
-                        </a>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -434,17 +567,24 @@ export function PartnerVerificationGate({
           {showForm && status !== "PENDING" && status !== "SUSPENDED" && (
             <form className="space-y-4" onSubmit={(e) => void handleSubmit(e)}>
               {formError && (
-                <div className="rounded-xl border border-[#D32F2F]/25 bg-red-50 px-3.5 py-2.5 text-[13px] font-semibold text-[#D32F2F]">
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#D32F2F]/25 bg-red-50 px-3.5 py-2.5 text-[13px] font-semibold text-[#D32F2F]"
+                >
                   {formError}
                 </div>
               )}
 
               {isDriver ? (
                 <div className="space-y-1.5">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="partner-vehicle-number"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Vehicle Registration Number *
                   </label>
                   <input
+                    id="partner-vehicle-number"
                     type="text"
                     value={vehicleNumber}
                     onChange={(e) => setVehicleNumber(e.target.value)}
@@ -455,10 +595,14 @@ export function PartnerVerificationGate({
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <label className="text-[12px] font-bold text-[#111827]">
+                    <label
+                      htmlFor="partner-business-name"
+                      className="text-[12px] font-bold text-[#111827]"
+                    >
                       Restaurant / Kitchen Name *
                     </label>
                     <input
+                      id="partner-business-name"
                       type="text"
                       value={businessName}
                       onChange={(e) => setBusinessName(e.target.value)}
@@ -467,10 +611,14 @@ export function PartnerVerificationGate({
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[12px] font-bold text-[#111827]">
+                    <label
+                      htmlFor="partner-fssai-number"
+                      className="text-[12px] font-bold text-[#111827]"
+                    >
                       FSSAI License Number (Optional)
                     </label>
                     <input
+                      id="partner-fssai-number"
                       type="text"
                       value={fssaiNumber}
                       onChange={(e) => setFssaiNumber(e.target.value)}
@@ -484,38 +632,111 @@ export function PartnerVerificationGate({
               <div className="space-y-2.5">
                 {docFields.map((field) => {
                   const chosen = filesByKey[field.key];
+                  const existing = existingByKey.get(field.key);
+                  const existingRetained =
+                    !chosen &&
+                    existing &&
+                    !removedExistingTypes.has(existing.doc_type) &&
+                    !removedExistingTypes.has(field.key);
+
+                  const isNewImage = chosen?.content_type.startsWith("image/");
+                  const isExistingImage =
+                    existingRetained &&
+                    existing.content_type.startsWith("image/") &&
+                    Boolean(existing.signed_url);
+
                   return (
-                    <label
+                    <div
                       key={field.key}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3.5 hover:border-[#00A859]"
+                      className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3.5 transition-colors hover:border-[#00A859]"
                     >
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-bold text-[#111827]">
-                          {field.label}
-                        </p>
-                        <p className="truncate text-[11px] text-[#686B78]">
-                          {chosen
-                            ? `Selected: ${chosen.file_name}`
-                            : "JPG, PNG, WebP, or PDF (max 5 MB)"}
-                        </p>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          {isNewImage && chosen ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={chosen.data_url}
+                              alt={`Preview of ${field.label}`}
+                              className="size-12 shrink-0 rounded-lg border border-[#EAECEF] bg-white object-cover"
+                            />
+                          ) : isExistingImage && existing?.signed_url ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={existing.signed_url}
+                              alt={`Previous ${field.label}`}
+                              className="size-12 shrink-0 rounded-lg border border-[#EAECEF] bg-white object-cover"
+                            />
+                          ) : (chosen || existingRetained) ? (
+                            <div className="flex size-12 shrink-0 items-center justify-center rounded-lg border border-[#EAECEF] bg-white text-[#00A859]">
+                              <FileText className="size-5" />
+                            </div>
+                          ) : null}
+
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-[13px] font-bold text-[#111827]">
+                                {field.label}
+                              </p>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                  field.required
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-[#EAECEF] text-[#686B78]"
+                                }`}
+                              >
+                                {field.required ? "Required" : "Optional"}
+                              </span>
+                            </div>
+                            <p className="truncate text-[11px] text-[#686B78]">
+                              {chosen
+                                ? `Selected: ${chosen.file_name}`
+                                : existingRetained && existing
+                                  ? `Keeping previous: ${existing.file_name}`
+                                  : "JPG, PNG, WebP, or PDF (max 5 MB)"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {(chosen || existingRetained) && (
+                            <button
+                              type="button"
+                              aria-label={`Remove ${field.label}`}
+                              onClick={() =>
+                                chosen
+                                  ? handleRemoveFile(field.key)
+                                  : handleRemoveExisting(field.key)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D32F2F]/30 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#D32F2F] hover:bg-red-50"
+                            >
+                              <Trash2 className="size-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#111827] shadow-sm ring-1 ring-[#EAECEF] hover:bg-[#F4F5F7]">
+                            <Upload className="size-3.5 text-[#00A859]" />
+                            <span>
+                              {chosen || existingRetained ? "Replace" : "Choose"}
+                            </span>
+                            <input
+                              ref={(el) => {
+                                fileInputRefs.current[field.key] = el;
+                              }}
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,application/pdf"
+                              className="sr-only"
+                              onChange={(e) =>
+                                handleFileChange(
+                                  field.key,
+                                  field.label,
+                                  e.target.files?.[0]
+                                )
+                              }
+                            />
+                          </label>
+                        </div>
                       </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#111827] shadow-sm ring-1 ring-[#EAECEF]">
-                        <Upload className="size-3.5 text-[#00A859]" />
-                        {chosen ? "Replace" : "Choose"}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,application/pdf"
-                        className="sr-only"
-                        onChange={(e) =>
-                          handleFileChange(
-                            field.key,
-                            field.label,
-                            e.target.files?.[0]
-                          )
-                        }
-                      />
-                    </label>
+                    </div>
                   );
                 })}
               </div>
