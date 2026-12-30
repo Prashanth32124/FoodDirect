@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   ArrowUpRight,
+  Headphones,
   IndianRupee,
   Menu,
   ReceiptText,
@@ -29,6 +30,12 @@ const BASE_NAV_ITEMS = [
     href: "/admin/orders",
     label: "Live Orders",
     icon: ReceiptText,
+    exact: false,
+  },
+  {
+    href: "/admin/support",
+    label: "Support & Disputes",
+    icon: Headphones,
     exact: false,
   },
   {

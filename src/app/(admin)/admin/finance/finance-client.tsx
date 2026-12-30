@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { filterFinancePayouts } from "@/lib/admin-helpers";
 import { formatINR } from "@/lib/money";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -108,6 +109,7 @@ export function FinanceClient() {
   } | null>(null);
 
   const [transferSearch, setTransferSearch] = useState("");
+  const [transferStatusFilter, setTransferStatusFilter] = useState<string>("ALL");
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [runningBatch, setRunningBatch] = useState(false);
 
@@ -157,7 +159,12 @@ export function FinanceClient() {
 
   useEffect(() => {
     const intervalId = setInterval(() => {
-      void loadFinance(true);
+      if (
+        overrideTarget === null &&
+        document.visibilityState === "visible"
+      ) {
+        void loadFinance(true);
+      }
     }, 10_000);
 
     let cleanupRealtime: (() => void) | undefined;
@@ -173,7 +180,9 @@ export function FinanceClient() {
             "postgres_changes",
             { event: "*", schema: "public", table: "payout_transfers" },
             () => {
-              void loadFinance(true);
+              if (overrideTarget === null) {
+                void loadFinance(true);
+              }
             }
           )
           .subscribe();
@@ -190,7 +199,18 @@ export function FinanceClient() {
       clearInterval(intervalId);
       if (cleanupRealtime) cleanupRealtime();
     };
-  }, [loadFinance]);
+  }, [loadFinance, overrideTarget]);
+
+  useEffect(() => {
+    if (!overrideTarget) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !submittingOverride) {
+        setOverrideTarget(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [overrideTarget, submittingOverride]);
 
   async function handleRetrySingle(transfer: PayoutItem) {
     if (retryInFlightRef.current.has(transfer.id)) return;
@@ -308,17 +328,14 @@ export function FinanceClient() {
       ? data.urgent_total_paise
       : urgent.reduce((sum, t) => sum + t.amount_paise, 0);
   const walletIntegrity = data?.wallet_integrity;
-  const filteredDayPayouts = useMemo(() => {
-    const q = transferSearch.trim().toLowerCase();
-    const list = data?.day_payouts ?? [];
-    if (!q) return list;
-    return list.filter(
-      (t) =>
-        t.order_code.toLowerCase().includes(q) ||
-        t.restaurant_name.toLowerCase().includes(q) ||
-        (t.pg_transfer_ref ?? "").toLowerCase().includes(q)
-    );
-  }, [data?.day_payouts, transferSearch]);
+  const filteredDayPayouts = useMemo(
+    () =>
+      filterFinancePayouts(data?.day_payouts ?? [], {
+        search: transferSearch,
+        status: transferStatusFilter,
+      }),
+    [data?.day_payouts, transferSearch, transferStatusFilter]
+  );
 
   return (
     <div className="space-y-6">
@@ -335,9 +352,13 @@ export function FinanceClient() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex h-9 items-center gap-2 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-semibold text-[#686B78]">
+          <label
+            htmlFor="finance-ist-date"
+            className="flex h-9 items-center gap-2 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-semibold text-[#686B78]"
+          >
             <span>IST Date</span>
             <input
+              id="finance-ist-date"
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
@@ -359,7 +380,7 @@ export function FinanceClient() {
             onClick={() => void loadFinance(false)}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
           >
-            <RefreshCw className="size-3.5" />
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -785,14 +806,42 @@ export function FinanceClient() {
 
       {/* Day Payout Transfers Table */}
       <section className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#F4F5F7] px-4 py-3">
-          <h2 className="text-[14px] font-extrabold text-[#111827]">
-            Payout Transfers ({selectedDate} IST)
-          </h2>
+        <div className="flex flex-col gap-2 border-b border-[#EAECEF] bg-[#F4F5F7] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[14px] font-extrabold text-[#111827]">
+              Payout Transfers ({selectedDate} IST)
+            </h2>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  "ALL",
+                  "SUCCESS",
+                  "MANUAL_PAID",
+                  "RETRY",
+                  "FAILED",
+                  "INITIATED",
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setTransferStatusFilter(st)}
+                  className={`h-6 rounded-full px-2.5 text-[10px] font-bold transition-colors ${
+                    transferStatusFilter === st
+                      ? "bg-[#111827] text-white"
+                      : "border border-[#EAECEF] bg-white text-[#686B78] hover:text-[#111827]"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="relative w-full sm:w-56">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[#686B78]" />
             <input
               type="text"
+              aria-label="Filter payout transfers by order, restaurant, or UTR"
               value={transferSearch}
               onChange={(e) => setTransferSearch(e.target.value)}
               placeholder="Filter order or UTR..."
@@ -865,17 +914,32 @@ export function FinanceClient() {
 
       {/* Manual UTR Override Modal */}
       {overrideTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#EAECEF] bg-white p-6">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => {
+            if (!submittingOverride) setOverrideTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manual-utr-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#EAECEF] bg-white p-6"
+          >
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-3">
-              <h3 className="text-[16px] font-extrabold text-[#111827]">
+              <h3
+                id="manual-utr-modal-title"
+                className="text-[16px] font-extrabold text-[#111827]"
+              >
                 Mark Manually Paid (UTR Override)
               </h3>
               <button
                 type="button"
+                disabled={submittingOverride}
                 onClick={() => setOverrideTarget(null)}
                 aria-label="Close modal"
-                className="rounded-full p-1 text-[#686B78] hover:bg-[#F4F5F7]"
+                className="rounded-full p-1 text-[#686B78] hover:bg-[#F4F5F7] disabled:opacity-50"
               >
                 <X className="size-4" />
               </button>
@@ -896,12 +960,18 @@ export function FinanceClient() {
               className="mt-4 space-y-3"
             >
               <div>
-                <label className="mb-1 block text-[12px] font-bold text-[#111827]">
+                <label
+                  htmlFor="manual-utr-input"
+                  className="mb-1 block text-[12px] font-bold text-[#111827]"
+                >
                   External Bank / UPI UTR (6–64 chars)
                 </label>
                 <input
+                  id="manual-utr-input"
                   type="text"
                   required
+                  minLength={6}
+                  maxLength={64}
                   value={externalUtr}
                   onChange={(e) => setExternalUtr(e.target.value)}
                   placeholder="e.g. UTR429912345678"
@@ -909,10 +979,14 @@ export function FinanceClient() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] font-bold text-[#111827]">
+                <label
+                  htmlFor="manual-utr-note"
+                  className="mb-1 block text-[12px] font-bold text-[#111827]"
+                >
                   Optional Note
                 </label>
                 <input
+                  id="manual-utr-note"
                   type="text"
                   value={overrideNote}
                   onChange={(e) => setOverrideNote(e.target.value)}

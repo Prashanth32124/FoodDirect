@@ -92,6 +92,24 @@ export function AdminDashboard() {
     void loadData();
   }, [loadData]);
 
+  const closeAddModal = useCallback(() => {
+    if (submitting) return;
+    setModalOpen(false);
+    setOwnerPhone("");
+    setFormError(null);
+  }, [submitting]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        closeAddModal();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [modalOpen, closeAddModal]);
+
   const filteredRestaurants = useMemo(() => {
     const q = search.trim().toLowerCase();
     return restaurants.filter((r) => {
@@ -155,6 +173,8 @@ export function AdminDashboard() {
       setName("");
       setArea("");
       setAddress("");
+      setOwnerPhone("");
+      setFormError(null);
       setModalOpen(false);
       await loadData();
     } catch {
@@ -296,6 +316,7 @@ export function AdminDashboard() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search partner restaurants"
             placeholder="Search restaurant, area, or phone..."
             className="h-9 w-full rounded-xl bg-[#F4F5F7] pl-9 pr-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
           />
@@ -406,11 +427,15 @@ export function AdminDashboard() {
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="add-restaurant-title"
+          onClick={closeAddModal}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-[#EAECEF] bg-white p-6">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-restaurant-title"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#EAECEF] bg-white p-6"
+          >
             <div className="flex items-start justify-between gap-2 border-b border-[#EAECEF] pb-3">
               <div>
                 <h2
@@ -425,9 +450,10 @@ export function AdminDashboard() {
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                disabled={submitting}
+                onClick={closeAddModal}
                 aria-label="Close modal"
-                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7]"
+                className="rounded-full p-1.5 text-[#686B78] hover:bg-[#F4F5F7] disabled:opacity-50"
               >
                 <X className="size-4" />
               </button>
@@ -442,10 +468,14 @@ export function AdminDashboard() {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-name"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Restaurant Name
                   </label>
                   <input
+                    id="add-rest-name"
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -454,10 +484,14 @@ export function AdminDashboard() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-area"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Area
                   </label>
                   <input
+                    id="add-rest-area"
                     required
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
@@ -466,22 +500,30 @@ export function AdminDashboard() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-owner-phone"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Owner Phone
                   </label>
                   <input
+                    id="add-rest-owner-phone"
                     required
                     value={ownerPhone}
                     onChange={(e) => setOwnerPhone(e.target.value)}
-                    placeholder="+91..."
+                    placeholder="+919876543210"
                     className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-address"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Full Address
                   </label>
                   <input
+                    id="add-rest-address"
                     required
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
@@ -490,38 +532,53 @@ export function AdminDashboard() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-lat"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Latitude
                   </label>
                   <input
+                    id="add-rest-lat"
                     required
                     value={lat}
                     onChange={(e) => setLat(e.target.value)}
+                    placeholder="16.5062"
                     className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-lng"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Longitude
                   </label>
                   <input
+                    id="add-rest-lng"
                     required
                     value={lng}
                     onChange={(e) => setLng(e.target.value)}
+                    placeholder="80.6480"
                     className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[12px] font-bold text-[#111827]">
+                  <label
+                    htmlFor="add-rest-prep"
+                    className="text-[12px] font-bold text-[#111827]"
+                  >
                     Avg Prep (mins)
                   </label>
                   <input
+                    id="add-rest-prep"
                     type="number"
                     min={5}
                     max={120}
                     required
                     value={avgPrepMins}
                     onChange={(e) => setAvgPrepMins(e.target.value)}
+                    placeholder="20"
                     className="h-10 w-full rounded-xl bg-[#F4F5F7] px-3 text-[13px] font-medium text-[#111827] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
                   />
                 </div>
@@ -530,7 +587,7 @@ export function AdminDashboard() {
               <div className="flex justify-end gap-2 pt-3">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeAddModal}
                   disabled={submitting}
                   className="h-10 rounded-xl border border-[#EAECEF] bg-white px-4 text-[13px] font-semibold text-[#111827] hover:bg-[#F4F5F7]"
                 >

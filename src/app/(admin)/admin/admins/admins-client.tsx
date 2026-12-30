@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import { ConfirmActionModal } from "@/components/admin/ConfirmActionModal";
 
 interface AdminUserItem {
   id: string;
@@ -36,6 +37,12 @@ export function AdminsClient() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    idOrEmail: string;
+    label: string;
+    kind: "REVOKE_ADMIN" | "CANCEL_INVITE";
+  } | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const loadAdmins = useCallback(async () => {
     setLoading(true);
@@ -109,6 +116,7 @@ export function AdminsClient() {
 
   async function handleRevoke(idOrEmail: string, label: string) {
     setError(null);
+    setConfirmError(null);
     setMessage(null);
     setBusyKey(idOrEmail);
     try {
@@ -121,13 +129,18 @@ export function AdminsClient() {
       );
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setError(json.error ?? "Could not revoke admin access.");
+        setConfirmError(json.error ?? "Could not revoke admin access.");
         return;
       }
-      setMessage(`Revoked admin access for ${label}.`);
+      setMessage(
+        confirmTarget?.kind === "CANCEL_INVITE"
+          ? `Cancelled pending admin invite for ${label}.`
+          : `Revoked admin access for ${label}.`
+      );
+      setConfirmTarget(null);
       await loadAdmins();
     } catch {
-      setError("Network error while revoking admin.");
+      setConfirmError("Network error while revoking admin.");
     } finally {
       setBusyKey(null);
     }
@@ -254,7 +267,14 @@ export function AdminsClient() {
                     <button
                       type="button"
                       disabled={busyKey === item.id}
-                      onClick={() => void handleRevoke(item.id, label)}
+                      onClick={() => {
+                        setConfirmError(null);
+                        setConfirmTarget({
+                          idOrEmail: item.id,
+                          label,
+                          kind: "REVOKE_ADMIN",
+                        });
+                      }}
                       className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#D32F2F] bg-white px-3 text-[12px] font-bold text-[#D32F2F] hover:bg-red-50 disabled:opacity-50"
                     >
                       <Trash2 className="size-3.5" />
@@ -302,7 +322,14 @@ export function AdminsClient() {
                 <button
                   type="button"
                   disabled={busyKey === invite.email}
-                  onClick={() => void handleRevoke(invite.email, invite.email)}
+                  onClick={() => {
+                    setConfirmError(null);
+                    setConfirmTarget({
+                      idOrEmail: invite.email,
+                      label: invite.email,
+                      kind: "CANCEL_INVITE",
+                    });
+                  }}
                   className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#EAECEF] bg-[#F4F5F7] px-3 text-[12px] font-bold text-[#111827] hover:bg-red-50 hover:text-[#D32F2F] disabled:opacity-50"
                 >
                   <Trash2 className="size-3.5" />
@@ -313,6 +340,40 @@ export function AdminsClient() {
           </div>
         )}
       </section>
+
+      {confirmTarget && (
+        <ConfirmActionModal
+          open
+          title={
+            confirmTarget.kind === "CANCEL_INVITE"
+              ? "Cancel Pending Admin Invite"
+              : "Revoke Admin Access"
+          }
+          description={
+            confirmTarget.kind === "CANCEL_INVITE"
+              ? "This removes the pending invite so this email will no longer receive ADMIN access upon sign-in."
+              : "This immediately removes ADMIN permissions from this account. They will retain regular Customer access."
+          }
+          details={[{ label: "Target Account", value: confirmTarget.label }]}
+          confirmLabel={
+            confirmTarget.kind === "CANCEL_INVITE"
+              ? "Cancel Invite"
+              : "Revoke Access"
+          }
+          tone="danger"
+          submitting={busyKey === confirmTarget.idOrEmail}
+          error={confirmError}
+          onCancel={() => {
+            if (!busyKey) {
+              setConfirmTarget(null);
+              setConfirmError(null);
+            }
+          }}
+          onConfirm={() =>
+            handleRevoke(confirmTarget.idOrEmail, confirmTarget.label)
+          }
+        />
+      )}
     </div>
   );
 }

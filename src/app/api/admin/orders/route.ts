@@ -75,6 +75,11 @@ export async function GET(request: Request) {
       Number.isFinite(limitRaw) && limitRaw >= 1
         ? Math.min(100, Math.floor(limitRaw))
         : 50;
+    const offsetRaw = Number(url.searchParams.get("offset") ?? "0");
+    const offset =
+      Number.isFinite(offsetRaw) && offsetRaw >= 0
+        ? Math.floor(offsetRaw)
+        : 0;
 
     const admin = createAdminClient();
     let query = admin
@@ -100,7 +105,11 @@ export async function GET(request: Request) {
       query = query.ilike("order_code", `%${sanitizedSearch}%`);
     }
 
-    query = query.limit(limit);
+    if (offset === 0) {
+      query = query.limit(limit + 1);
+    } else {
+      query = query.range(offset, offset + limit);
+    }
 
     const { data: orderRowsData, error: ordersError } = await query;
     if (ordersError) {
@@ -110,10 +119,14 @@ export async function GET(request: Request) {
       );
     }
 
-    const rawOrders = (orderRowsData ?? []) as AdminOrderRaw[];
+    const rawOrdersFetched = (orderRowsData ?? []) as AdminOrderRaw[];
+    const hasMore = rawOrdersFetched.length > limit;
+    const rawOrders = hasMore
+      ? rawOrdersFetched.slice(0, limit)
+      : rawOrdersFetched;
 
     if (rawOrders.length === 0) {
-      return NextResponse.json({ orders: [] });
+      return NextResponse.json({ orders: [], has_more: false });
     }
 
     const orderIds = rawOrders.map((o) => o.id);
@@ -203,7 +216,7 @@ export async function GET(request: Request) {
       })
     );
 
-    return NextResponse.json({ orders });
+    return NextResponse.json({ orders, has_more: hasMore });
   } catch (error) {
     return authErrorResponse(error);
   }

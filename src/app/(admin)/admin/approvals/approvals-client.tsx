@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Ban,
   CheckCircle2,
@@ -8,8 +8,14 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  Search,
   XCircle,
 } from "lucide-react";
+import { ConfirmActionModal } from "@/components/admin/ConfirmActionModal";
+import {
+  filterPartnerApplications,
+  paginateItems,
+} from "@/lib/admin-helpers";
 import type { PartnerApprovalStatus, PartnerType } from "@/types/database";
 
 interface ApplicationDoc {
@@ -43,6 +49,13 @@ interface AdminApplication {
   } | null;
 }
 
+interface ConfirmDecisionState {
+  app: AdminApplication;
+  decision: "REJECT" | "SUSPEND";
+}
+
+const PAGE_SIZE = 20;
+
 const STATUS_BADGE: Record<PartnerApprovalStatus, string> = {
   NOT_APPLIED: "bg-[#F4F5F7] text-[#686B78]",
   PENDING: "bg-amber-100 text-amber-800",
@@ -51,14 +64,39 @@ const STATUS_BADGE: Record<PartnerApprovalStatus, string> = {
   SUSPENDED: "bg-slate-200 text-slate-800",
 };
 
+function asText(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
 export function ApprovalsClient() {
   const [applications, setApplications] = useState<AdminApplication[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("PENDING");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reasonsById, setReasonsById] = useState<Record<string, string>>({});
+  const [confirmState, setConfirmState] = useState<ConfirmDecisionState | null>(
+    null
+  );
+  const [confirmSubmitting, setConfirmSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [debouncedSearch, statusFilter, typeFilter]);
 
   const loadApplications = useCallback(async () => {
     setLoading(true);
@@ -91,18 +129,30 @@ export function ApprovalsClient() {
     void loadApplications();
   }, [loadApplications]);
 
-  async function handleDecision(
+  async function submitDecision(
     appId: string,
-    decision: "APPROVE" | "REJECT" | "SUSPEND"
-  ) {
-    setError(null);
-    const reason = (reasonsById[appId] ?? "").trim();
+    decision: "APPROVE" | "REJECT" | "SUSPEND",
+    reasonInput?: string
+  ): Promise<boolean> {
+    const reason = (reasonInput ?? reasonsById[appId] ?? "").trim();
     if (decision === "REJECT" && reason.length < 3) {
-      setError("Please enter a rejection reason (at least 3 characters).");
-      return;
+      const msg = "Please enter a rejection reason (at least 3 characters).";
+      if (confirmState) {
+        setConfirmError(msg);
+      } else {
+        setError(msg);
+      }
+      return false;
     }
 
-    setBusyId(appId);
+    setError(null);
+    setConfirmError(null);
+    if (confirmState) {
+      setConfirmSubmitting(true);
+    } else {
+      setBusyId(appId);
+    }
+
     try {
       const res = await fetch(`/api/admin/applications/${appId}/decision`, {
         method: "POST",
@@ -115,8 +165,13 @@ export function ApprovalsClient() {
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setError(json.error ?? "Failed to save decision.");
-        return;
+        const msg = json.error ?? "Failed to save decision.";
+        if (confirmState) {
+          setConfirmError(msg);
+        } else {
+          setError(msg);
+        }
+        return false;
       }
       setReasonsById((prev) => {
         const next = { ...prev };
@@ -124,12 +179,49 @@ export function ApprovalsClient() {
         return next;
       });
       await loadApplications();
+      return true;
     } catch {
-      setError("Network error while updating application.");
+      const msg = "Network error while updating application.";
+      if (confirmState) {
+        setConfirmError(msg);
+      } else {
+        setError(msg);
+      }
+      return false;
     } finally {
       setBusyId(null);
+      setConfirmSubmitting(false);
     }
   }
+
+  const searchableApplications = useMemo(
+    () =>
+      applications.map((app) => {
+        const meta = app.metadata_json ?? {};
+        return {
+          ...app,
+          full_name: app.applicant?.full_name ?? null,
+          phone: app.applicant?.phone ?? null,
+          email: app.applicant?.email ?? null,
+          driver_vehicle_number: asText(meta.vehicle_number),
+          driver_license_number: asText(meta.license_number),
+          merchant_restaurant_name:
+            asText(meta.restaurant_name) ?? asText(meta.business_name),
+          merchant_area: asText(meta.area) ?? asText(meta.city),
+        };
+      }),
+    [applications]
+  );
+
+  const filteredApplications = useMemo(
+    () => filterPartnerApplications(searchableApplications, debouncedSearch),
+    [searchableApplications, debouncedSearch]
+  );
+
+  const pagedApplications = useMemo(
+    () => paginateItems(filteredApplications, visibleCount),
+    [filteredApplications, visibleCount]
+  );
 
   return (
     <div className="space-y-6">
@@ -153,27 +245,33 @@ export function ApprovalsClient() {
         </button>
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(["ALL", "DRIVER", "MERCHANT"] as const).map((type) => (
-          <button
-            key={type}
-            type="button"
-            onClick={() => setTypeFilter(type)}
-            className={`h-8 rounded-full px-3 text-[12px] font-bold transition-colors ${
-              typeFilter === type
-                ? "bg-[#111827] text-white"
-                : "border border-[#EAECEF] bg-white text-[#686B78] hover:text-[#111827]"
-            }`}
-          >
-            {type === "ALL" ? "All Types" : type === "DRIVER" ? "Drivers" : "Restaurants"}
-          </button>
-        ))}
+      {/* Filters & Search */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {(["ALL", "DRIVER", "MERCHANT"] as const).map((type) => (
+            <button
+              key={type}
+              type="button"
+              onClick={() => setTypeFilter(type)}
+              className={`h-8 rounded-full px-3 text-[12px] font-bold transition-colors ${
+                typeFilter === type
+                  ? "bg-[#111827] text-white"
+                  : "border border-[#EAECEF] bg-white text-[#686B78] hover:text-[#111827]"
+              }`}
+            >
+              {type === "ALL"
+                ? "All Types"
+                : type === "DRIVER"
+                  ? "Drivers"
+                  : "Restaurants"}
+            </button>
+          ))}
 
-        <span className="mx-1 h-4 w-px bg-[#EAECEF]" />
+          <span className="mx-1 hidden h-4 w-px bg-[#EAECEF] sm:inline-block" />
 
-        {(["PENDING", "APPROVED", "REJECTED", "SUSPENDED", "ALL"] as const).map(
-          (st) => (
+          {(
+            ["PENDING", "APPROVED", "REJECTED", "SUSPENDED", "ALL"] as const
+          ).map((st) => (
             <button
               key={st}
               type="button"
@@ -186,8 +284,20 @@ export function ApprovalsClient() {
             >
               {st}
             </button>
-          )
-        )}
+          ))}
+        </div>
+
+        <div className="relative w-full shrink-0 lg:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            aria-label="Search partner applications"
+            placeholder="Search name, phone, email, vehicle, or kitchen..."
+            className="h-9 w-full rounded-xl bg-[#F4F5F7] pl-9 pr-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
+          />
+        </div>
       </div>
 
       {error && (
@@ -201,7 +311,7 @@ export function ApprovalsClient() {
           <Loader2 className="size-4 animate-spin text-[#00A859]" />
           <span>Loading partner applications...</span>
         </div>
-      ) : applications.length === 0 ? (
+      ) : filteredApplications.length === 0 ? (
         <div className="rounded-2xl border border-[#EAECEF] bg-white p-10 text-center">
           <p className="text-[15px] font-bold text-[#111827]">
             No applications match these filters.
@@ -213,7 +323,7 @@ export function ApprovalsClient() {
         </div>
       ) : (
         <div className="space-y-4">
-          {applications.map((app) => {
+          {pagedApplications.items.map((app) => {
             const busy = busyId === app.id;
             const metaEntries = Object.entries(app.metadata_json ?? {});
             return (
@@ -329,6 +439,9 @@ export function ApprovalsClient() {
                 <div className="flex flex-col gap-2 border-t border-[#EAECEF] pt-3 sm:flex-row sm:items-center">
                   <input
                     type="text"
+                    aria-label={`Review note for ${
+                      app.applicant?.full_name || app.applicant?.phone || app.id
+                    }`}
                     value={reasonsById[app.id] ?? ""}
                     onChange={(e) =>
                       setReasonsById((prev) => ({
@@ -336,14 +449,14 @@ export function ApprovalsClient() {
                         [app.id]: e.target.value,
                       }))
                     }
-                    placeholder="Reason (required for Reject, optional for Suspend)"
+                    placeholder="Optional note (will pre-fill Reject / Suspend dialog)"
                     className="h-9 flex-1 rounded-lg border border-[#EAECEF] bg-[#F4F5F7] px-3 text-[12px] text-[#111827] focus:border-[#00A859] focus:bg-white focus:outline-none"
                   />
-                  <div className="flex shrink-0 gap-2">
+                  <div className="flex shrink-0 flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy || app.status === "APPROVED"}
-                      onClick={() => void handleDecision(app.id, "APPROVE")}
+                      onClick={() => void submitDecision(app.id, "APPROVE")}
                       className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#00A859] px-3 text-[12px] font-bold text-white hover:bg-[#008F4C] disabled:opacity-45"
                     >
                       <CheckCircle2 className="size-3.5" />
@@ -352,7 +465,10 @@ export function ApprovalsClient() {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleDecision(app.id, "REJECT")}
+                      onClick={() => {
+                        setConfirmError(null);
+                        setConfirmState({ app, decision: "REJECT" });
+                      }}
                       className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#D32F2F] bg-white px-3 text-[12px] font-bold text-[#D32F2F] hover:bg-red-50 disabled:opacity-45"
                     >
                       <XCircle className="size-3.5" />
@@ -361,7 +477,10 @@ export function ApprovalsClient() {
                     <button
                       type="button"
                       disabled={busy || app.status === "SUSPENDED"}
-                      onClick={() => void handleDecision(app.id, "SUSPEND")}
+                      onClick={() => {
+                        setConfirmError(null);
+                        setConfirmState({ app, decision: "SUSPEND" });
+                      }}
                       className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#EAECEF] bg-[#F4F5F7] px-3 text-[12px] font-bold text-[#111827] hover:bg-[#EAECEF] disabled:opacity-45"
                     >
                       <Ban className="size-3.5" />
@@ -372,7 +491,82 @@ export function ApprovalsClient() {
               </div>
             );
           })}
+
+          {pagedApplications.hasMore && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                className="h-9 rounded-xl border border-[#EAECEF] bg-white px-4 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+              >
+                Show more ({pagedApplications.remaining} remaining)
+              </button>
+            </div>
+          )}
         </div>
+      )}
+
+      {confirmState && (
+        <ConfirmActionModal
+          open
+          title={
+            confirmState.decision === "REJECT"
+              ? "Reject Partner Application"
+              : "Suspend Partner Account"
+          }
+          description={
+            confirmState.decision === "REJECT"
+              ? "The applicant will see this rejection reason and must re-submit updated documents before gaining partner access."
+              : "Suspending immediately blocks this partner from accessing the Driver or Merchant console and takes drivers offline."
+          }
+          details={[
+            {
+              label: "Applicant",
+              value:
+                confirmState.app.applicant?.full_name ||
+                confirmState.app.applicant?.phone ||
+                "Partner",
+            },
+            { label: "Type", value: confirmState.app.partner_type },
+            { label: "Current Status", value: confirmState.app.status },
+          ]}
+          confirmLabel={
+            confirmState.decision === "REJECT"
+              ? "Confirm Reject"
+              : "Confirm Suspend"
+          }
+          tone="danger"
+          reasonLabel={
+            confirmState.decision === "REJECT"
+              ? "Rejection Reason"
+              : "Suspension Reason"
+          }
+          reasonPlaceholder={
+            confirmState.decision === "REJECT"
+              ? "Explain what document or detail is missing/invalid..."
+              : "Explain why this partner is being suspended..."
+          }
+          reasonRequired
+          initialReason={reasonsById[confirmState.app.id] ?? ""}
+          submitting={confirmSubmitting}
+          error={confirmError}
+          onCancel={() => {
+            if (!confirmSubmitting) {
+              setConfirmState(null);
+              setConfirmError(null);
+            }
+          }}
+          onConfirm={async (reason) => {
+            const ok = await submitDecision(
+              confirmState.app.id,
+              confirmState.decision,
+              reason
+            );
+            if (ok) {
+              setConfirmState(null);
+            }
+          }}
+        />
       )}
     </div>
   );

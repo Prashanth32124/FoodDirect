@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -9,9 +9,11 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
+import { ConfirmActionModal } from "@/components/admin/ConfirmActionModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,9 +51,14 @@ interface MenuItem {
   menu_proof_photo_url: string | null;
 }
 
+type ConfirmTarget =
+  | { kind: "REGENERATE_QR" }
+  | { kind: "DELETE_ITEM"; item: MenuItem };
+
 export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   const [restaurant, setRestaurant] = useState<RestaurantDetail | null>(null);
   const [items, setItems] = useState<MenuItem[]>([]);
+  const [menuSearch, setMenuSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -81,6 +88,11 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   const [editCategory, setEditCategory] = useState("");
   const [editPriceRupees, setEditPriceRupees] = useState("");
   const [editIsVeg, setEditIsVeg] = useState(true);
+
+  // Confirmation modal state
+  const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
+  const [confirmSubmitting, setConfirmSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -129,6 +141,16 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
     void loadAll();
   }, [loadAll]);
 
+  const filteredItems = useMemo(() => {
+    const q = menuSearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+    );
+  }, [items, menuSearch]);
+
   async function handleSaveRestaurant(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
@@ -174,14 +196,11 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
     }
   }
 
-  async function handleRegenerateQr() {
-    const confirmed = window.confirm(
-      "Regenerating the Counter QR immediately invalidates any previously printed standee. Continue?"
-    );
-    if (!confirmed) return;
-
+  async function executeRegenerateQr() {
     setError(null);
     setNotice(null);
+    setConfirmError(null);
+    setConfirmSubmitting(true);
     setRegeneratingQr(true);
     try {
       const res = await fetch(`/api/admin/restaurants/${restaurantId}`, {
@@ -191,13 +210,15 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(data.error ?? "Failed to regenerate Counter QR.");
+        setConfirmError(data.error ?? "Failed to regenerate Counter QR.");
         return;
       }
+      setConfirmTarget(null);
       setNotice("Counter QR rotated. Previous standee QR is now revoked.");
     } catch {
-      setError("Network error regenerating QR.");
+      setConfirmError("Network error regenerating QR.");
     } finally {
+      setConfirmSubmitting(false);
       setRegeneratingQr(false);
     }
   }
@@ -245,7 +266,9 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       setItemName("");
       setItemPriceRupees("");
       setItemPhotoUrl("");
-      setNotice(`Added "${data.item.name}" at ${formatINR(data.item.dine_in_price_paise)}.`);
+      setNotice(
+        `Added "${data.item.name}" at ${formatINR(data.item.dine_in_price_paise)}.`
+      );
     } catch {
       setError("Network error adding menu item.");
     } finally {
@@ -313,30 +336,33 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
     }
   }
 
-  async function handleDeleteItem(item: MenuItem) {
-    const confirmed = window.confirm(`Delete "${item.name}" from menu?`);
-    if (!confirmed) return;
-
+  async function executeDeleteItem(item: MenuItem) {
     setError(null);
+    setConfirmError(null);
+    setConfirmSubmitting(true);
     try {
       const res = await fetch(`/api/admin/menu/${item.id}`, {
         method: "DELETE",
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setError(data.error ?? "Failed to delete item.");
+        setConfirmError(data.error ?? "Failed to delete item.");
         return;
       }
       setItems((prev) => prev.filter((row) => row.id !== item.id));
+      setConfirmTarget(null);
+      setNotice(`Deleted "${item.name}" from menu.`);
     } catch {
-      setError("Network error deleting item.");
+      setConfirmError("Network error deleting item.");
+    } finally {
+      setConfirmSubmitting(false);
     }
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card py-16 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
+      <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#EAECEF] bg-white py-16 text-[13px] font-medium text-[#686B78]">
+        <Loader2 className="size-4 animate-spin text-[#00A859]" />
         <span>Loading restaurant &amp; dine-in menu...</span>
       </div>
     );
@@ -344,8 +370,8 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
 
   if (!restaurant) {
     return (
-      <Card className="border-destructive/30 bg-card">
-        <CardContent className="py-10 text-center text-sm text-destructive">
+      <Card className="border-[#D32F2F]/30 bg-white">
+        <CardContent className="py-10 text-center text-sm text-[#D32F2F]">
           {error ?? "Restaurant not found."}
         </CardContent>
       </Card>
@@ -355,31 +381,31 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   return (
     <div className="space-y-6">
       {error && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm font-medium text-destructive">
+        <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[13px] font-medium text-[#D32F2F]">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-lg border border-accent/30 bg-accent/10 p-3 text-sm font-medium text-primary">
+        <div className="rounded-xl border border-[#00A859]/25 bg-[#00A859]/10 p-3 text-[13px] font-semibold text-[#008F4C]">
           {notice}
         </div>
       )}
 
       {/* Restaurant Settings Card */}
-      <Card className="border-border bg-card">
+      <Card className="border-[#EAECEF] bg-white shadow-none">
         <CardHeader className="flex flex-wrap items-start justify-between gap-3 sm:flex-row">
           <div>
-            <CardTitle className="text-xl font-bold text-primary">
+            <CardTitle className="text-xl font-extrabold tracking-tight text-[#111827]">
               {restaurant.name}
             </CardTitle>
-            <CardDescription className="text-xs">
+            <CardDescription className="text-xs text-[#686B78]">
               Beneficiary: {restaurant.pg_beneficiary_id ?? "Pending"}
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link
               href={`/admin/restaurants/${restaurant.id}/qr`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground hover:bg-accent/90"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A859] px-3 text-xs font-bold text-white transition-colors hover:bg-[#008F4C]"
             >
               <QrCode className="size-4" />
               <span>Counter QR Standee</span>
@@ -389,8 +415,11 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
               variant="outline"
               size="sm"
               disabled={regeneratingQr}
-              onClick={handleRegenerateQr}
-              className="h-9 gap-1.5 text-xs"
+              onClick={() => {
+                setConfirmError(null);
+                setConfirmTarget({ kind: "REGENERATE_QR" });
+              }}
+              className="h-9 gap-1.5 rounded-xl border-[#EAECEF] text-xs font-bold text-[#111827] hover:bg-[#F4F5F7]"
             >
               <RefreshCw
                 className={`size-3.5 ${regeneratingQr ? "animate-spin" : ""}`}
@@ -400,54 +429,92 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
           </div>
         </CardHeader>
         <CardContent>
-          <form className="grid grid-cols-1 gap-3 sm:grid-cols-3" onSubmit={handleSaveRestaurant}>
+          <form
+            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+            onSubmit={handleSaveRestaurant}
+          >
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="edit-rest-name">Restaurant Name</Label>
+              <Label
+                htmlFor="edit-rest-name"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Restaurant Name
+              </Label>
               <Input
                 id="edit-rest-name"
                 value={rName}
                 onChange={(e) => setRName(e.target.value)}
+                placeholder="Sri Lakshmi Tiffin Center"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="edit-rest-area">Area</Label>
+              <Label
+                htmlFor="edit-rest-area"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Area
+              </Label>
               <Input
                 id="edit-rest-area"
                 value={rArea}
                 onChange={(e) => setRArea(e.target.value)}
+                placeholder="Benz Circle"
                 required
               />
             </div>
             <div className="space-y-1.5 sm:col-span-3">
-              <Label htmlFor="edit-rest-address">Address</Label>
+              <Label
+                htmlFor="edit-rest-address"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Address
+              </Label>
               <Input
                 id="edit-rest-address"
                 value={rAddress}
                 onChange={(e) => setRAddress(e.target.value)}
+                placeholder="MG Road, Near Benz Circle, Vijayawada"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="edit-rest-lat">Latitude</Label>
+              <Label
+                htmlFor="edit-rest-lat"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Latitude
+              </Label>
               <Input
                 id="edit-rest-lat"
                 value={rLat}
                 onChange={(e) => setRLat(e.target.value)}
+                placeholder="16.5062"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="edit-rest-lng">Longitude</Label>
+              <Label
+                htmlFor="edit-rest-lng"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Longitude
+              </Label>
               <Input
                 id="edit-rest-lng"
                 value={rLng}
                 onChange={(e) => setRLng(e.target.value)}
+                placeholder="80.6480"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="edit-rest-prep">Avg Prep (mins)</Label>
+              <Label
+                htmlFor="edit-rest-prep"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Avg Prep (mins)
+              </Label>
               <Input
                 id="edit-rest-prep"
                 type="number"
@@ -455,23 +522,28 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                 max={120}
                 value={rPrep}
                 onChange={(e) => setRPrep(e.target.value)}
+                placeholder="20"
                 required
               />
             </div>
-            <div className="flex items-center justify-between gap-3 sm:col-span-3 pt-1">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-primary">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 sm:col-span-3">
+              <label
+                htmlFor="edit-rest-open"
+                className="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-[#111827]"
+              >
                 <input
+                  id="edit-rest-open"
                   type="checkbox"
                   checked={rOpen}
                   onChange={(e) => setROpen(e.target.checked)}
-                  className="size-4 accent-[#0D9488]"
+                  className="size-4 accent-[#00A859]"
                 />
                 <span>Restaurant is currently Open</span>
               </label>
               <Button
                 type="submit"
                 disabled={savingRest}
-                className="bg-primary text-primary-foreground hover:bg-primary/90"
+                className="rounded-xl bg-[#111827] text-white hover:bg-[#111827]/90"
               >
                 {savingRest ? "Saving..." : "Save Restaurant"}
               </Button>
@@ -481,45 +553,77 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       </Card>
 
       {/* Verified Dine-In Menu Manager */}
-      <Card className="border-border bg-card">
-        <CardHeader>
-          <CardTitle className="text-lg font-bold text-primary">
-            Verified Dine-In Menu ({items.length})
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Enter Rupee amounts (e.g. 180.50); converted strictly via{" "}
-            <code className="rounded bg-muted px-1 font-mono">rupeesToPaise</code>{" "}
-            and stored as integer paise.
-          </CardDescription>
+      <Card className="border-[#EAECEF] bg-white shadow-none">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-lg font-extrabold text-[#111827]">
+              Verified Dine-In Menu ({items.length})
+            </CardTitle>
+            <CardDescription className="text-xs text-[#686B78]">
+              Enter Rupee amounts (e.g. 180.50); converted strictly via{" "}
+              <code className="rounded bg-[#F4F5F7] px-1 font-mono text-[#111827]">
+                rupeesToPaise
+              </code>{" "}
+              and stored as integer paise.
+            </CardDescription>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
+            <input
+              type="text"
+              value={menuSearch}
+              onChange={(e) => setMenuSearch(e.target.value)}
+              aria-label="Search menu items"
+              placeholder="Search dishes or categories..."
+              className="h-9 w-full rounded-xl bg-[#F4F5F7] pl-9 pr-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
+            />
+          </div>
         </CardHeader>
         <CardContent className="space-y-5">
           {/* Add Item Form */}
           <form
-            className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-muted p-4 sm:grid-cols-6"
+            className="grid grid-cols-1 gap-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4 sm:grid-cols-6"
             onSubmit={handleAddMenuItem}
           >
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="new-item-name">Item Name</Label>
+              <Label
+                htmlFor="new-item-name"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Item Name
+              </Label>
               <Input
                 id="new-item-name"
                 required
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
                 placeholder="Masala Dosa"
+                className="bg-white"
               />
             </div>
             <div className="space-y-1 sm:col-span-1">
-              <Label htmlFor="new-item-cat">Category</Label>
+              <Label
+                htmlFor="new-item-cat"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Category
+              </Label>
               <Input
                 id="new-item-cat"
                 required
                 value={itemCategory}
                 onChange={(e) => setItemCategory(e.target.value)}
                 placeholder="Tiffins"
+                className="bg-white"
               />
             </div>
             <div className="space-y-1 sm:col-span-1">
-              <Label htmlFor="new-item-price">Price (₹)</Label>
+              <Label
+                htmlFor="new-item-price"
+                className="text-[12px] font-bold text-[#111827]"
+              >
+                Price (₹)
+              </Label>
               <Input
                 id="new-item-price"
                 required
@@ -527,18 +631,21 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                 value={itemPriceRupees}
                 onChange={(e) => setItemPriceRupees(e.target.value)}
                 placeholder="75.00"
+                className="bg-white"
               />
             </div>
             <div className="space-y-1 sm:col-span-1">
-              <Label>Type</Label>
+              <Label className="text-[12px] font-bold text-[#111827]">
+                Type
+              </Label>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setItemIsVeg((v) => !v)}
-                className={`h-9 w-full text-xs font-semibold ${
+                className={`h-9 w-full bg-white text-xs font-semibold ${
                   itemIsVeg
-                    ? "border-emerald-600/40 text-emerald-700"
-                    : "border-red-600/40 text-red-700"
+                    ? "border-[#00A859]/40 text-[#008F4C]"
+                    : "border-[#D32F2F]/40 text-[#D32F2F]"
                 }`}
               >
                 {itemIsVeg ? "● Veg" : "● Non-Veg"}
@@ -548,14 +655,17 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
               <Button
                 type="submit"
                 disabled={addingItem}
-                className="h-9 w-full gap-1 bg-accent text-accent-foreground hover:bg-accent/90"
+                className="h-9 w-full gap-1 bg-[#00A859] font-bold text-white hover:bg-[#008F4C]"
               >
                 <Plus className="size-4" />
                 <span>Add</span>
               </Button>
             </div>
             <div className="space-y-1 sm:col-span-6">
-              <Label htmlFor="new-item-photo">
+              <Label
+                htmlFor="new-item-photo"
+                className="text-[12px] font-bold text-[#111827]"
+              >
                 Menu Proof Photo URL (optional)
               </Label>
               <Input
@@ -564,39 +674,50 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                 value={itemPhotoUrl}
                 onChange={(e) => setItemPhotoUrl(e.target.value)}
                 placeholder="https://..."
+                className="bg-white"
               />
             </div>
           </form>
 
-          <Separator />
+          <Separator className="bg-[#EAECEF]" />
 
           {/* Menu Items List */}
           {items.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
+            <p className="py-6 text-center text-sm text-[#686B78]">
               No menu items yet. Add the first dine-in dish above.
+            </p>
+          ) : filteredItems.length === 0 ? (
+            <p className="py-6 text-center text-sm text-[#686B78]">
+              No menu items match &ldquo;{menuSearch.trim()}&rdquo;.
             </p>
           ) : (
             <div className="space-y-2">
-              {items.map((item) => {
+              {filteredItems.map((item) => {
                 const isEditing = editingId === item.id;
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background p-3"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-white p-3"
                   >
                     {isEditing ? (
                       <div className="flex flex-1 flex-wrap items-center gap-2">
                         <Input
+                          aria-label="Edit item name"
+                          placeholder="Dish name"
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                           className="h-8 min-w-36 flex-1"
                         />
                         <Input
+                          aria-label="Edit item category"
+                          placeholder="Category"
                           value={editCategory}
                           onChange={(e) => setEditCategory(e.target.value)}
                           className="h-8 w-28"
                         />
                         <Input
+                          aria-label="Edit item price in rupees"
+                          placeholder="0.00"
                           value={editPriceRupees}
                           onChange={(e) => setEditPriceRupees(e.target.value)}
                           inputMode="decimal"
@@ -615,7 +736,7 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                           size="icon-sm"
                           onClick={() => void handleSaveEdit(item.id)}
                           aria-label="Save item"
-                          className="bg-accent text-accent-foreground hover:bg-accent/90"
+                          className="bg-[#00A859] text-white hover:bg-[#008F4C]"
                         >
                           <Check className="size-4" />
                         </Button>
@@ -632,21 +753,26 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                     ) : (
                       <>
                         <div className="min-w-44 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`inline-block size-2.5 shrink-0 rounded-full ${
-                                item.is_veg ? "bg-emerald-600" : "bg-red-600"
+                                item.is_veg ? "bg-[#00A859]" : "bg-[#D32F2F]"
                               }`}
-                              title={item.is_veg ? "Vegetarian" : "Non-Vegetarian"}
+                              title={
+                                item.is_veg ? "Vegetarian" : "Non-Vegetarian"
+                              }
                             />
-                            <span className="text-sm font-semibold text-primary">
+                            <span className="text-sm font-bold text-[#111827]">
                               {item.name}
                             </span>
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge
+                              variant="outline"
+                              className="border-[#EAECEF] text-[10px] text-[#686B78]"
+                            >
                               {item.category}
                             </Badge>
                           </div>
-                          <p className="mt-0.5 text-xs font-bold text-foreground">
+                          <p className="mt-0.5 text-xs font-extrabold text-[#111827] tabular-nums">
                             {formatINR(item.dine_in_price_paise)}
                           </p>
                         </div>
@@ -659,8 +785,8 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                             onClick={() => void handleToggleAvailable(item)}
                             className={
                               item.is_available
-                                ? "border-accent/40 text-accent"
-                                : "text-muted-foreground"
+                                ? "border-[#00A859]/40 bg-[#00A859]/5 font-bold text-[#008F4C]"
+                                : "border-[#EAECEF] text-[#686B78]"
                             }
                           >
                             {item.is_available ? "In Stock" : "Out of Stock"}
@@ -680,15 +806,18 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                               setEditIsVeg(item.is_veg);
                             }}
                           >
-                            <Pencil className="size-4" />
+                            <Pencil className="size-4 text-[#111827]" />
                           </Button>
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon-sm"
                             aria-label="Delete item"
-                            onClick={() => void handleDeleteItem(item)}
-                            className="text-destructive hover:text-destructive"
+                            onClick={() => {
+                              setConfirmError(null);
+                              setConfirmTarget({ kind: "DELETE_ITEM", item });
+                            }}
+                            className="text-[#D32F2F] hover:bg-red-50 hover:text-[#D32F2F]"
                           >
                             <Trash2 className="size-4" />
                           </Button>
@@ -702,6 +831,54 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
           )}
         </CardContent>
       </Card>
+
+      {confirmTarget && (
+        <ConfirmActionModal
+          open
+          title={
+            confirmTarget.kind === "REGENERATE_QR"
+              ? "Regenerate Counter QR"
+              : "Delete Menu Item"
+          }
+          description={
+            confirmTarget.kind === "REGENERATE_QR"
+              ? "Regenerating the Counter QR immediately invalidates any previously printed standee. Drivers must scan the new printed QR for instant payouts."
+              : `This permanently removes "${confirmTarget.item.name}" from the restaurant's menu.`
+          }
+          details={
+            confirmTarget.kind === "REGENERATE_QR"
+              ? [{ label: "Restaurant", value: restaurant.name }]
+              : [
+                  { label: "Item", value: confirmTarget.item.name },
+                  { label: "Category", value: confirmTarget.item.category },
+                  {
+                    label: "Price",
+                    value: formatINR(confirmTarget.item.dine_in_price_paise),
+                  },
+                ]
+          }
+          confirmLabel={
+            confirmTarget.kind === "REGENERATE_QR"
+              ? "Rotate QR Now"
+              : "Delete Item"
+          }
+          tone="danger"
+          submitting={confirmSubmitting}
+          error={confirmError}
+          onCancel={() => {
+            if (!confirmSubmitting) {
+              setConfirmTarget(null);
+              setConfirmError(null);
+            }
+          }}
+          onConfirm={() => {
+            if (confirmTarget.kind === "REGENERATE_QR") {
+              return executeRegenerateQr();
+            }
+            return executeDeleteItem(confirmTarget.item);
+          }}
+        />
+      )}
     </div>
   );
 }

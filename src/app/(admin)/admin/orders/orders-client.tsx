@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, Navigation, RefreshCw, Search } from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Loader2, Navigation, RefreshCw, Search } from "lucide-react";
+import { buildAdminOrdersQueryParams } from "@/lib/admin-helpers";
 import {
   buildGoogleMapsTwoWheelerUrl,
   formatAccuracyBadge,
@@ -60,10 +61,16 @@ const FILTER_PILLS = [
   { key: "ALL", label: "All" },
   { key: "ACTIVE", label: "Active" },
   { key: "PAID_ESCROW", label: "Paid Escrow" },
+  { key: "CONFIRMED", label: "Confirmed" },
+  { key: "DRIVER_ASSIGNED", label: "Driver Assigned" },
+  { key: "DRIVER_AT_RESTAURANT", label: "At Restaurant" },
+  { key: "QR_SCANNED_PAID", label: "QR Paid" },
   { key: "OUT_FOR_DELIVERY", label: "Out for Delivery" },
   { key: "DELIVERED", label: "Delivered" },
   { key: "CANCELLED", label: "Cancelled" },
 ];
+
+const ORDERS_PAGE_SIZE = 50;
 
 function orderStatusPillClass(status: string): string {
   if (
@@ -85,38 +92,88 @@ function orderStatusPillClass(status: string): string {
 export function OrdersClient() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [orders, setOrders] = useState<AdminOrderItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const qs = new URLSearchParams();
-      if (statusFilter !== "ALL") qs.set("status", statusFilter);
-      if (search.trim()) qs.set("search", search.trim());
-      qs.set("limit", "50");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-      const res = await fetch(`/api/admin/orders?${qs.toString()}`, {
-        cache: "no-store",
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.error ?? "Failed to load orders.");
+  const loadOrders = useCallback(
+    async (opts?: { silent?: boolean; appendOffset?: number }) => {
+      const silent = Boolean(opts?.silent);
+      const appendOffset = opts?.appendOffset ?? 0;
+      if ((silent || appendOffset > 0) && inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (appendOffset > 0) {
+        setLoadingMore(true);
+      } else if (!silent) {
+        setLoading(true);
       }
-      setOrders((json.orders ?? []) as AdminOrderItem[]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load orders.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, search]);
+      setError(null);
+      try {
+        const qs = buildAdminOrdersQueryParams({
+          status: statusFilter,
+          search: debouncedSearch,
+          limit: ORDERS_PAGE_SIZE,
+          offset: appendOffset,
+        });
+
+        const res = await fetch(`/api/admin/orders?${qs}`, {
+          cache: "no-store",
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json.error ?? "Failed to load orders.");
+        }
+        const incoming = (json.orders ?? []) as AdminOrderItem[];
+        setHasMore(Boolean(json.has_more));
+        if (appendOffset > 0) {
+          setOrders((prev) => {
+            const seen = new Set(prev.map((o) => o.id));
+            return [...prev, ...incoming.filter((o) => !seen.has(o.id))];
+          });
+        } else {
+          setOrders(incoming);
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load orders."
+          );
+        }
+      } finally {
+        inFlightRef.current = false;
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [statusFilter, debouncedSearch]
+  );
 
   useEffect(() => {
     void loadOrders();
   }, [loadOrders]);
+
+  useEffect(() => {
+    if (!autoRefresh || orders.length > ORDERS_PAGE_SIZE) return;
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadOrders({ silent: true });
+      }
+    }, 15_000);
+    return () => clearInterval(intervalId);
+  }, [autoRefresh, orders.length, loadOrders]);
 
   return (
     <div className="space-y-5">
@@ -131,14 +188,28 @@ export function OrdersClient() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadOrders()}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-        >
-          <RefreshCw className="size-3.5" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAutoRefresh((v) => !v)}
+            aria-pressed={autoRefresh}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition-colors ${
+              autoRefresh
+                ? "border-[#00A859]/30 bg-[#00A859]/10 text-[#008F4C]"
+                : "border-[#EAECEF] bg-white text-[#686B78]"
+            }`}
+          >
+            <span>Auto-refresh (15s): {autoRefresh ? "ON" : "OFF"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadOrders()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters & Search */}
@@ -160,12 +231,13 @@ export function OrdersClient() {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-64">
+        <div className="relative w-full shrink-0 sm:w-64">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#686B78]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search orders by order code"
             placeholder="Search order code..."
             className="h-9 w-full rounded-xl bg-[#F4F5F7] pl-9 pr-3 text-[12px] font-medium text-[#111827] placeholder:text-[#686B78] focus:outline-none focus:ring-2 focus:ring-[#00A859]/30"
           />
@@ -500,6 +572,20 @@ export function OrdersClient() {
           </div>
         )}
       </div>
+
+      {hasMore && !loading && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            disabled={loadingMore}
+            onClick={() => void loadOrders({ appendOffset: orders.length })}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white px-5 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7] disabled:opacity-50"
+          >
+            {loadingMore && <Loader2 className="size-3.5 animate-spin" />}
+            <span>{loadingMore ? "Loading..." : "Load More Orders"}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
