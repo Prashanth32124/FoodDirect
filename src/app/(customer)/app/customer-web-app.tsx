@@ -114,6 +114,7 @@ import {
   ACTIVE_BANNER_STATUSES,
   sanitizeTelHref,
 } from "@/lib/orders/privacy";
+import { computeCheckoutWalletState } from "@/lib/checkout-helpers";
 import {
   openAndVerifyPayuBoltCheckout,
   preloadPayuBoltSdk,
@@ -564,6 +565,14 @@ export function CustomerWebApp({
   const [quote, setQuote] = useState<ServerQuote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [payuRetrying, setPayuRetrying] = useState(false);
+  const [pendingPayuBoltRetry, setPendingPayuBoltRetry] = useState<{
+    boltPayload: PayuBoltPayload;
+    orderId: string;
+    paymentUrl: string | null;
+    attemptSig: string;
+  } | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [payuVerifying, setPayuVerifying] = useState(false);
@@ -1169,7 +1178,7 @@ export function CustomerWebApp({
             const hasCart = Boolean(loadSavedCart());
             if (hasCart) {
               openCheckout();
-              setQuoteError(
+              setPaymentError(
                 "Payment was not completed. Your cart is still saved — please try again."
               );
             } else {
@@ -1251,11 +1260,12 @@ export function CustomerWebApp({
     if (me && tab === "wallet") void loadWallet();
   }, [me, tab, loadOrders, loadWallet]);
 
-  // Preload PayU Checkout Plus (Bolt) SDK when checkout drawer opens
+  // Preload PayU Checkout Plus (Bolt) SDK and refresh wallet credits when checkout opens
   useEffect(() => {
     if (!checkoutOpen) return;
     void preloadPayuBoltSdk("https://jssdk.payu.in/bolt/bolt.min.js");
-  }, [checkoutOpen]);
+    void loadMe();
+  }, [checkoutOpen, loadMe]);
 
   // Global Escape key handler for inline modals (closes top-most open modal safely)
   useEffect(() => {
@@ -1890,13 +1900,45 @@ export function CustomerWebApp({
     [cartItems]
   );
 
-  const availableWalletPaise = me?.wallet.cached_balance_paise ?? 0;
-  const shouldUseWallet = useWallet && availableWalletPaise > 0;
-  const walletAppliedPaise =
-    quote && shouldUseWallet
-      ? Math.min(availableWalletPaise, quote.total_paise)
-      : 0;
-  const remainingUpiPaise = quote ? quote.total_paise - walletAppliedPaise : 0;
+  const {
+    availableWalletPaise,
+    showCreditToggle,
+    shouldUseWallet,
+    walletAppliedPaise,
+    remainingUpiPaise,
+  } = computeCheckoutWalletState({
+    cachedBalancePaise: me?.wallet.cached_balance_paise,
+    grandTotalPaise: quote?.total_paise,
+    useWallet,
+  });
+
+  const cartItemsSig = [...cartItems]
+    .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id))
+    .map((i) => `${i.menu_item_id}:${i.qty}`)
+    .join(",");
+  const checkoutPaymentSigRef = useRef<string | null>(null);
+
+  // Clear stale payment errors & Bolt retry state only when cart/location/credit choice changes
+  useEffect(() => {
+    const sig = `${cartRest?.id ?? ""}|${cartItemsSig}|${
+      activeDeliveryLat?.toFixed(5) ?? ""
+    },${activeDeliveryLng?.toFixed(5) ?? ""}|${shouldUseWallet ? "1" : "0"}`;
+    if (
+      checkoutPaymentSigRef.current !== null &&
+      checkoutPaymentSigRef.current !== sig
+    ) {
+      setPaymentError(null);
+      setPayuFallbackUrl(null);
+      setPendingPayuBoltRetry(null);
+    }
+    checkoutPaymentSigRef.current = sig;
+  }, [
+    cartRest?.id,
+    cartItemsSig,
+    activeDeliveryLat,
+    activeDeliveryLng,
+    shouldUseWallet,
+  ]);
 
   async function refreshActiveRestaurantAndFeed(restaurantId: string) {
     void loadRestaurants(activeBrowseLat, activeBrowseLng);
@@ -1920,6 +1962,104 @@ export function CustomerWebApp({
     }
   }
 
+  async function runPayuBoltAttempt(args: {
+    boltPayload: PayuBoltPayload;
+    orderId: string;
+    paymentUrl: string | null;
+    attemptSig: string;
+    forceReload?: boolean;
+  }) {
+    const { boltPayload, orderId, paymentUrl, attemptSig, forceReload } = args;
+    if (forceReload) {
+      await preloadPayuBoltSdk(boltPayload.sdkUrl, { forceReload: true });
+    }
+    const outcome = await openAndVerifyPayuBoltCheckout({
+      boltPayload,
+      orderId,
+      onVerifying: () => setPayuVerifying(true),
+    });
+    setPayuVerifying(false);
+
+    if (outcome.status === "verified") {
+      setCartItems([]);
+      setCartRest(null);
+      clearSavedCart();
+      checkoutIdempRef.current = null;
+      setSelectedRest(null);
+      setPayuFallbackUrl(null);
+      setPendingPayuBoltRetry(null);
+      setPaymentError(null);
+      setTab("orders");
+      await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+      setTrackingOrderId(orderId);
+      await loadOrderDetail(orderId);
+      return;
+    }
+
+    if (outcome.status === "cancelled" || outcome.status === "failed") {
+      const cancelRes = await fetch(
+        `/api/orders/${encodeURIComponent(orderId)}/cancel`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ unpaid_only: true }),
+        }
+      ).catch(() => null);
+      if (cancelRes?.status === 409) {
+        const cancelJson = (await cancelRes.json().catch(() => ({}))) as {
+          code?: string;
+        };
+        if (cancelJson.code === "ORDER_ALREADY_PAID") {
+          setCartItems([]);
+          setCartRest(null);
+          clearSavedCart();
+          checkoutIdempRef.current = null;
+          setSelectedRest(null);
+          setPayuFallbackUrl(null);
+          setPendingPayuBoltRetry(null);
+          setPaymentError(null);
+          setTab("orders");
+          await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+          setTrackingOrderId(orderId);
+          await loadOrderDetail(orderId);
+          return;
+        }
+      }
+      await Promise.all([loadMe(), loadWallet(), loadOrders()]);
+      checkoutIdempRef.current = null;
+      setPendingPayuBoltRetry(null);
+      setPayuFallbackUrl(null);
+      openCheckout();
+      setPaymentError(
+        outcome.status === "failed"
+          ? outcome.error
+          : "Payment cancelled — your cart is still saved."
+      );
+      return;
+    }
+
+    // Fallback (Bolt SDK blocked or init error): keep unpaid order ready for retry or hosted page
+    setPendingPayuBoltRetry({ boltPayload, orderId, paymentUrl, attemptSig });
+    setPayuFallbackUrl(paymentUrl);
+    openCheckout();
+    setPaymentError(outcome.error);
+  }
+
+  async function handleRetryPayuModal() {
+    if (!pendingPayuBoltRetry || payuRetrying) return;
+    setPayuRetrying(true);
+    setPaymentError(null);
+    setCheckoutOpen(false);
+    try {
+      await runPayuBoltAttempt({
+        ...pendingPayuBoltRetry,
+        forceReload: true,
+      });
+    } finally {
+      setPayuRetrying(false);
+    }
+  }
+
   async function handlePlaceOrder() {
     if (!cartRest || cartItems.length === 0 || !quote || placingRef.current) return;
     if (me && me.user.phone_verified === false) {
@@ -1928,7 +2068,7 @@ export function CustomerWebApp({
       return;
     }
     if (activeDeliveryLat === null || activeDeliveryLng === null || !addressValidationResult.valid) {
-      setQuoteError(
+      setPaymentError(
         !addressValidationResult.valid
           ? addressValidationResult.message
           : "Please set your delivery location before placing an order."
@@ -1936,9 +2076,28 @@ export function CustomerWebApp({
       return;
     }
 
+    const itemsSig = [...cartItems]
+      .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id))
+      .map((i) => `${i.menu_item_id}:${i.qty}`)
+      .join(",");
+    const attemptSig = `${cartRest.id}|${itemsSig}|${activeDeliveryLat.toFixed(
+      5
+    )},${activeDeliveryLng.toFixed(5)}|${shouldUseWallet ? "1" : "0"}`;
+
+    // If Bolt failed earlier for this exact order attempt, auto-fallback cleanly to hosted PayU page
+    if (
+      pendingPayuBoltRetry &&
+      pendingPayuBoltRetry.attemptSig === attemptSig &&
+      pendingPayuBoltRetry.paymentUrl
+    ) {
+      window.location.href = pendingPayuBoltRetry.paymentUrl;
+      return;
+    }
+
     placingRef.current = true;
     setPlacingOrder(true);
     setQuoteError(null);
+    setPaymentError(null);
     setCheckoutNotice(null);
 
     // Sync latest checkout address edits to header & user-scoped storage immediately
@@ -1951,13 +2110,6 @@ export function CustomerWebApp({
       addressDraft.location_source === "GPS"
     );
 
-    const itemsSig = [...cartItems]
-      .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id))
-      .map((i) => `${i.menu_item_id}:${i.qty}`)
-      .join(",");
-    const attemptSig = `${cartRest.id}|${itemsSig}|${activeDeliveryLat.toFixed(
-      5
-    )},${activeDeliveryLng.toFixed(5)}|${shouldUseWallet ? "1" : "0"}`;
     if (!checkoutIdempRef.current || checkoutIdempRef.current.sig !== attemptSig) {
       checkoutIdempRef.current = {
         sig: attemptSig,
@@ -2048,69 +2200,12 @@ export function CustomerWebApp({
 
         if (provider === "payu" && payuBolt) {
           setCheckoutOpen(false);
-          const outcome = await openAndVerifyPayuBoltCheckout({
+          await runPayuBoltAttempt({
             boltPayload: payuBolt,
             orderId,
-            onVerifying: () => setPayuVerifying(true),
+            paymentUrl,
+            attemptSig,
           });
-          setPayuVerifying(false);
-
-          if (outcome.status === "verified") {
-            setCartItems([]);
-            setCartRest(null);
-            clearSavedCart();
-            checkoutIdempRef.current = null;
-            setSelectedRest(null);
-            setPayuFallbackUrl(null);
-            setTab("orders");
-            await Promise.all([loadMe(), loadOrders(), loadWallet()]);
-            setTrackingOrderId(orderId);
-            await loadOrderDetail(orderId);
-            return;
-          }
-
-          if (outcome.status === "cancelled" || outcome.status === "failed") {
-            const cancelRes = await fetch(
-              `/api/orders/${encodeURIComponent(orderId)}/cancel`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ unpaid_only: true }),
-              }
-            ).catch(() => null);
-            if (cancelRes?.status === 409) {
-              const cancelJson = (await cancelRes.json().catch(() => ({}))) as {
-                code?: string;
-              };
-              if (cancelJson.code === "ORDER_ALREADY_PAID") {
-                setCartItems([]);
-                setCartRest(null);
-                clearSavedCart();
-                checkoutIdempRef.current = null;
-                setSelectedRest(null);
-                setTab("orders");
-                await Promise.all([loadMe(), loadOrders(), loadWallet()]);
-                setTrackingOrderId(orderId);
-                await loadOrderDetail(orderId);
-                return;
-              }
-            }
-            await Promise.all([loadMe(), loadWallet(), loadOrders()]);
-            checkoutIdempRef.current = null;
-            openCheckout();
-            setPayuFallbackUrl(paymentUrl);
-            setQuoteError(
-              outcome.status === "failed"
-                ? outcome.error
-                : "Payment cancelled — your cart is still saved."
-            );
-            return;
-          }
-
-          // Fallback (Bolt SDK blocked or init error): keep cart & offer hosted page button
-          openCheckout();
-          setPayuFallbackUrl(paymentUrl);
-          setQuoteError(outcome.error);
           return;
         }
 
@@ -2128,7 +2223,7 @@ export function CustomerWebApp({
             (json.payment.upi_payable_paise as number);
 
           if (!rzpOrderId || !rzpKeyId) {
-            setQuoteError("Razorpay checkout keys are not configured.");
+            setPaymentError("Razorpay checkout keys are not configured.");
             return;
           }
 
@@ -2165,7 +2260,7 @@ export function CustomerWebApp({
           await Promise.all([loadMe(), loadWallet(), loadOrders()]);
           checkoutIdempRef.current = null;
           openCheckout();
-          setQuoteError(
+          setPaymentError(
             outcome.status === "failed"
               ? outcome.error
               : "Payment cancelled — your cart is still saved."
@@ -2194,7 +2289,7 @@ export function CustomerWebApp({
           }).catch(() => undefined);
           await Promise.all([loadMe(), loadWallet(), loadOrders()]);
           checkoutIdempRef.current = null;
-          setQuoteError(
+          setPaymentError(
             "Payment window could not be opened. Your cart is still saved — please try again."
           );
         }
@@ -2210,7 +2305,7 @@ export function CustomerWebApp({
         await loadOrderDetail(orderId);
       }
     } catch (err) {
-      setQuoteError(
+      setPaymentError(
         err instanceof Error ? err.message : "Could not place order."
       );
     } finally {
@@ -2246,13 +2341,13 @@ export function CustomerWebApp({
       } else {
         checkoutIdempRef.current = null;
         await Promise.all([loadMe(), loadOrders(), loadWallet()]);
-        setQuoteError(
+        setPaymentError(
           "Mock UPI failed — any applied refund credits were released back."
         );
         openCheckout();
       }
     } catch (err) {
-      setQuoteError(
+      setPaymentError(
         err instanceof Error ? err.message : "Mock payment error."
       );
     } finally {
@@ -4563,7 +4658,7 @@ export function CustomerWebApp({
                             All prices inclusive of applicable taxes.
                           </p>
 
-                          {availableWalletPaise > 0 && (
+                          {showCreditToggle && (
                             <label className="mt-2 flex cursor-pointer items-center justify-between rounded-xl border border-[#EAECEF] bg-white p-2.5 text-[12px]">
                               <span className="flex items-center gap-2 font-bold text-[#111827] tabular-nums">
                                 <input
@@ -4607,6 +4702,29 @@ export function CustomerWebApp({
                               Retry Quote
                             </button>
                           )}
+                      </div>
+                    )}
+
+                    {paymentError && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-medium text-[#D32F2F]">
+                        <span className="min-w-0 flex-1">{paymentError}</span>
+                        {pendingPayuBoltRetry && (
+                          <button
+                            type="button"
+                            disabled={payuRetrying}
+                            onClick={() => void handleRetryPayuModal()}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 py-1 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/10 disabled:opacity-60"
+                          >
+                            {payuRetrying ? (
+                              <>
+                                <Loader2 className="size-3 animate-spin" />
+                                Retrying...
+                              </>
+                            ) : (
+                              "Retry PayU Modal"
+                            )}
+                          </button>
+                        )}
                       </div>
                     )}
 
