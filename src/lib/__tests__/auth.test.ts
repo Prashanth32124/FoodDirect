@@ -157,10 +157,8 @@ describe("getAuthenticatedUser phone-first profile sync", () => {
     expect(user?.role).toBe("merchant");
     expect(user?.phone).toBe("+919000000004");
     expect(mockUsersTable).toHaveLength(4);
-    expect(walletUpsertMock).toHaveBeenCalledWith(
-      { user_id: "44444444-4444-4444-8444-444444444444" },
-      { onConflict: "user_id", ignoreDuplicates: true }
-    );
+    // Existing users skip redundant wallet_accounts write UPSERT on every read
+    expect(walletUpsertMock).not.toHaveBeenCalled();
   });
 
   it("resolves Supabase Phone OTP 919000000003 to canonical seeded driver", async () => {

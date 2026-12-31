@@ -580,6 +580,7 @@ export async function POST(request: Request) {
         customerId: user.id,
         customerPhone: user.phone,
         customerName: user.full_name,
+        customerEmail: user.email,
         returnUrl,
         notifyUrl,
       });
@@ -651,6 +652,7 @@ export async function POST(request: Request) {
           payment_session_id: session.payment_session_id,
           payment_url: session.payment_url,
           upi_payable_paise: upiPaidPaise,
+          ...(session.payu_bolt ? { payu_bolt: session.payu_bolt } : {}),
           ...(session.razorpay_order_id
             ? {
                 razorpay_order_id: session.razorpay_order_id,

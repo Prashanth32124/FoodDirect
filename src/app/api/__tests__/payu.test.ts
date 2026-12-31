@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as verifyPaymentPost } from "@/app/api/orders/[id]/verify-payment/route";
 import { POST as payuCallbackPost } from "@/app/api/payments/payu/callback/route";
 import { POST as payuWebhookPost } from "@/app/api/webhooks/payu/route";
+import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
 import {
   buildPayuCheckoutParams,
   buildPayuTxnId,
@@ -265,6 +267,7 @@ describe("PayU India Hosted Checkout", () => {
       mode: "test",
       paymentUrl: "https://test.payu.in/_payment",
       verifyUrl: "https://test.payu.in/merchant/postservice?form=2",
+      sdkUrl: "https://jssdk-uat.payu.in/bolt/bolt.min.js",
     });
 
     process.env.PAYU_MODE = "live";
@@ -273,6 +276,7 @@ describe("PayU India Hosted Checkout", () => {
       mode: "live",
       paymentUrl: "https://secure.payu.in/_payment",
       verifyUrl: "https://info.payu.in/merchant/postservice?form=2",
+      sdkUrl: "https://jssdk.payu.in/bolt/bolt.min.js",
     });
 
     process.env.PAYMENT_GATEWAY = "payu";
@@ -321,6 +325,7 @@ describe("PayU India Hosted Checkout", () => {
       mode: "live",
       paymentUrl: "https://secure.payu.in/_payment",
       verifyUrl: "https://info.payu.in/merchant/postservice?form=2",
+      sdkUrl: "https://jssdk.payu.in/bolt/bolt.min.js",
     });
   });
 
@@ -608,5 +613,166 @@ describe("PayU India Hosted Checkout", () => {
       .update(independentStr, "utf8")
       .digest("hex");
     expect(params.hash).toBe(independentHash);
+  });
+
+  it("returns PayU Bolt sdkUrl (live vs test) and payu_bolt payload with zero salt exposure", async () => {
+    process.env.PAYMENT_GATEWAY = "payu";
+    process.env.PAYU_MODE = "live";
+    process.env.PAYU_MERCHANT_KEY = TEST_KEY;
+    process.env.PAYU_MERCHANT_SALT = TEST_SALT;
+
+    const liveParams = buildPayuCheckoutParams({
+      txnid: TXN_ID,
+      amountPaise: 19550,
+      productinfo: "Food Direct Order FD-TEST01",
+      firstname: "Prashanth",
+      email: "user@example.com",
+      phone: "9876543210",
+      baseUrl: "https://food-direct-rosy.vercel.app",
+      orderId: ORDER_ID,
+      purpose: "order_checkout",
+    });
+    expect(liveParams.sdkUrl).toBe("https://jssdk.payu.in/bolt/bolt.min.js");
+    expect(JSON.stringify(liveParams)).not.toContain(TEST_SALT);
+
+    const liveSession = await createEscrowCheckoutSession({
+      orderId: ORDER_ID,
+      orderCode: "FD-TEST01",
+      amountPaise: 19550,
+      customerId: CUSTOMER_ID,
+      customerPhone: "+919876543210",
+      customerName: "Prashanth",
+      customerEmail: "user@example.com",
+      returnUrl: "https://food-direct-rosy.vercel.app/app?payment_order_id=1",
+    });
+    expect(liveSession.provider).toBe("payu");
+    expect(liveSession.payment_url).toContain("/pay/payu/");
+    expect(liveSession.payu_bolt?.sdkUrl).toBe(
+      "https://jssdk.payu.in/bolt/bolt.min.js"
+    );
+    expect(liveSession.payu_bolt?.hash).toBe(
+      generatePayuRequestHash(
+        {
+          key: liveSession.payu_bolt!.key,
+          txnid: liveSession.payu_bolt!.txnid,
+          amount: liveSession.payu_bolt!.amount,
+          productinfo: liveSession.payu_bolt!.productinfo,
+          firstname: liveSession.payu_bolt!.firstname,
+          email: liveSession.payu_bolt!.email,
+          udf1: liveSession.payu_bolt!.udf1,
+          udf2: liveSession.payu_bolt!.udf2,
+          udf3: liveSession.payu_bolt!.udf3,
+          udf4: liveSession.payu_bolt!.udf4,
+          udf5: liveSession.payu_bolt!.udf5,
+        },
+        TEST_SALT
+      )
+    );
+    expect(JSON.stringify(liveSession)).not.toContain(TEST_SALT);
+
+    process.env.PAYU_MODE = "test";
+    const testParams = buildPayuCheckoutParams({
+      txnid: TXN_ID,
+      amountPaise: 19550,
+      productinfo: "Food Direct Order FD-TEST01",
+      firstname: "Prashanth",
+      email: "user@example.com",
+      phone: "9876543210",
+      baseUrl: "https://food-direct-rosy.vercel.app",
+      orderId: ORDER_ID,
+      purpose: "order_checkout",
+    });
+    expect(testParams.sdkUrl).toBe("https://jssdk-uat.payu.in/bolt/bolt.min.js");
+  });
+
+  it("verify-payment rejects tampered Bolt payu_response.hash (400) and settles valid hash after S2S check", async () => {
+    const devCustomer = DEV_SEED_USERS.customer;
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
+    vi.stubEnv("DEV_AUTH_SECRET", "payu-verify-test-secret-1234567890");
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    db.orders.set(ORDER_ID, {
+      ...db.orders.get(ORDER_ID)!,
+      id: ORDER_ID,
+      customer_id: devCustomer.id,
+      status: "CREATED",
+    });
+
+    const token = await signDevSessionToken(devCustomer);
+    const baseFields = {
+      key: TEST_KEY,
+      txnid: TXN_ID,
+      amount: "195.50",
+      productinfo: "Food Direct Order FD-TEST01",
+      firstname: "Prashanth",
+      email: "user@example.com",
+      status: "success",
+      udf1: ORDER_ID,
+      udf2: "order_checkout",
+    };
+
+    // 1. Tampered hash -> 400 INVALID_SIGNATURE (zero DB change)
+    const badRes = await verifyPaymentPost(
+      new Request(`https://food-direct-rosy.vercel.app/api/orders/${ORDER_ID}/verify-payment`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          payu_response: { ...baseFields, hash: "f".repeat(128) },
+        }),
+      }),
+      { params: Promise.resolve({ id: ORDER_ID }) }
+    );
+    expect(badRes.status).toBe(400);
+    const badJson = (await badRes.json()) as { code?: string };
+    expect(badJson.code).toBe("INVALID_SIGNATURE");
+    expect(db.orders.get(ORDER_ID)?.status).toBe("CREATED");
+
+    // 2. Valid reverse hash + PayU S2S verify_payment confirmation -> 200 PAID_ESCROW
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          transaction_details: {
+            [TXN_ID]: {
+              txnid: TXN_ID,
+              mihpayid: "403993715500001234",
+              status: "success",
+              amt: "195.50",
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    const validHash = generatePayuResponseHash(baseFields, TEST_SALT);
+    const okRes = await verifyPaymentPost(
+      new Request(`https://food-direct-rosy.vercel.app/api/orders/${ORDER_ID}/verify-payment`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          payu_response: {
+            ...baseFields,
+            mihpayid: "403993715500001234",
+            hash: validHash,
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: ORDER_ID }) }
+    );
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as { paid?: boolean; status?: string };
+    expect(okJson.paid).toBe(true);
+    expect(okJson.status).toBe("PAID_ESCROW");
+    expect(db.orders.get(ORDER_ID)?.pg_payment_id).toBe("403993715500001234");
+    vi.unstubAllEnvs();
   });
 });

@@ -64,6 +64,31 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
+    const shouldFetchDriverLocation = Boolean(
+      order.driver_id && LIVE_TRACKING_STATUSES.has(order.status as OrderStatus)
+    );
+
+    const [driverProfileRes, signedPhotos] = await Promise.all([
+      shouldFetchDriverLocation
+        ? admin
+            .from("driver_profiles")
+            .select(
+              "current_lat, current_lng, current_heading, location_updated_at, last_ping_at"
+            )
+            .eq("user_id", order.driver_id as string)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      signOrderEvidencePhotos(admin, {
+        pickup_bill_photo_url:
+          (order.pickup_bill_photo_url as string | null | undefined) ?? null,
+        handover_photo_url:
+          (order.handover_photo_url as string | null | undefined) ?? null,
+        dispute_open_bag_photo_url:
+          (order.dispute_open_bag_photo_url as string | null | undefined) ??
+          null,
+      }),
+    ]);
+
     let driver_location: {
       lat: number;
       lng: number;
@@ -72,54 +97,33 @@ export async function GET(request: Request, context: RouteContext) {
       is_stale: boolean;
     } | null = null;
 
+    const driverProfile = driverProfileRes.data;
     if (
-      order.driver_id &&
-      LIVE_TRACKING_STATUSES.has(order.status as OrderStatus)
+      driverProfile &&
+      typeof driverProfile.current_lat === "number" &&
+      typeof driverProfile.current_lng === "number"
     ) {
-      const { data: driverProfile } = await admin
-        .from("driver_profiles")
-        .select(
-          "current_lat, current_lng, current_heading, location_updated_at, last_ping_at"
-        )
-        .eq("user_id", order.driver_id as string)
-        .maybeSingle();
+      const updatedAt =
+        (driverProfile.location_updated_at as string | null) ??
+        (driverProfile.last_ping_at as string | null) ??
+        null;
+      const updatedMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
+      const isStale =
+        !updatedAt ||
+        Number.isNaN(updatedMs) ||
+        Date.now() - updatedMs > STALE_GPS_MS;
 
-      if (
-        driverProfile &&
-        typeof driverProfile.current_lat === "number" &&
-        typeof driverProfile.current_lng === "number"
-      ) {
-        const updatedAt =
-          (driverProfile.location_updated_at as string | null) ??
-          (driverProfile.last_ping_at as string | null) ??
-          null;
-        const updatedMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
-        const isStale =
-          !updatedAt ||
-          Number.isNaN(updatedMs) ||
-          Date.now() - updatedMs > STALE_GPS_MS;
-
-        driver_location = {
-          lat: driverProfile.current_lat,
-          lng: driverProfile.current_lng,
-          heading:
-            typeof driverProfile.current_heading === "number"
-              ? driverProfile.current_heading
-              : null,
-          updated_at: updatedAt,
-          is_stale: isStale,
-        };
-      }
+      driver_location = {
+        lat: driverProfile.current_lat,
+        lng: driverProfile.current_lng,
+        heading:
+          typeof driverProfile.current_heading === "number"
+            ? driverProfile.current_heading
+            : null,
+        updated_at: updatedAt,
+        is_stale: isStale,
+      };
     }
-
-    const signedPhotos = await signOrderEvidencePhotos(admin, {
-      pickup_bill_photo_url:
-        (order.pickup_bill_photo_url as string | null | undefined) ?? null,
-      handover_photo_url:
-        (order.handover_photo_url as string | null | undefined) ?? null,
-      dispute_open_bag_photo_url:
-        (order.dispute_open_bag_photo_url as string | null | undefined) ?? null,
-    });
 
     return NextResponse.json({
       order_id: order.id as string,

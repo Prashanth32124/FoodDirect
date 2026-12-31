@@ -3,9 +3,11 @@ import "server-only";
 import crypto from "node:crypto";
 import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
 import {
+  buildPayuCheckoutParams,
   buildPayuTxnId,
   getPayuCredentials,
   PaymentGatewayConfigError,
+  type PayuCheckoutFormParams,
   verifyPayuTransaction,
 } from "@/lib/payments/payu";
 
@@ -21,6 +23,7 @@ export interface CheckoutSessionParams {
   customerId: string;
   customerPhone: string;
   customerName?: string | null;
+  customerEmail?: string | null;
   returnUrl?: string;
   notifyUrl?: string;
   purpose?: "order_checkout" | "wallet_topup";
@@ -33,6 +36,7 @@ export interface CheckoutSessionResult {
   payment_session_id: string;
   payment_url: string | null;
   cf_order_id?: string | null;
+  payu_bolt?: PayuCheckoutFormParams;
   razorpay_order_id?: string | null;
   razorpay_key_id?: string | null;
   amount_paise?: number;
@@ -45,6 +49,7 @@ export interface WalletTopupSessionParams {
   customerId: string;
   customerPhone: string;
   customerName?: string | null;
+  customerEmail?: string | null;
   returnUrl?: string;
   notifyUrl?: string;
 }
@@ -539,6 +544,21 @@ export async function createEscrowCheckoutSession(
       ? new URL(params.returnUrl).origin
       : getAppBaseUrl();
     const paymentUrl = `${baseOrigin}/pay/payu/${encodeURIComponent(txnid)}`;
+    const purpose = params.purpose ?? "order_checkout";
+    const payuBolt = buildPayuCheckoutParams({
+      txnid,
+      amountPaise: params.amountPaise,
+      productinfo:
+        purpose === "wallet_topup"
+          ? `Food Direct Top-Up ${params.orderId.slice(0, 14)}`
+          : `Food Direct Order ${params.orderCode}`,
+      firstname: params.customerName?.trim() || "Customer",
+      email: params.customerEmail ?? null,
+      phone: params.customerPhone,
+      baseUrl: baseOrigin,
+      orderId: purpose === "wallet_topup" ? (params.walletTopupId ?? params.orderId) : params.orderId,
+      purpose,
+    });
 
     return {
       mode,
@@ -546,6 +566,7 @@ export async function createEscrowCheckoutSession(
       payment_session_id: txnid,
       payment_url: paymentUrl,
       cf_order_id: txnid,
+      payu_bolt: payuBolt,
       amount_paise: params.amountPaise,
       currency: "INR",
     };
@@ -686,6 +707,7 @@ export async function createWalletTopupSession(
     customerId: params.customerId,
     customerPhone: params.customerPhone,
     customerName: params.customerName,
+    customerEmail: params.customerEmail,
     returnUrl: params.returnUrl,
     notifyUrl: params.notifyUrl,
     purpose: "wallet_topup",

@@ -32,6 +32,32 @@ import type {
 export const USER_PROFILE_SELECT =
   "id, phone, email, full_name, role, is_active, phone_verified, phone_verified_at, driver_status, driver_rejection_reason, merchant_status, merchant_rejection_reason, admin_role";
 
+const ADMIN_INVITE_MISS_TTL_MS = 60_000;
+const ADMIN_INVITE_MISS_MAX_ENTRIES = 500;
+const adminInviteMissCache = new Map<string, number>();
+
+export function resetAdminInviteCache(): void {
+  adminInviteMissCache.clear();
+}
+
+function isCachedAdminInviteMiss(email: string): boolean {
+  const expiresAt = adminInviteMissCache.get(email);
+  if (expiresAt === undefined) return false;
+  if (Date.now() > expiresAt) {
+    adminInviteMissCache.delete(email);
+    return false;
+  }
+  return true;
+}
+
+function recordAdminInviteMiss(email: string): void {
+  if (adminInviteMissCache.size >= ADMIN_INVITE_MISS_MAX_ENTRIES) {
+    const oldestKey = adminInviteMissCache.keys().next().value;
+    if (oldestKey) adminInviteMissCache.delete(oldestKey);
+  }
+  adminInviteMissCache.set(email, Date.now() + ADMIN_INVITE_MISS_TTL_MS);
+}
+
 export interface AuthenticatedUser {
   id: string;
   phone: string;
@@ -286,6 +312,7 @@ export async function ensureSupabaseUserProfile(authUser: {
   }
 
   // 4. Provision brand-new user as default `customer` with NOT_APPLIED partner statuses
+  let wasProvisioned = false;
   if (!profile) {
     const hasRealPhone = Boolean(authUser.phone?.trim());
     const canonicalPhone = hasRealPhone
@@ -317,6 +344,7 @@ export async function ensureSupabaseUserProfile(authUser: {
     }
 
     profile = inserted as ProfileRow;
+    wasProvisioned = true;
   }
 
   // 5. Verified email promotion (Super Admin env + pre-invited pending ADMINs)
@@ -357,54 +385,70 @@ export async function ensureSupabaseUserProfile(authUser: {
         }
       }
     } else if (!profile.admin_role) {
-      try {
-        const { data: pendingInvite } = await admin
-          .from("admin_invites")
-          .select("id, email, admin_role, status")
-          .eq("email", normalizedEmail)
-          .eq("status", "PENDING")
-          .maybeSingle();
-
-        if (pendingInvite) {
-          const { data: promoted } = await admin
-            .from("users")
-            .update({
-              email: normalizedEmail,
-              role: "admin",
-              admin_role: "ADMIN",
-            })
-            .eq("id", profile.id)
-            .select(USER_PROFILE_SELECT)
-            .single();
-
-          await admin
+      if (!isCachedAdminInviteMiss(normalizedEmail)) {
+        try {
+          const { data: pendingInvite } = await admin
             .from("admin_invites")
-            .update({
-              status: "ACCEPTED",
-              accepted_user_id: profile.id,
-              accepted_at: nowIso,
-            })
-            .eq("id", pendingInvite.id as string);
+            .select("id, email, admin_role, status")
+            .eq("email", normalizedEmail)
+            .eq("status", "PENDING")
+            .maybeSingle();
 
-          if (promoted) {
-            profile = promoted as ProfileRow;
+          if (pendingInvite) {
+            adminInviteMissCache.delete(normalizedEmail);
+            const { data: promoted } = await admin
+              .from("users")
+              .update({
+                email: normalizedEmail,
+                role: "admin",
+                admin_role: "ADMIN",
+              })
+              .eq("id", profile.id)
+              .select(USER_PROFILE_SELECT)
+              .single();
+
+            await admin
+              .from("admin_invites")
+              .update({
+                status: "ACCEPTED",
+                accepted_user_id: profile.id,
+                accepted_at: nowIso,
+              })
+              .eq("id", pendingInvite.id as string);
+
+            if (promoted) {
+              profile = promoted as ProfileRow;
+            } else {
+              profile = {
+                ...profile,
+                email: normalizedEmail,
+                role: "admin",
+                admin_role: "ADMIN",
+              };
+            }
           } else {
-            profile = {
-              ...profile,
-              email: normalizedEmail,
-              role: "admin",
-              admin_role: "ADMIN",
-            };
+            recordAdminInviteMiss(normalizedEmail);
+            if (profile.email !== normalizedEmail) {
+              await admin
+                .from("users")
+                .update({ email: normalizedEmail })
+                .eq("id", profile.id);
+              profile = { ...profile, email: normalizedEmail };
+            }
           }
-        } else if (profile.email !== normalizedEmail) {
+        } catch {
+          // Ignore if admin_invites table is absent in legacy mock DBs
+        }
+      } else if (profile.email !== normalizedEmail) {
+        try {
           await admin
             .from("users")
             .update({ email: normalizedEmail })
             .eq("id", profile.id);
           profile = { ...profile, email: normalizedEmail };
+        } catch {
+          // Best-effort email sync
         }
-      } catch {
-        // Ignore if admin_invites table is absent in legacy mock DBs
       }
     } else if (profile.email !== normalizedEmail) {
       try {
@@ -419,8 +463,9 @@ export async function ensureSupabaseUserProfile(authUser: {
     }
   }
 
-  // Ensure wallet_accounts row exists (safe idempotent upsert) only for active users
-  if (profile.is_active) {
+  // Ensure wallet_accounts row exists ONLY when provisioning a brand-new active user
+  // (avoids a serial write UPSERT on every authenticated GET request)
+  if (wasProvisioned && profile.is_active) {
     await admin
       .from("wallet_accounts")
       .upsert(
@@ -449,17 +494,20 @@ export async function getWalletSummaryForUser(userId: string): Promise<WalletSum
   }
 
   const admin = createAdminClient();
-  await admin
-    .from("wallet_accounts")
-    .upsert({ user_id: userId }, { onConflict: "user_id", ignoreDuplicates: true });
-
   const { data, error } = await admin
     .from("wallet_accounts")
     .select("cached_balance_paise, held_balance_paise")
     .eq("user_id", userId)
     .maybeSingle();
 
-  if (error || !data) {
+  if (error) {
+    return { cached_balance_paise: 0, held_balance_paise: 0 };
+  }
+
+  if (!data) {
+    await admin
+      .from("wallet_accounts")
+      .upsert({ user_id: userId }, { onConflict: "user_id", ignoreDuplicates: true });
     return { cached_balance_paise: 0, held_balance_paise: 0 };
   }
 

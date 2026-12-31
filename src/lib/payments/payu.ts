@@ -19,6 +19,7 @@ export interface PayuEndpoints {
   mode: PayuMode;
   paymentUrl: string;
   verifyUrl: string;
+  sdkUrl: string;
 }
 
 export interface PayuCredentials {
@@ -63,6 +64,7 @@ export interface PayuResponseHashInput {
 
 export interface PayuCheckoutFormParams {
   actionUrl: string;
+  sdkUrl: string;
   mode: PayuMode;
   key: string;
   txnid: string;
@@ -145,12 +147,14 @@ export function getPayuEndpoints(mode: PayuMode = getPayuMode()): PayuEndpoints 
       mode: "live",
       paymentUrl: "https://secure.payu.in/_payment",
       verifyUrl: "https://info.payu.in/merchant/postservice?form=2",
+      sdkUrl: "https://jssdk.payu.in/bolt/bolt.min.js",
     };
   }
   return {
     mode: "test",
     paymentUrl: "https://test.payu.in/_payment",
     verifyUrl: "https://test.payu.in/merchant/postservice?form=2",
+    sdkUrl: "https://jssdk-uat.payu.in/bolt/bolt.min.js",
   };
 }
 
@@ -341,6 +345,7 @@ export function buildPayuCheckoutParams(params: {
 
   return {
     actionUrl: endpoints.paymentUrl,
+    sdkUrl: endpoints.sdkUrl,
     mode: endpoints.mode,
     key,
     txnid,

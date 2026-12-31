@@ -82,28 +82,6 @@ export async function GET(request: Request) {
     }
     const restaurantIds = [...new Set(orderList.map((o) => o.restaurant_id))];
     const orderIds = orderList.map((o) => o.id);
-
-    const restaurantMap = new Map<
-      string,
-      { id: string; name: string; area: string; lat?: number; lng?: number }
-    >();
-    if (restaurantIds.length > 0) {
-      const { data: rests } = await admin
-        .from("restaurants")
-        .select("id, name, area, lat, lng")
-        .in("id", restaurantIds);
-
-      for (const r of (rests ?? []) as {
-        id: string;
-        name: string;
-        area: string;
-        lat?: number;
-        lng?: number;
-      }[]) {
-        restaurantMap.set(r.id, r);
-      }
-    }
-
     const activeDriverIds = [
       ...new Set(
         orderList
@@ -120,55 +98,82 @@ export async function GET(request: Request) {
       ),
     ];
 
-    const driverContactMap = new Map<
-      string,
-      { full_name: string | null; phone: string | null }
-    >();
-    if (activeDriverIds.length > 0) {
-      const { data: driverUsers } = await admin
-        .from("users")
-        .select("id, full_name, phone")
-        .in("id", activeDriverIds);
-
-      for (const du of (driverUsers ?? []) as Array<{
-        id: string;
-        full_name: string | null;
-        phone: string | null;
-      }>) {
-        driverContactMap.set(du.id, {
-          full_name: du.full_name ?? null,
-          phone: du.phone ?? null,
-        });
-      }
-    }
-
-    const itemCounts = new Map<string, number>();
-    if (orderIds.length > 0) {
-      const { data: itemRows } = await admin
-        .from("order_items")
-        .select("order_id, qty")
-        .in("order_id", orderIds);
-
-      for (const row of (itemRows ?? []) as { order_id: string; qty: number }[]) {
-        itemCounts.set(row.order_id, (itemCounts.get(row.order_id) ?? 0) + row.qty);
-      }
-    }
-
     // STRICT SECURITY RULE: Only query/return OTPs for orders explicitly unlocked via Path 1 or Path 2
     const unlockedOtpIds = orderList
       .filter((o) => canRevealDeliveryOtpToCustomer(o, user.id))
       .map((o) => o.id);
 
-    const otpMap = new Map<string, string>();
-    if (unlockedOtpIds.length > 0) {
-      const { data: otpRows } = await admin
-        .from("order_delivery_otps")
-        .select("order_id, otp_code")
-        .in("order_id", unlockedOtpIds);
+    const [restsRes, driverUsersRes, itemRowsRes, otpRowsRes] =
+      await Promise.all([
+        restaurantIds.length > 0
+          ? admin
+              .from("restaurants")
+              .select("id, name, area, lat, lng")
+              .in("id", restaurantIds)
+          : Promise.resolve({ data: null }),
+        activeDriverIds.length > 0
+          ? admin
+              .from("users")
+              .select("id, full_name, phone")
+              .in("id", activeDriverIds)
+          : Promise.resolve({ data: null }),
+        orderIds.length > 0
+          ? admin
+              .from("order_items")
+              .select("order_id, qty")
+              .in("order_id", orderIds)
+          : Promise.resolve({ data: null }),
+        unlockedOtpIds.length > 0
+          ? admin
+              .from("order_delivery_otps")
+              .select("order_id, otp_code")
+              .in("order_id", unlockedOtpIds)
+          : Promise.resolve({ data: null }),
+      ]);
 
-      for (const row of (otpRows ?? []) as { order_id: string; otp_code: string }[]) {
-        otpMap.set(row.order_id, row.otp_code);
-      }
+    const restaurantMap = new Map<
+      string,
+      { id: string; name: string; area: string; lat?: number; lng?: number }
+    >();
+    for (const r of (restsRes.data ?? []) as {
+      id: string;
+      name: string;
+      area: string;
+      lat?: number;
+      lng?: number;
+    }[]) {
+      restaurantMap.set(r.id, r);
+    }
+
+    const driverContactMap = new Map<
+      string,
+      { full_name: string | null; phone: string | null }
+    >();
+    for (const du of (driverUsersRes.data ?? []) as Array<{
+      id: string;
+      full_name: string | null;
+      phone: string | null;
+    }>) {
+      driverContactMap.set(du.id, {
+        full_name: du.full_name ?? null,
+        phone: du.phone ?? null,
+      });
+    }
+
+    const itemCounts = new Map<string, number>();
+    for (const row of (itemRowsRes.data ?? []) as {
+      order_id: string;
+      qty: number;
+    }[]) {
+      itemCounts.set(row.order_id, (itemCounts.get(row.order_id) ?? 0) + row.qty);
+    }
+
+    const otpMap = new Map<string, string>();
+    for (const row of (otpRowsRes.data ?? []) as {
+      order_id: string;
+      otp_code: string;
+    }[]) {
+      otpMap.set(row.order_id, row.otp_code);
     }
 
     const signedOrders = await Promise.all(

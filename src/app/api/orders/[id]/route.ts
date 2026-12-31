@@ -121,7 +121,48 @@ export async function GET(request: Request, context: RouteContext) {
       }
     }
 
-    const [{ data: items }, { data: restaurant }] = await Promise.all([
+    // Strictly expose live driver coordinates ONLY when:
+    // 1. Caller owns the order or is admin (verified above)
+    // 2. A driver is assigned
+    // 3. Order is in an active pre-delivery tracking status
+    const shouldFetchDriverLocation = Boolean(
+      order.driver_id && LIVE_TRACKING_STATUSES.has(order.status)
+    );
+    // STRICT SECURITY RULE: withhold delivery_otp until otp_unlocked_at is set via Path 1 or Path 2
+    const showOtp = canRevealDeliveryOtpToCustomer(order, user.id);
+    // Privacy gate: expose driver contact ONLY to the owning customer during active driver states
+    const shouldFetchDriverContact = Boolean(
+      order.driver_id &&
+        canExposeDriverContactToCustomer(
+          order.status,
+          order.customer_id === user.id,
+          true
+        )
+    );
+
+    const safeTicketQuery = async (table: "refund_tickets" | "support_tickets") => {
+      try {
+        const { data } = await admin
+          .from(table)
+          .select("*")
+          .eq("order_id", order.id)
+          .order("created_at", { ascending: false });
+        return data ?? [];
+      } catch {
+        // Optional in legacy mocked unit tests
+        return [];
+      }
+    };
+
+    const [
+      { data: items },
+      { data: restaurant },
+      driverProfileRes,
+      otpRowRes,
+      refundTickets,
+      supportTickets,
+      driverUserRes,
+    ] = await Promise.all([
       admin
         .from("order_items")
         .select(
@@ -133,12 +174,33 @@ export async function GET(request: Request, context: RouteContext) {
         .select("id, name, area, address, lat, lng")
         .eq("id", order.restaurant_id)
         .maybeSingle(),
+      shouldFetchDriverLocation
+        ? admin
+            .from("driver_profiles")
+            .select(
+              "current_lat, current_lng, current_heading, location_updated_at, last_ping_at"
+            )
+            .eq("user_id", order.driver_id as string)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      showOtp
+        ? admin
+            .from("order_delivery_otps")
+            .select("otp_code, otp_type")
+            .eq("order_id", order.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      safeTicketQuery("refund_tickets"),
+      safeTicketQuery("support_tickets"),
+      shouldFetchDriverContact
+        ? admin
+            .from("users")
+            .select("full_name, phone")
+            .eq("id", order.driver_id as string)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
     ]);
 
-    // Strictly expose live driver coordinates ONLY when:
-    // 1. Caller owns the order or is admin (verified above)
-    // 2. A driver is assigned
-    // 3. Order is in an active pre-delivery tracking status
     let driver_location: {
       lat: number;
       lng: number;
@@ -147,103 +209,49 @@ export async function GET(request: Request, context: RouteContext) {
       is_stale: boolean;
     } | null = null;
 
-    if (order.driver_id && LIVE_TRACKING_STATUSES.has(order.status)) {
-      const { data: driverProfile } = await admin
-        .from("driver_profiles")
-        .select(
-          "current_lat, current_lng, current_heading, location_updated_at, last_ping_at"
-        )
-        .eq("user_id", order.driver_id)
-        .maybeSingle();
-
-      if (
-        driverProfile &&
-        typeof driverProfile.current_lat === "number" &&
-        typeof driverProfile.current_lng === "number"
-      ) {
-        const updatedAt =
-          (driverProfile.location_updated_at as string | null) ??
-          (driverProfile.last_ping_at as string | null) ??
-          null;
-        const updatedMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
-        const isStale =
-          !updatedAt ||
-          Number.isNaN(updatedMs) ||
-          Date.now() - updatedMs > STALE_GPS_MS;
-
-        driver_location = {
-          lat: driverProfile.current_lat,
-          lng: driverProfile.current_lng,
-          heading:
-            typeof driverProfile.current_heading === "number"
-              ? driverProfile.current_heading
-              : null,
-          updated_at: updatedAt,
-          is_stale: isStale,
-        };
-      }
-    }
-
-    // STRICT SECURITY RULE: withhold delivery_otp until otp_unlocked_at is set via Path 1 or Path 2
-    const showOtp = canRevealDeliveryOtpToCustomer(order, user.id);
-
-    let deliveryOtp: string | null = null;
-    let otpType: string | null = null;
-    if (showOtp) {
-      const { data: otpRow } = await admin
-        .from("order_delivery_otps")
-        .select("otp_code, otp_type")
-        .eq("order_id", order.id)
-        .maybeSingle();
-
-      deliveryOtp = (otpRow as { otp_code: string } | null)?.otp_code ?? null;
-      otpType =
-        (otpRow as { otp_type?: string | null } | null)?.otp_type ?? "DELIVERY";
-    }
-
-    let refundTickets: unknown[] = [];
-    let supportTickets: unknown[] = [];
-    try {
-      const [{ data: rRows }, { data: sRows }] = await Promise.all([
-        admin
-          .from("refund_tickets")
-          .select("*")
-          .eq("order_id", order.id)
-          .order("created_at", { ascending: false }),
-        admin
-          .from("support_tickets")
-          .select("*")
-          .eq("order_id", order.id)
-          .order("created_at", { ascending: false }),
-      ]);
-      refundTickets = rRows ?? [];
-      supportTickets = sRows ?? [];
-    } catch {
-      // Optional in legacy mocked unit tests
-    }
-
-    // Privacy gate: expose driver contact ONLY to the owning customer during active driver states
-    let driverName: string | null = null;
-    let driverPhone: string | null = null;
+    const driverProfile = driverProfileRes.data;
     if (
-      order.driver_id &&
-      canExposeDriverContactToCustomer(
-        order.status,
-        order.customer_id === user.id,
-        true
-      )
+      driverProfile &&
+      typeof driverProfile.current_lat === "number" &&
+      typeof driverProfile.current_lng === "number"
     ) {
-      const { data: driverUser } = await admin
-        .from("users")
-        .select("full_name, phone")
-        .eq("id", order.driver_id)
-        .maybeSingle();
+      const updatedAt =
+        (driverProfile.location_updated_at as string | null) ??
+        (driverProfile.last_ping_at as string | null) ??
+        null;
+      const updatedMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
+      const isStale =
+        !updatedAt ||
+        Number.isNaN(updatedMs) ||
+        Date.now() - updatedMs > STALE_GPS_MS;
 
-      if (driverUser) {
-        driverName = (driverUser.full_name as string | null) ?? null;
-        driverPhone = (driverUser.phone as string | null) ?? null;
-      }
+      driver_location = {
+        lat: driverProfile.current_lat,
+        lng: driverProfile.current_lng,
+        heading:
+          typeof driverProfile.current_heading === "number"
+            ? driverProfile.current_heading
+            : null,
+        updated_at: updatedAt,
+        is_stale: isStale,
+      };
     }
+
+    const otpRow = otpRowRes.data as {
+      otp_code?: string;
+      otp_type?: string | null;
+    } | null;
+    const deliveryOtp: string | null = showOtp ? (otpRow?.otp_code ?? null) : null;
+    const otpType: string | null = showOtp
+      ? (otpRow?.otp_type ?? "DELIVERY")
+      : null;
+
+    const driverUser = driverUserRes.data as {
+      full_name?: string | null;
+      phone?: string | null;
+    } | null;
+    const driverName: string | null = driverUser?.full_name ?? null;
+    const driverPhone: string | null = driverUser?.phone ?? null;
 
     const cancel_policy = computeCancelPolicy(order);
     const post_delivery_claim_policy = buildPostDeliveryClaimPolicySummary(order);
@@ -257,32 +265,33 @@ export async function GET(request: Request, context: RouteContext) {
         )
       : null;
 
-    const signedOrder = await signOrderEvidencePhotos(admin, {
-      ...order,
-      driver_arrived_at: order.driver_arrived_at ?? null,
-      pickup_bill_photo_url: order.pickup_bill_photo_url ?? null,
-      pickup_photo_meta: order.pickup_photo_meta ?? null,
-      handover_photo_url: order.handover_photo_url ?? null,
-      handover_photo_meta: order.handover_photo_meta ?? null,
-      dispute_open_bag_photo_url: order.dispute_open_bag_photo_url ?? null,
-      dispute_open_bag_photo_meta: order.dispute_open_bag_photo_meta ?? null,
-      all_items_confirmed: Boolean(order.all_items_confirmed),
-      handover_mode: order.handover_mode ?? null,
-      otp_unlocked_at: order.otp_unlocked_at ?? null,
-      otp_verified_at: order.otp_verified_at ?? null,
-      doorstep_dispute_json: order.doorstep_dispute_json ?? null,
-      deadlock_escalated_at: order.deadlock_escalated_at ?? null,
-      driver_name: driverName,
-      driver_phone: driverPhone,
-      delivery_otp: deliveryOtp,
-      otp_type: otpType,
-    });
-
-    const signedRefundTickets = await Promise.all(
-      (refundTickets as Array<{ claim_photo_url?: string | null }>).map((t) =>
-        signRefundTicketPhoto(admin, t)
-      )
-    );
+    const [signedOrder, signedRefundTickets] = await Promise.all([
+      signOrderEvidencePhotos(admin, {
+        ...order,
+        driver_arrived_at: order.driver_arrived_at ?? null,
+        pickup_bill_photo_url: order.pickup_bill_photo_url ?? null,
+        pickup_photo_meta: order.pickup_photo_meta ?? null,
+        handover_photo_url: order.handover_photo_url ?? null,
+        handover_photo_meta: order.handover_photo_meta ?? null,
+        dispute_open_bag_photo_url: order.dispute_open_bag_photo_url ?? null,
+        dispute_open_bag_photo_meta: order.dispute_open_bag_photo_meta ?? null,
+        all_items_confirmed: Boolean(order.all_items_confirmed),
+        handover_mode: order.handover_mode ?? null,
+        otp_unlocked_at: order.otp_unlocked_at ?? null,
+        otp_verified_at: order.otp_verified_at ?? null,
+        doorstep_dispute_json: order.doorstep_dispute_json ?? null,
+        deadlock_escalated_at: order.deadlock_escalated_at ?? null,
+        driver_name: driverName,
+        driver_phone: driverPhone,
+        delivery_otp: deliveryOtp,
+        otp_type: otpType,
+      }),
+      Promise.all(
+        (refundTickets as Array<{ claim_photo_url?: string | null }>).map((t) =>
+          signRefundTicketPhoto(admin, t)
+        )
+      ),
+    ]);
 
     return NextResponse.json({
       order: signedOrder,

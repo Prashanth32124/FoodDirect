@@ -113,6 +113,11 @@ import {
   ACTIVE_BANNER_STATUSES,
   sanitizeTelHref,
 } from "@/lib/orders/privacy";
+import {
+  openAndVerifyPayuBoltCheckout,
+  preloadPayuBoltSdk,
+  type PayuBoltPayload,
+} from "@/lib/payu-bolt-client";
 import { openAndVerifyRazorpayCheckout } from "@/lib/razorpay-checkout";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
@@ -192,6 +197,7 @@ interface OrderSummary {
   order_code: string;
   driver_id?: string | null;
   status: string;
+  delivery_address?: string | null;
   delivery_lat?: number;
   delivery_lng?: number;
   distance_meters?: number;
@@ -559,6 +565,8 @@ export function CustomerWebApp({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+  const [payuVerifying, setPayuVerifying] = useState(false);
+  const [payuFallbackUrl, setPayuFallbackUrl] = useState<string | null>(null);
 
   const [mockPayModal, setMockPayModal] = useState<{
     orderId: string;
@@ -645,7 +653,9 @@ export function CustomerWebApp({
   const suppressNextReverseRef = useRef(false);
   const checkoutPersistTimerRef = useRef<number | null>(null);
   const checkoutIdempRef = useRef<{ sig: string; key: string } | null>(null);
+  const ordersInFlightRef = useRef(false);
   const trackingInFlightRef = useRef(false);
+  const trackingAbortRef = useRef<AbortController | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const prevArrivedByOrderRef = useRef<Map<string, string | null>>(new Map());
   const arrivedAlertedRef = useRef<Set<string>>(new Set());
@@ -839,6 +849,8 @@ export function CustomerWebApp({
     async (opts?: { append?: boolean; offset?: number }) => {
       if (!me) return;
       const append = Boolean(opts?.append);
+      if (!append && ordersInFlightRef.current) return;
+      if (!append) ordersInFlightRef.current = true;
       const offset = opts?.offset ?? 0;
       if (append) setLoadingMoreOrders(true);
       else setOrdersLoading(true);
@@ -872,7 +884,10 @@ export function CustomerWebApp({
         }
       } finally {
         if (append) setLoadingMoreOrders(false);
-        else setOrdersLoading(false);
+        else {
+          ordersInFlightRef.current = false;
+          setOrdersLoading(false);
+        }
       }
     },
     [me, observeArrivalTransition]
@@ -894,13 +909,21 @@ export function CustomerWebApp({
   const loadOrderDetail = useCallback(
     async (orderId: string, silent = false) => {
       if (silent && trackingInFlightRef.current) return;
+      if (!silent && trackingAbortRef.current) {
+        trackingAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      trackingAbortRef.current = controller;
       trackingInFlightRef.current = true;
       if (!silent) {
         setTrackingLoading(true);
         setTrackingError(null);
       }
       try {
-        const res = await fetch(`/api/orders/${orderId}`, { cache: "no-store" });
+        const res = await fetch(`/api/orders/${orderId}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (!res.ok) {
           const errJson = (await res.json().catch(() => ({}))) as {
             error?: string;
@@ -936,14 +959,20 @@ export function CustomerWebApp({
               : o
           )
         );
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
         if (!silent) {
           setTrackingError(
             "Network error while loading live order status. Please try again."
           );
         }
       } finally {
-        trackingInFlightRef.current = false;
+        if (trackingAbortRef.current === controller) {
+          trackingAbortRef.current = null;
+          trackingInFlightRef.current = false;
+        }
         if (!silent) setTrackingLoading(false);
       }
     },
@@ -1221,6 +1250,12 @@ export function CustomerWebApp({
     if (me && tab === "wallet") void loadWallet();
   }, [me, tab, loadOrders, loadWallet]);
 
+  // Preload PayU Checkout Plus (Bolt) SDK when checkout drawer opens
+  useEffect(() => {
+    if (!checkoutOpen) return;
+    void preloadPayuBoltSdk("https://jssdk.payu.in/bolt/bolt.min.js");
+  }, [checkoutOpen]);
+
   // Global Escape key handler for inline modals (closes top-most open modal safely)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1312,6 +1347,7 @@ export function CustomerWebApp({
 
     let cancelled = false;
     let pollInFlight = false;
+    let pollAbort: AbortController | null = null;
 
     const applyDriverArrived = (arrivedAt: string) => {
       const matchingSummary = orders.find((o) => o.id === liveOrderId);
@@ -1343,11 +1379,14 @@ export function CustomerWebApp({
 
     const pollLocation = async () => {
       if (cancelled || pollInFlight) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       pollInFlight = true;
+      const controller = new AbortController();
+      pollAbort = controller;
       try {
         const res = await fetch(
           `/api/orders/${encodeURIComponent(liveOrderId)}/location`,
-          { cache: "no-store" }
+          { cache: "no-store", signal: controller.signal }
         );
         if (!res.ok || cancelled) return;
         const json = (await res.json()) as {
@@ -1456,6 +1495,14 @@ export function CustomerWebApp({
     const pollId = setInterval(() => {
       void pollLocation();
     }, 12_000);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void pollLocation();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
 
     let cleanupRealtime: (() => void) | undefined;
     if (
@@ -1607,7 +1654,11 @@ export function CustomerWebApp({
 
     return () => {
       cancelled = true;
+      pollAbort?.abort();
       clearInterval(pollId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       if (cleanupRealtime) cleanupRealtime();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1991,6 +2042,77 @@ export function CustomerWebApp({
       ) {
         const provider = (json.payment.provider as string | undefined) ?? "payu";
         const paymentUrl = (json.payment.payment_url as string | null) ?? null;
+        const payuBolt = (json.payment.payu_bolt as PayuBoltPayload | undefined) ?? null;
+        setPayuFallbackUrl(null);
+
+        if (provider === "payu" && payuBolt) {
+          setCheckoutOpen(false);
+          const outcome = await openAndVerifyPayuBoltCheckout({
+            boltPayload: payuBolt,
+            orderId,
+            onVerifying: () => setPayuVerifying(true),
+          });
+          setPayuVerifying(false);
+
+          if (outcome.status === "verified") {
+            setCartItems([]);
+            setCartRest(null);
+            clearSavedCart();
+            checkoutIdempRef.current = null;
+            setSelectedRest(null);
+            setPayuFallbackUrl(null);
+            setTab("orders");
+            await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+            setTrackingOrderId(orderId);
+            await loadOrderDetail(orderId);
+            return;
+          }
+
+          if (outcome.status === "cancelled" || outcome.status === "failed") {
+            const cancelRes = await fetch(
+              `/api/orders/${encodeURIComponent(orderId)}/cancel`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ unpaid_only: true }),
+              }
+            ).catch(() => null);
+            if (cancelRes?.status === 409) {
+              const cancelJson = (await cancelRes.json().catch(() => ({}))) as {
+                code?: string;
+              };
+              if (cancelJson.code === "ORDER_ALREADY_PAID") {
+                setCartItems([]);
+                setCartRest(null);
+                clearSavedCart();
+                checkoutIdempRef.current = null;
+                setSelectedRest(null);
+                setTab("orders");
+                await Promise.all([loadMe(), loadOrders(), loadWallet()]);
+                setTrackingOrderId(orderId);
+                await loadOrderDetail(orderId);
+                return;
+              }
+            }
+            await Promise.all([loadMe(), loadWallet(), loadOrders()]);
+            checkoutIdempRef.current = null;
+            openCheckout();
+            setPayuFallbackUrl(paymentUrl);
+            setQuoteError(
+              outcome.status === "failed"
+                ? outcome.error
+                : "Payment cancelled — your cart is still saved."
+            );
+            return;
+          }
+
+          // Fallback (Bolt SDK blocked or init error): keep cart & offer hosted page button
+          openCheckout();
+          setPayuFallbackUrl(paymentUrl);
+          setQuoteError(outcome.error);
+          return;
+        }
+
         if (provider === "razorpay") {
           const rzpOrderId =
             (json.payment.razorpay_order_id as string | undefined) ??
@@ -2187,6 +2309,7 @@ export function CustomerWebApp({
         provider?: "payu" | "razorpay" | "instamojo" | "cashfree";
         payment_session_id?: string | null;
         payment_url?: string | null;
+        payu_bolt?: PayuBoltPayload | null;
       };
       if (!res.ok) {
         setWalletError(json.error ?? "Could not start wallet top-up.");
@@ -2195,6 +2318,31 @@ export function CustomerWebApp({
 
       const provider = json.provider ?? walletData?.payment_provider ?? "payu";
       const paymentUrl = json.payment_url ?? null;
+
+      if (provider === "payu" && json.payu_bolt && json.topup_order_id) {
+        const outcome = await openAndVerifyPayuBoltCheckout({
+          boltPayload: json.payu_bolt,
+          topupOrderId: json.topup_order_id,
+          onVerifying: () => setPayuVerifying(true),
+        });
+        setPayuVerifying(false);
+        if (outcome.status === "verified") {
+          setCustomTopupRupees("");
+          setWalletMsg(
+            `Added ${formatINR(json.amount ?? json.amount_paise ?? amountPaise)} via PayU India!`
+          );
+          await Promise.all([loadMe(), loadWallet()]);
+        } else if (outcome.status === "cancelled") {
+          setWalletMsg("Top-up cancelled. No amount was added.");
+        } else if (outcome.status === "failed") {
+          setWalletError(outcome.error);
+        } else if (paymentUrl) {
+          window.location.href = paymentUrl;
+        } else {
+          setWalletError(outcome.error);
+        }
+        return;
+      }
 
       if (provider === "razorpay") {
         const rzpOrderId =
@@ -4459,6 +4607,15 @@ export function CustomerWebApp({
                       </div>
                     )}
 
+                    {payuFallbackUrl && (
+                      <a
+                        href={payuFallbackUrl}
+                        className="flex h-10 w-full items-center justify-center rounded-xl border border-[#00A859] bg-white text-[12px] font-bold text-[#008F4C] transition-colors hover:bg-[#00A859]/5"
+                      >
+                        Open Hosted PayU Checkout Page →
+                      </a>
+                    )}
+
                     {orderingHours && !orderingHours.ordering_open && (
                       <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 p-3 text-[12px] font-semibold text-[#D32F2F]">
                         {orderingHours.reason ??
@@ -4529,6 +4686,26 @@ export function CustomerWebApp({
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* In-Place PayU Payment Verification Overlay */}
+      {payuVerifying && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Verifying payment"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-xs space-y-3 rounded-2xl bg-white p-6 text-center shadow-lg">
+            <Loader2 className="mx-auto size-8 animate-spin text-[#00A859]" />
+            <h3 className="text-[15px] font-extrabold text-[#111827]">
+              Verifying payment...
+            </h3>
+            <p className="text-[12px] text-[#686B78]">
+              Confirming securely with PayU India. Please don&apos;t close this window.
+            </p>
           </div>
         </div>
       )}
@@ -4626,10 +4803,59 @@ export function CustomerWebApp({
                 </button>
               </div>
             ) : trackingLoading || !trackingDetail ? (
-              <p className="flex items-center justify-center gap-2 py-10 text-center text-[13px] text-[#686B78]">
-                <Loader2 className="size-4 animate-spin text-[#00A859]" />
-                <span>Loading live order status...</span>
-              </p>
+              (() => {
+                const cachedSummary = orders.find(
+                  (o) => o.id === trackingOrderId
+                );
+                if (!cachedSummary) {
+                  return (
+                    <p className="flex items-center justify-center gap-2 py-10 text-center text-[13px] text-[#686B78]">
+                      <Loader2 className="size-4 animate-spin text-[#00A859]" />
+                      <span>Loading live order status...</span>
+                    </p>
+                  );
+                }
+                return (
+                  <div className="mt-4 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-[14px] font-bold text-[#111827]">
+                          {cachedSummary.order_code}
+                        </p>
+                        <p className="text-[12px] text-[#686B78]">
+                          {cachedSummary.restaurant?.name ?? "Restaurant"}
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${statusPillClass(
+                          cachedSummary.status
+                        )}`}
+                      >
+                        {formatOrderStatusLabel(cachedSummary.status)}
+                      </span>
+                    </div>
+                    <div className="h-[200px] w-full animate-pulse rounded-2xl border border-[#EAECEF] bg-[#F4F5F7]" />
+                    <div className="space-y-2 rounded-2xl border border-[#EAECEF] bg-[#F9FAFB] p-3">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-medium text-[#686B78]">
+                          {cachedSummary.item_count} item
+                          {cachedSummary.item_count === 1 ? "" : "s"}
+                        </span>
+                        <span className="font-extrabold text-[#111827] tabular-nums">
+                          {formatINR(cachedSummary.total_paise)}
+                        </span>
+                      </div>
+                      <p className="truncate text-[11px] text-[#686B78]">
+                        {cachedSummary.delivery_address}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-center gap-2 py-1 text-[11px] font-semibold text-[#686B78]">
+                      <Loader2 className="size-3.5 animate-spin text-[#00A859]" />
+                      <span>Syncing live tracking details...</span>
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
               <div className="mt-4 space-y-4">
                 <div className="flex items-center justify-between gap-2">

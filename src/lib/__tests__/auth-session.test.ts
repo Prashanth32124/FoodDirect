@@ -186,7 +186,8 @@ describe("getServerSessionUser & requireServerPageRole", () => {
         admin_role: expected.role === "admin" ? "ADMIN" : null,
         source: "supabase",
       });
-      expect(wallets.has(expected.id)).toBe(true);
+      // Existing users skip redundant wallet_accounts write UPSERT on every read
+      expect(wallets.has(expected.id)).toBe(false);
     }
   });
 

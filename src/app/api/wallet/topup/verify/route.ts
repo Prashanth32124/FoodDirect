@@ -8,12 +8,14 @@ import {
   isWalletTopupEnabled,
   WALLET_TOPUP_DISABLED_ERROR,
 } from "@/lib/payments/provider";
+import { verifyPayuResponseHash } from "@/lib/payments/payu";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { creditWalletAtomic } from "@/lib/wallet";
 import type { WalletTopupStatus } from "@/types/database";
 
 const verifyTopupSchema = z.object({
   topup_order_id: z.string().regex(/^topup_[a-f0-9]{32}$/),
+  payu_response: z.record(z.string(), z.unknown()).optional(),
 });
 
 interface TopupRow {
@@ -137,6 +139,44 @@ export async function POST(request: Request) {
     }
 
     const activeProvider = getPaymentProvider();
+    const resp = parsed.data.payu_response;
+    if (
+      activeProvider === "payu" &&
+      resp &&
+      typeof resp.hash === "string" &&
+      resp.hash.trim()
+    ) {
+      const validHash = verifyPayuResponseHash(
+        {
+          key: String(resp.key ?? "").trim(),
+          txnid: String(resp.txnid ?? "").trim(),
+          amount: String(resp.amount ?? "").trim(),
+          productinfo: String(resp.productinfo ?? "").trim(),
+          firstname: String(resp.firstname ?? "").trim(),
+          email: String(resp.email ?? "").trim(),
+          status: String(resp.status ?? "").trim(),
+          udf1: String(resp.udf1 ?? "").trim(),
+          udf2: String(resp.udf2 ?? "").trim(),
+          udf3: String(resp.udf3 ?? "").trim(),
+          udf4: String(resp.udf4 ?? "").trim(),
+          udf5: String(resp.udf5 ?? "").trim(),
+          additionalCharges: resp.additionalCharges
+            ? String(resp.additionalCharges).trim()
+            : undefined,
+        },
+        resp.hash
+      );
+      if (!validHash) {
+        return NextResponse.json(
+          {
+            error: "Invalid PayU payment response signature.",
+            code: "INVALID_SIGNATURE",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const providerLabel =
       activeProvider === "payu"
         ? "PayU"
