@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Lock, ShieldCheck, Wallet } from "lucide-react-native";
 import {
   ActivityIndicator,
-  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -14,6 +13,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
+import { InAppPayuModal } from "@/components/InAppPayuModal";
+import { WithdrawalPanel } from "@/components/WithdrawalPanel";
 import { useAuth } from "@/context/AuthContext";
 import { apiGet, apiPost } from "@/lib/api";
 import { formatINR, rupeesToPaise } from "@/lib/money";
@@ -105,6 +106,7 @@ export default function CustomerWalletScreen() {
   const [topUpMsg, setTopUpMsg] = useState<string | null>(null);
   const [customRupees, setCustomRupees] = useState("");
   const [pendingTopupId, setPendingTopupId] = useState<string | null>(null);
+  const [inAppTopupUrl, setInAppTopupUrl] = useState<string | null>(null);
 
   const loadWallet = useCallback(
     async (isRefresh = false) => {
@@ -176,9 +178,9 @@ export default function CustomerWalletScreen() {
             ? `${baseApi}/pay/razorpay/${encodeURIComponent(res.razorpay_order_id)}`
             : null);
       if (launchUrl) {
-        await Linking.openURL(launchUrl);
+        setInAppTopupUrl(launchUrl);
         setTopUpMsg(
-          `Complete payment in ${providerLabel}, then tap Verify Payment below.`
+          `Complete payment in ${providerLabel} inside the app.`
         );
       } else {
         setTopUpMsg(
@@ -306,7 +308,7 @@ export default function CustomerWalletScreen() {
           <View style={styles.betweenRow}>
             <View style={styles.row}>
               <Lock size={16} color={COLORS.warning} />
-              <Text style={styles.heldLabel}>Held in Active Orders</Text>
+              <Text style={styles.heldLabel}>Held (Checkout / Withdrawal)</Text>
             </View>
             <Text style={styles.heldAmount}>{formatINR(heldPaise)}</Text>
           </View>
@@ -430,6 +432,14 @@ export default function CustomerWalletScreen() {
           </View>
         )}
 
+        {/* Refund to Original Source */}
+        <WithdrawalPanel
+          mode="customer"
+          onMutated={() => {
+            void loadWallet(true);
+          }}
+        />
+
         {/* Immutable Ledger */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>
@@ -501,6 +511,23 @@ export default function CustomerWalletScreen() {
           </View>
         )}
       </ScrollView>
+
+      <InAppPayuModal
+        visible={inAppTopupUrl !== null}
+        paymentUrl={inAppTopupUrl}
+        apiBaseUrl={
+          process.env.EXPO_PUBLIC_API_BASE_URL ??
+          "https://food-direct-rosy.vercel.app"
+        }
+        onPaymentReturn={() => {
+          setInAppTopupUrl(null);
+          void handleVerifyPendingTopUp();
+        }}
+        onUserCancel={() => {
+          setInAppTopupUrl(null);
+          setTopUpMsg("Top-up cancelled. No amount was added.");
+        }}
+      />
     </SafeAreaView>
   );
 }

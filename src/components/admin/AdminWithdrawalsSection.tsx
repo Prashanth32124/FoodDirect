@@ -1,0 +1,323 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Loader2, RefreshCw, X } from "lucide-react";
+import { formatINR } from "@/lib/money";
+import {
+  formatWithdrawalStatusLabel,
+  formatWithdrawalTypeLabel,
+  type SanitizedWithdrawalRow,
+} from "@/lib/withdrawals";
+
+interface AdminWithdrawalItem extends SanitizedWithdrawalRow {
+  user: {
+    id: string;
+    full_name: string | null;
+    phone: string;
+    email: string | null;
+    role: string;
+  } | null;
+  source_order: {
+    id: string;
+    order_code: string;
+    status: string;
+    upi_paid_paise: number;
+    pg_payment_id: string | null;
+  } | null;
+  admin_payout_details: {
+    upi_id: string | null;
+    account_holder_name: string | null;
+    bank_account_number: string | null;
+    ifsc_code: string | null;
+  };
+}
+
+export function AdminWithdrawalsSection({
+  onSettled,
+}: {
+  onSettled?: () => void;
+}) {
+  const [items, setItems] = useState<AdminWithdrawalItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<AdminWithdrawalItem | null>(null);
+  const [utr, setUtr] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(
+    null
+  );
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/withdrawals", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as { withdrawals?: AdminWithdrawalItem[] };
+      setItems(json.withdrawals ?? []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function runAction(
+    action: "approve_payu_refund" | "mark_paid" | "reject"
+  ) {
+    if (!selected) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/withdrawals/${encodeURIComponent(selected.id)}/action`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action,
+            utr_or_ref: utr.trim() || undefined,
+            admin_note: note.trim() || undefined,
+          }),
+        }
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setMsg({ type: "err", text: json.error ?? "Action failed." });
+        return;
+      }
+      setMsg({
+        type: "ok",
+        text:
+          action === "reject"
+            ? "Request rejected and held credits released."
+            : "Request settled and marked PAID.",
+      });
+      setSelected(null);
+      setUtr("");
+      setNote("");
+      await load();
+      onSettled?.();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-2xl border border-[#EAECEF] bg-white p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-[16px] font-extrabold text-[#111827]">
+            Withdrawal &amp; Source Refund Requests
+          </h2>
+          <p className="text-[12px] text-[#686B78]">
+            Bank account numbers stay masked in list views; open Process to
+            inspect details and settle or reject.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void load()}
+          disabled={loading}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#EAECEF] px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+        >
+          <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {msg && (
+        <div
+          className={`rounded-xl px-3 py-2 text-[12px] font-semibold ${
+            msg.type === "ok"
+              ? "border border-[#00A859]/30 bg-[#00A859]/10 text-[#008F4C]"
+              : "border border-[#D32F2F]/30 bg-[#D32F2F]/5 text-[#D32F2F]"
+          }`}
+        >
+          {msg.text}
+        </div>
+      )}
+
+      {items.length === 0 ? (
+        <p className="rounded-xl bg-[#F4F5F7] px-3 py-4 text-center text-[12px] text-[#686B78]">
+          {loading
+            ? "Loading withdrawal requests..."
+            : "No withdrawal or source refund requests yet."}
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[12px]">
+            <thead>
+              <tr className="border-b border-[#EAECEF] text-[11px] font-bold text-[#686B78] uppercase">
+                <th className="py-2 pr-3">User</th>
+                <th className="py-2 pr-3">Type</th>
+                <th className="py-2 pr-3">Amount</th>
+                <th className="py-2 pr-3">Destination</th>
+                <th className="py-2 pr-3">Status</th>
+                <th className="py-2 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((row) => (
+                <tr key={row.id} className="border-b border-[#F4F5F7]">
+                  <td className="py-2.5 pr-3 font-semibold text-[#111827]">
+                    {row.user?.full_name ?? row.user?.phone ?? row.user_id.slice(0, 8)}
+                    <div className="text-[11px] font-normal text-[#686B78]">
+                      {row.role_context}
+                    </div>
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {formatWithdrawalTypeLabel(row.request_type)}
+                    {row.source_order && (
+                      <div className="font-mono text-[11px] text-[#686B78]">
+                        {row.source_order.order_code}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 pr-3 font-extrabold text-[#111827] tabular-nums">
+                    {formatINR(row.amount_paise)}
+                  </td>
+                  <td className="py-2.5 pr-3 font-mono text-[11px] text-[#686B78]">
+                    {row.bank_account_masked ?? row.upi_id ?? "Original Source"}
+                  </td>
+                  <td className="py-2.5 pr-3 font-bold">
+                    {formatWithdrawalStatusLabel(row.status)}
+                    {row.utr_or_ref && (
+                      <div className="font-mono text-[10px] font-normal text-[#008F4C]">
+                        {row.utr_or_ref}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 text-right">
+                    {(row.status === "PENDING" ||
+                      row.status === "APPROVED_PROCESSING") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelected(row);
+                          setUtr("");
+                          setNote("");
+                          setMsg(null);
+                        }}
+                        className="rounded-lg bg-[#00A859] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
+                      >
+                        Process
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {selected && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5">
+            <div className="flex items-center justify-between border-b border-[#EAECEF] pb-2">
+              <h3 className="text-[15px] font-extrabold text-[#111827]">
+                Process {formatWithdrawalTypeLabel(selected.request_type)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="rounded-full p-1 text-[#686B78] hover:bg-[#F4F5F7]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl bg-[#F4F5F7] p-3 text-[12px]">
+              <p className="font-extrabold text-[#111827]">
+                Amount: {formatINR(selected.amount_paise)}
+              </p>
+              {selected.source_order && (
+                <p>
+                  Order: <span className="font-mono">{selected.source_order.order_code}</span>{" "}
+                  (PayU ID: {selected.source_order.pg_payment_id ?? "none"})
+                </p>
+              )}
+              {selected.admin_payout_details.upi_id && (
+                <p>
+                  UPI ID:{" "}
+                  <span className="font-mono font-bold">
+                    {selected.admin_payout_details.upi_id}
+                  </span>
+                </p>
+              )}
+              {selected.admin_payout_details.bank_account_number && (
+                <>
+                  <p>Holder: {selected.admin_payout_details.account_holder_name}</p>
+                  <p>
+                    Account:{" "}
+                    <span className="font-mono font-bold">
+                      {selected.admin_payout_details.bank_account_number}
+                    </span>
+                  </p>
+                  <p>
+                    IFSC:{" "}
+                    <span className="font-mono font-bold">
+                      {selected.admin_payout_details.ifsc_code}
+                    </span>
+                  </p>
+                </>
+              )}
+            </div>
+
+            <input
+              type="text"
+              placeholder="UTR / Reference Number (required for Mark Paid)"
+              value={utr}
+              onChange={(e) => setUtr(e.target.value)}
+              className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+            />
+            <input
+              type="text"
+              placeholder="Admin note / rejection reason"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+            />
+
+            <div className="space-y-2">
+              {selected.request_type === "order_source_refund" &&
+                selected.source_order?.pg_payment_id && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void runAction("approve_payu_refund")}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[12px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                  >
+                    {busy && <Loader2 className="size-4 animate-spin" />}
+                    <span>Trigger PayU Source Refund</span>
+                  </button>
+                )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runAction("mark_paid")}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] text-[12px] font-extrabold text-white disabled:opacity-50"
+              >
+                <span>Mark Paid (Enter UTR)</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runAction("reject")}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+              >
+                <span>Reject &amp; Release Hold</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

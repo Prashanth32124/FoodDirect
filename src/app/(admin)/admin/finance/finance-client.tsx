@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { AdminWithdrawalsSection } from "@/components/admin/AdminWithdrawalsSection";
 import { filterFinancePayouts } from "@/lib/admin-helpers";
 import { formatINR } from "@/lib/money";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -1015,6 +1016,12 @@ export function FinanceClient() {
           </div>
         </div>
       )}
+
+      <AdminWithdrawalsSection
+        onSettled={() => {
+          void loadFinance(true);
+        }}
+      />
     </div>
   );
 }

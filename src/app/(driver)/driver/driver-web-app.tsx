@@ -29,6 +29,7 @@ import {
   LiveCameraCapture,
   type CapturedPhotoPayload,
 } from "@/components/LiveCameraCapture";
+import { WithdrawalRequestsPanel } from "@/components/wallet/WithdrawalRequestsPanel";
 import { getCurrentPositionWithFallback } from "@/lib/browser-geo";
 import {
   buildGoogleMapsTwoWheelerUrl,
@@ -3020,8 +3021,15 @@ export function DriverWebApp({
             </section>
           </div>
 
-          {/* Right Column: Past Deliveries & Earnings Ledger */}
-          <div className="space-y-3 lg:col-span-5">
+          {/* Right Column: Withdrawals, Past Deliveries & Earnings Ledger */}
+          <div className="space-y-4 lg:col-span-5">
+            <WithdrawalRequestsPanel
+              mode="driver"
+              onMutated={() => {
+                void loadEarnings();
+              }}
+            />
+
             <div className="flex items-center justify-between">
               <h2 className="text-[16px] font-extrabold tracking-tight text-[#111827]">
                 Past Deliveries &amp; Ledger

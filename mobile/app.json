@@ -62,7 +62,8 @@
           "isAndroidForegroundServiceEnabled": true
         }
       ],
-      "expo-notifications"
+      "expo-notifications",
+      "./plugins/withAndroidUpiQueries"
     ],
     "experiments": {
       "typedRoutes": true,

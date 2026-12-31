@@ -38,6 +38,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
 import { DraggablePinMap } from "@/components/DraggablePinMap";
+import { InAppPayuModal } from "@/components/InAppPayuModal";
 import { WhatsAppVerifyModal } from "@/components/WhatsAppVerifyModal";
 import { useActiveOrder } from "@/context/ActiveOrderContext";
 import { useAuth } from "@/context/AuthContext";
@@ -317,6 +318,10 @@ export default function CheckoutScreen() {
   const [mockBusy, setMockBusy] = useState(false);
   const [pollingOrderId, setPollingOrderId] = useState<string | null>(null);
   const [checkingPayment, setCheckingPayment] = useState(false);
+  const [inAppPaySession, setInAppPaySession] = useState<{
+    orderId: string;
+    paymentUrl: string;
+  } | null>(null);
   const [orderingHours, setOrderingHours] = useState<{
     ordering_open: boolean;
     reason: string | null;
@@ -567,8 +572,7 @@ export default function CheckoutScreen() {
             : null);
 
       if (launchUrl) {
-        await Linking.openURL(launchUrl);
-        startPollingOrder(res.order.id);
+        setInAppPaySession({ orderId: res.order.id, paymentUrl: launchUrl });
       } else {
         // Cancel abandoned CREATED order to release any held refund credits immediately
         await apiPost(`/api/orders/${encodeURIComponent(res.order.id)}/cancel`, {
@@ -1327,6 +1331,47 @@ export default function CheckoutScreen() {
           </View>
         </View>
       </Modal>
+
+      <InAppPayuModal
+        visible={inAppPaySession !== null}
+        paymentUrl={inAppPaySession?.paymentUrl ?? null}
+        apiBaseUrl={
+          process.env.EXPO_PUBLIC_API_BASE_URL ??
+          "https://food-direct-rosy.vercel.app"
+        }
+        onPaymentReturn={() => {
+          const orderId = inAppPaySession?.orderId;
+          setInAppPaySession(null);
+          if (!orderId) return;
+          setPollingOrderId(orderId);
+          void verifyAndSyncOrderPayment(orderId, { manual: true }).then(
+            (done) => {
+              if (!done) startPollingOrder(orderId);
+            }
+          );
+        }}
+        onUserCancel={() => {
+          const orderId = inAppPaySession?.orderId;
+          setInAppPaySession(null);
+          if (!orderId) return;
+          void apiPost(
+            `/api/orders/${encodeURIComponent(orderId)}/cancel`,
+            { unpaid_only: true }
+          )
+            .then(async (res) => {
+              const maybe = res as { code?: string };
+              if (maybe?.code === "ORDER_ALREADY_PAID") {
+                await verifyAndSyncOrderPayment(orderId, { manual: true });
+              }
+            })
+            .catch(() => {
+              void verifyAndSyncOrderPayment(orderId);
+            })
+            .finally(() => {
+              void refreshMe().catch(() => undefined);
+            });
+        }}
+      />
 
       <WhatsAppVerifyModal
         visible={phoneVerifyOpen}

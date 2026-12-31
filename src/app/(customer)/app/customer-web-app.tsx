@@ -72,6 +72,7 @@ import {
   seedCheckoutAddressDraft,
   shouldRenderCheckoutBillSummary,
 } from "@/lib/address-form-helpers";
+import { WithdrawalRequestsPanel } from "@/components/wallet/WithdrawalRequestsPanel";
 import {
   clearSavedCustomerLocation,
   composeFullAddress,
@@ -3908,7 +3909,7 @@ export function CustomerWebApp({
                   </div>
                   <div className="rounded-2xl border border-[#EAECEF] bg-[#F4F5F7] p-5">
                     <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
-                      Applied to Active Orders
+                      Held (Checkout / Withdrawal)
                     </p>
                     <p className="mt-1 text-3xl font-extrabold text-[#111827] tabular-nums">
                       {formatINR(
@@ -4110,6 +4111,14 @@ export function CustomerWebApp({
                     </div>
                   )}
                 </div>
+
+                <WithdrawalRequestsPanel
+                  mode="customer"
+                  onMutated={() => {
+                    void loadWallet();
+                    void loadMe();
+                  }}
+                />
               </>
             )}
           </div>

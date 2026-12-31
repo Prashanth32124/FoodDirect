@@ -1,0 +1,523 @@
+import crypto from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as adminWithdrawalAction } from "@/app/api/admin/withdrawals/[id]/action/route";
+import { POST as cancelWithdrawal } from "@/app/api/wallet/withdrawals/[id]/cancel/route";
+import { POST as createWithdrawal } from "@/app/api/wallet/withdrawals/route";
+import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
+import { generatePayuCommandHash, initiatePayuRefund } from "@/lib/payments/payu";
+import { resetRateLimitStore } from "@/lib/rate-limit";
+
+const TEST_KEY = "TESTMERCHKEY";
+const TEST_SALT = "TESTMERCHSALT123456";
+const CUSTOMER = DEV_SEED_USERS.customer;
+const DRIVER = DEV_SEED_USERS.driver;
+const ADMIN = DEV_SEED_USERS.admin;
+const CANCELLED_ORDER_ID = "f1111111-1111-4111-8111-111111110001";
+
+interface Row extends Record<string, unknown> {
+  id: string;
+}
+
+const db = {
+  users: new Map<string, Row>(),
+  orders: new Map<string, Row>(),
+  wallet_accounts: new Map<string, Row>(),
+  wallet_ledger: new Map<string, Row>(),
+  withdrawal_requests: new Map<string, Row>(),
+  seq: 0,
+};
+
+function nextUuid(): string {
+  db.seq += 1;
+  return `77777777-7777-4777-8777-${String(db.seq).padStart(12, "0")}`;
+}
+
+function resetDb() {
+  db.users.clear();
+  db.orders.clear();
+  db.wallet_accounts.clear();
+  db.wallet_ledger.clear();
+  db.withdrawal_requests.clear();
+  db.seq = 0;
+
+  db.users.set(CUSTOMER.id, { ...CUSTOMER });
+  db.users.set(DRIVER.id, { ...DRIVER, driver_status: "APPROVED" });
+  db.users.set(ADMIN.id, { ...ADMIN, admin_role: "SUPER_ADMIN" });
+
+  db.wallet_accounts.set(CUSTOMER.id, {
+    id: `w-${CUSTOMER.id}`,
+    user_id: CUSTOMER.id,
+    cached_balance_paise: 15000,
+    held_balance_paise: 0,
+  });
+  db.wallet_accounts.set(DRIVER.id, {
+    id: `w-${DRIVER.id}`,
+    user_id: DRIVER.id,
+    cached_balance_paise: 20000,
+    held_balance_paise: 0,
+  });
+
+  db.orders.set(CANCELLED_ORDER_ID, {
+    id: CANCELLED_ORDER_ID,
+    order_code: "FD-CANC01",
+    customer_id: CUSTOMER.id,
+    status: "CANCELLED_FREE",
+    upi_paid_paise: 15000,
+    pg_payment_id: "403993715599887766",
+  });
+}
+
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => ({
+    async rpc(fn: string, args: Record<string, unknown>) {
+      const userId = String(args.p_user_id);
+      const amount = Number(args.p_amount_paise);
+      const key = String(args.p_idempotency_key);
+      const existing = [...db.wallet_ledger.values()].find(
+        (r) => r.idempotency_key === key
+      );
+      if (existing) return { data: existing, error: null };
+
+      const w = db.wallet_accounts.get(userId);
+      if (!w) return { data: null, error: { message: "WALLET_NOT_FOUND" } };
+
+      if (fn === "hold_wallet_atomic") {
+        if (Number(w.cached_balance_paise) < amount) {
+          return {
+            data: null,
+            error: { message: "INSUFFICIENT_WALLET_BALANCE" },
+          };
+        }
+        w.cached_balance_paise = Number(w.cached_balance_paise) - amount;
+        w.held_balance_paise = Number(w.held_balance_paise) + amount;
+      } else if (fn === "release_wallet_hold_atomic") {
+        if (Number(w.held_balance_paise) < amount) {
+          return {
+            data: null,
+            error: { message: "INSUFFICIENT_HELD_BALANCE" },
+          };
+        }
+        w.held_balance_paise = Number(w.held_balance_paise) - amount;
+        w.cached_balance_paise = Number(w.cached_balance_paise) + amount;
+      } else if (fn === "capture_wallet_hold_atomic") {
+        if (Number(w.held_balance_paise) < amount) {
+          return {
+            data: null,
+            error: { message: "INSUFFICIENT_HELD_BALANCE" },
+          };
+        }
+        w.held_balance_paise = Number(w.held_balance_paise) - amount;
+      }
+
+      const led: Row = {
+        id: nextUuid(),
+        wallet_id: w.id,
+        order_id: args.p_order_id ?? null,
+        entry_type: fn,
+        amount_paise: amount,
+        balance_after_paise: w.cached_balance_paise,
+        idempotency_key: key,
+      };
+      db.wallet_ledger.set(led.id, led);
+      return { data: led, error: null };
+    },
+    from(table: keyof typeof db) {
+      const targetMap = db[table] as Map<string, Row>;
+      const filters: Array<(row: Row) => boolean> = [];
+      let mode: "select" | "insert" | "update" = "select";
+      let payload: Record<string, unknown> | null = null;
+
+      const apply = () =>
+        [...targetMap.values()].filter((row) => filters.every((f) => f(row)));
+
+      const execute = (): Row[] => {
+        if (mode === "insert" && payload) {
+          const row: Row = {
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            utr_or_ref: null,
+            admin_note: null,
+            processed_at: null,
+            processed_by: null,
+            hold_ledger_entry_id: null,
+            settlement_ledger_entry_id: null,
+            bank_account_number: null,
+            bank_account_number_last4: null,
+            ifsc_code: null,
+            upi_id: null,
+            account_holder_name: null,
+            source_order_id: null,
+            ...payload,
+            id: String(payload.id ?? nextUuid()),
+          };
+          targetMap.set(row.id, row);
+          return [{ ...row }];
+        }
+        const matched = apply();
+        if (mode === "update" && payload) {
+          return matched.map((r) => {
+            Object.assign(r, payload);
+            return { ...r };
+          });
+        }
+        return matched.map((r) => ({ ...r }));
+      };
+
+      const query = {
+        select() {
+          return query;
+        },
+        insert(data: Record<string, unknown>) {
+          mode = "insert";
+          payload = data;
+          return query;
+        },
+        update(data: Record<string, unknown>) {
+          mode = "update";
+          payload = data;
+          return query;
+        },
+        eq(col: string, val: unknown) {
+          filters.push((row) => row[col] === val);
+          return query;
+        },
+        in(col: string, vals: unknown[]) {
+          filters.push((row) => vals.includes(row[col]));
+          return query;
+        },
+        gt(col: string, val: number) {
+          filters.push((row) => Number(row[col] ?? 0) > val);
+          return query;
+        },
+        order() {
+          return query;
+        },
+        limit() {
+          return query;
+        },
+        async maybeSingle() {
+          return { data: execute()[0] ?? null, error: null };
+        },
+        async single() {
+          return { data: execute()[0] ?? null, error: null };
+        },
+        then(
+          resolve: (val: { data: Row[]; error: null }) => unknown,
+          reject?: (err: unknown) => unknown
+        ) {
+          return Promise.resolve({ data: execute(), error: null }).then(
+            resolve,
+            reject
+          );
+        },
+      };
+      return query;
+    },
+  }),
+}));
+
+async function authHeaders(user: typeof CUSTOMER) {
+  const token = await signDevSessionToken(user);
+  return {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+}
+
+describe("Withdrawal & Refund-to-Source Requests", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    resetDb();
+    resetRateLimitStore();
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
+    vi.stubEnv("DEV_AUTH_SECRET", "wd-test-dev-secret-1234567890");
+    vi.stubEnv("PAYU_MODE", "live");
+    vi.stubEnv("PAYU_MERCHANT_KEY", TEST_KEY);
+    vi.stubEnv("PAYU_MERCHANT_SALT", TEST_SALT);
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.unstubAllEnvs();
+  });
+
+  it("blocks customer from arbitrary bank withdrawal (403) and validates driver IFSC/UPI", async () => {
+    const arbRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "manual_bank_withdrawal",
+          amount_paise: 5000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Test",
+          bank_account_number: "123456789012",
+          ifsc_code: "HDFC0001234",
+        }),
+      })
+    );
+    expect(arbRes.status).toBe(403);
+
+    const badIfsc = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Pilot Rider",
+          bank_account_number: "123456789012",
+          ifsc_code: "INVALID",
+        }),
+      })
+    );
+    expect(badIfsc.status).toBe(400);
+
+    const badUpi = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "upi",
+          upi_id: "not-a-valid-upi",
+        }),
+      })
+    );
+    expect(badUpi.status).toBe(400);
+  });
+
+  it("holds funds atomically on driver payout, blocks duplicate active/overdraft (409), masks bank account, and releases on cancel", async () => {
+    const overRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 50000,
+          payout_method: "upi",
+          upi_id: "pilot@okaxis",
+        }),
+      })
+    );
+    expect(overRes.status).toBe(409);
+
+    const createRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Pilot Rider",
+          bank_account_number: "12345678901234",
+          ifsc_code: "HDFC0001234",
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const createdJson = (await createRes.json()) as {
+      withdrawal: { id: string; bank_account_masked: string; bank_account_number?: string };
+    };
+    expect(createdJson.withdrawal.bank_account_masked).toBe("XXXX1234");
+    expect(createdJson.withdrawal.bank_account_number).toBeUndefined();
+    expect(db.wallet_accounts.get(DRIVER.id)?.cached_balance_paise).toBe(10000);
+    expect(db.wallet_accounts.get(DRIVER.id)?.held_balance_paise).toBe(10000);
+
+    // Duplicate active request blocked (409)
+    const dupRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 5000,
+          payout_method: "upi",
+          upi_id: "pilot@okaxis",
+        }),
+      })
+    );
+    expect(dupRes.status).toBe(409);
+
+    // User cancel releases hold back to cached_balance_paise
+    const cancelRes = await cancelWithdrawal(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/wallet/withdrawals/${createdJson.withdrawal.id}/cancel`,
+        { method: "POST", headers: await authHeaders(DRIVER) }
+      ),
+      { params: Promise.resolve({ id: createdJson.withdrawal.id }) }
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(db.wallet_accounts.get(DRIVER.id)?.cached_balance_paise).toBe(20000);
+    expect(db.wallet_accounts.get(DRIVER.id)?.held_balance_paise).toBe(0);
+  });
+
+  it("handles admin mark_paid (DEBIT + UTR) and reject (RELEASE hold)", async () => {
+    const createRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 8000,
+          payout_method: "upi",
+          upi_id: "pilot@okaxis",
+        }),
+      })
+    );
+    const { withdrawal } = (await createRes.json()) as { withdrawal: { id: string } };
+
+    // mark_paid without UTR rejected
+    const noUtr = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${withdrawal.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "mark_paid" }),
+        }
+      ),
+      { params: Promise.resolve({ id: withdrawal.id }) }
+    );
+    expect(noUtr.status).toBe(400);
+
+    // mark_paid with UTR captures HOLD -> DEBIT
+    const paidRes = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${withdrawal.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "mark_paid", utr_or_ref: "UTR99887766" }),
+        }
+      ),
+      { params: Promise.resolve({ id: withdrawal.id }) }
+    );
+    expect(paidRes.status).toBe(200);
+    expect(db.wallet_accounts.get(DRIVER.id)?.held_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(DRIVER.id)?.cached_balance_paise).toBe(12000);
+
+    // Second request -> admin reject releases HOLD
+    const req2 = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 5000,
+          payout_method: "upi",
+          upi_id: "pilot@okaxis",
+        }),
+      })
+    );
+    const w2 = ((await req2.json()) as { withdrawal: { id: string } }).withdrawal;
+    const rejRes = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${w2.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "reject", admin_note: "UPI ID bounced" }),
+        }
+      ),
+      { params: Promise.resolve({ id: w2.id }) }
+    );
+    expect(rejRes.status).toBe(200);
+    expect(db.wallet_accounts.get(DRIVER.id)?.held_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(DRIVER.id)?.cached_balance_paise).toBe(12000);
+  });
+
+  it("calls PayU cancel_refund_transaction with exact SHA-512 command hash for customer source refund", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          msg: "Refund Request Queued",
+          request_id: "130998877",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    global.fetch = fetchSpy;
+
+    const createRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 15000,
+          source_order_id: CANCELLED_ORDER_ID,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { withdrawal } = (await createRes.json()) as { withdrawal: { id: string } };
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(15000);
+
+    const approveRes = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${withdrawal.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "approve_payu_refund" }),
+        }
+      ),
+      { params: Promise.resolve({ id: withdrawal.id }) }
+    );
+    expect(approveRes.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const sentParams = new URLSearchParams(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(sentParams.get("command")).toBe("cancel_refund_transaction");
+    expect(sentParams.get("var1")).toBe("403993715599887766");
+    expect(sentParams.get("var3")).toBe("150.00");
+    expect(sentParams.get("hash")).toBe(
+      generatePayuCommandHash(
+        TEST_KEY,
+        "cancel_refund_transaction",
+        "403993715599887766",
+        TEST_SALT
+      )
+    );
+    expect(sentParams.get("hash")).toBe(
+      crypto
+        .createHash("sha512")
+        .update(`${TEST_KEY}|cancel_refund_transaction|403993715599887766|${TEST_SALT}`, "utf8")
+        .digest("hex")
+    );
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
+
+    // Direct helper check for error handling
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ status: 0, msg: "Refund declined" }), {
+        status: 200,
+      })
+    );
+    const failRefund = await initiatePayuRefund({
+      mihpayid: "403993715599887766",
+      refundToken: "tok_001",
+      amountPaise: 5000,
+    });
+    expect(failRefund.ok).toBe(false);
+  });
+});

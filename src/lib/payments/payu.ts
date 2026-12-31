@@ -474,3 +474,126 @@ export async function verifyPayuTransaction(
     unmappedstatus: unmapped,
   };
 }
+
+export interface PayuRefundResult {
+  ok: boolean;
+  request_id: string | null;
+  bank_ref_num: string | null;
+  raw_msg: string;
+  error?: string;
+}
+
+/**
+ * Generates standard PayU command post-service SHA-512 hash:
+ * sha512(key|command|var1|SALT)
+ */
+export function generatePayuCommandHash(
+  key: string,
+  command: string,
+  var1: string,
+  salt: string
+): string {
+  return sha512Hex(`${key}|${command}|${var1}|${salt}`);
+}
+
+/**
+ * Triggers a PayU India `cancel_refund_transaction` refund back to the customer's
+ * original payment source using `mihpayid` + unique merchant `refundToken`.
+ */
+export async function initiatePayuRefund(params: {
+  mihpayid: string;
+  refundToken: string;
+  amountPaise: number;
+}): Promise<PayuRefundResult> {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+  const cleanMihpayid = params.mihpayid.trim();
+  const cleanToken = params.refundToken.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+  if (!cleanMihpayid || !cleanToken) {
+    return {
+      ok: false,
+      request_id: null,
+      bank_ref_num: null,
+      raw_msg: "",
+      error: "Missing PayU mihpayid or refund token.",
+    };
+  }
+
+  const { key, salt } = getPayuCredentials();
+  const { verifyUrl } = getPayuEndpoints();
+  const command = "cancel_refund_transaction";
+  const amountStr = paiseToRupees(params.amountPaise);
+  const hash = generatePayuCommandHash(key, command, cleanMihpayid, salt);
+
+  const form = new URLSearchParams();
+  form.set("key", key);
+  form.set("command", command);
+  form.set("var1", cleanMihpayid);
+  form.set("var2", cleanToken);
+  form.set("var3", amountStr);
+  form.set("hash", hash);
+
+  let response: Response;
+  try {
+    response = await fetch(verifyUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      request_id: null,
+      bank_ref_num: null,
+      raw_msg: "",
+      error:
+        err instanceof Error
+          ? `PayU refund network error: ${err.message}`
+          : "PayU refund network error.",
+    };
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    return {
+      ok: false,
+      request_id: null,
+      bank_ref_num: null,
+      raw_msg: errText.slice(0, 300),
+      error: `PayU refund API failed (${response.status}).`,
+    };
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    status?: number;
+    msg?: string;
+    request_id?: string | number | null;
+    bank_ref_num?: string | null;
+  };
+  const msg = String(data.msg ?? "").trim();
+  const requestId =
+    data.request_id !== undefined && data.request_id !== null
+      ? String(data.request_id).trim() || null
+      : null;
+  const bankRef = data.bank_ref_num?.trim() || null;
+
+  if (Number(data.status) === 1) {
+    return {
+      ok: true,
+      request_id: requestId,
+      bank_ref_num: bankRef,
+      raw_msg: msg || "Refund initiated successfully.",
+    };
+  }
+
+  return {
+    ok: false,
+    request_id: requestId,
+    bank_ref_num: bankRef,
+    raw_msg: msg,
+    error: msg || "PayU refund was not accepted; process manually with UTR.",
+  };
+}

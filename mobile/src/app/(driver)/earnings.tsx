@@ -12,6 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { z } from "zod";
 
 import { useAuth } from "@/context/AuthContext";
+import { WithdrawalPanel } from "@/components/WithdrawalPanel";
 import { apiGet } from "@/lib/api";
 import { formatINR } from "@/lib/money";
 import { COLORS } from "@/lib/theme";
@@ -182,6 +183,13 @@ export default function DriverEarningsScreen() {
             atomic PostgreSQL RPCs with unique idempotency keys.
           </Text>
         </View>
+
+        <WithdrawalPanel
+          mode="driver"
+          onMutated={() => {
+            void loadEarnings(true);
+          }}
+        />
 
         {error && (
           <View style={styles.errorBox}>

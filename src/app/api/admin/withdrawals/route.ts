@@ -1,0 +1,105 @@
+import { NextResponse } from "next/server";
+import { authErrorResponse, requireRole } from "@/lib/auth";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  sanitizeWithdrawalForUser,
+  type RawWithdrawalRow,
+} from "@/lib/withdrawals";
+
+export async function GET(request: Request) {
+  try {
+    await requireRole(request, ["admin"]);
+    const admin = createAdminClient();
+
+    const { data: rows, error } = await admin
+      .from("withdrawal_requests")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100);
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message, code: "DB_ERROR" },
+        { status: 500 }
+      );
+    }
+
+    const rawList = (rows ?? []) as RawWithdrawalRow[];
+    const userIds = [...new Set(rawList.map((r) => r.user_id))];
+    const orderIds = [
+      ...new Set(
+        rawList
+          .map((r) => r.source_order_id)
+          .filter((id): id is string => Boolean(id))
+      ),
+    ];
+
+    const [usersRes, ordersRes] = await Promise.all([
+      userIds.length > 0
+        ? admin
+            .from("users")
+            .select("id, full_name, phone, email, role")
+            .in("id", userIds)
+        : Promise.resolve({ data: [] }),
+      orderIds.length > 0
+        ? admin
+            .from("orders")
+            .select("id, order_code, status, upi_paid_paise, pg_payment_id")
+            .in("id", orderIds)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const userMap = new Map<
+      string,
+      { id: string; full_name: string | null; phone: string; email: string | null; role: string }
+    >();
+    for (const u of (usersRes.data ?? []) as Array<{
+      id: string;
+      full_name: string | null;
+      phone: string;
+      email: string | null;
+      role: string;
+    }>) {
+      userMap.set(u.id, u);
+    }
+
+    const orderMap = new Map<
+      string,
+      {
+        id: string;
+        order_code: string;
+        status: string;
+        upi_paid_paise: number;
+        pg_payment_id: string | null;
+      }
+    >();
+    for (const o of (ordersRes.data ?? []) as Array<{
+      id: string;
+      order_code: string;
+      status: string;
+      upi_paid_paise: number;
+      pg_payment_id: string | null;
+    }>) {
+      orderMap.set(o.id, o);
+    }
+
+    const withdrawals = rawList.map((row) => ({
+      ...sanitizeWithdrawalForUser(row),
+      user: userMap.get(row.user_id) ?? null,
+      source_order: row.source_order_id
+        ? orderMap.get(row.source_order_id) ?? null
+        : null,
+      // Admin modal receives full payout details for manual transfer execution only
+      admin_payout_details: {
+        upi_id: row.upi_id,
+        account_holder_name: row.account_holder_name,
+        bank_account_number: row.bank_account_number,
+        ifsc_code: row.ifsc_code,
+      },
+    }));
+
+    return NextResponse.json({ withdrawals });
+  } catch (error) {
+    return authErrorResponse(error);
+  }
+}
