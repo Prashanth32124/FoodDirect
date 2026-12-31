@@ -281,6 +281,7 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
     vi.stubEnv("DEV_AUTH_SECRET", "instamojo-test-dev-secret-12345678");
     vi.stubEnv("ENABLE_WALLET_TOPUP", "true");
     vi.stubEnv("PAYMENT_MODE", "live");
+    vi.stubEnv("PAYMENT_GATEWAY", "instamojo");
     vi.stubEnv("PAYMENT_PROVIDER", "instamojo");
     vi.stubEnv("INSTAMOJO_API_KEY", "test_imojo_api_key");
     vi.stubEnv("INSTAMOJO_AUTH_TOKEN", "test_imojo_auth_token");
@@ -336,9 +337,13 @@ describe("Instamojo v1.1 Payment Provider & Webhook Suite", () => {
     expect(verifyInstamojoWebhookMac(nonHex.toString())).toBe(false);
   });
 
-  it("auto-detects instamojo provider when keys are set and calls v1.1 form API", async () => {
-    delete process.env.PAYMENT_PROVIDER;
+  it("selects instamojo when PAYMENT_GATEWAY=instamojo and defaults to payu when unset", async () => {
     expect(getPaymentProvider()).toBe("instamojo");
+    vi.stubEnv("PAYMENT_GATEWAY", "");
+    vi.stubEnv("PAYMENT_PROVIDER", "");
+    expect(getPaymentProvider()).toBe("payu");
+    vi.stubEnv("PAYMENT_GATEWAY", "instamojo");
+    vi.stubEnv("PAYMENT_PROVIDER", "instamojo");
 
     fetchSpy.mockResolvedValueOnce(
       new Response(

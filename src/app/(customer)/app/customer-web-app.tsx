@@ -1989,7 +1989,7 @@ export function CustomerWebApp({
         json.payment.mode === "sandbox" ||
         json.payment.mode === "live"
       ) {
-        const provider = (json.payment.provider as string | undefined) ?? "razorpay";
+        const provider = (json.payment.provider as string | undefined) ?? "payu";
         const paymentUrl = (json.payment.payment_url as string | null) ?? null;
         if (provider === "razorpay") {
           const rzpOrderId =
@@ -2184,7 +2184,7 @@ export function CustomerWebApp({
         key_id?: string | null;
         razorpay_order_id?: string | null;
         mode?: "mock" | "sandbox" | "live";
-        provider?: "razorpay" | "instamojo" | "cashfree";
+        provider?: "payu" | "razorpay" | "instamojo" | "cashfree";
         payment_session_id?: string | null;
         payment_url?: string | null;
       };
@@ -2193,7 +2193,7 @@ export function CustomerWebApp({
         return;
       }
 
-      const provider = json.provider ?? walletData?.payment_provider ?? "razorpay";
+      const provider = json.provider ?? walletData?.payment_provider ?? "payu";
       const paymentUrl = json.payment_url ?? null;
 
       if (provider === "razorpay") {
@@ -3814,13 +3814,13 @@ export function CustomerWebApp({
                         </p>
                       </div>
                       <span className="inline-flex rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-1 text-[10px] font-bold tracking-wide text-[#111827] uppercase">
-                        {walletData?.payment_provider === "payu"
-                          ? "PayU"
-                          : walletData?.payment_provider === "razorpay"
-                            ? "Razorpay"
-                            : walletData?.payment_provider === "cashfree"
-                              ? "Cashfree"
-                              : "Instamojo"}
+                        {walletData?.payment_provider === "razorpay"
+                          ? "Razorpay"
+                          : walletData?.payment_provider === "cashfree"
+                            ? "Cashfree"
+                            : walletData?.payment_provider === "instamojo"
+                              ? "Instamojo"
+                              : "PayU India"}
                       </span>
                     </div>
 

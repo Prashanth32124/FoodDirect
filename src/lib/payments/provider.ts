@@ -2,7 +2,14 @@ import "server-only";
 
 import crypto from "node:crypto";
 import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
-import { buildPayuTxnId, verifyPayuTransaction } from "@/lib/payments/payu";
+import {
+  buildPayuTxnId,
+  getPayuCredentials,
+  PaymentGatewayConfigError,
+  verifyPayuTransaction,
+} from "@/lib/payments/payu";
+
+export { PaymentGatewayConfigError };
 
 export type PaymentMode = "mock" | "sandbox" | "live";
 export type PaymentProvider = "payu" | "razorpay" | "instamojo" | "cashfree";
@@ -72,27 +79,10 @@ export function getPaymentProvider(): PaymentProvider {
     return gateway;
   }
   const raw = process.env.PAYMENT_PROVIDER?.trim().toLowerCase();
-  if (
-    raw === "payu" ||
-    raw === "razorpay" ||
-    raw === "instamojo" ||
-    raw === "cashfree"
-  ) {
+  if (raw === "payu" || raw === "instamojo" || raw === "cashfree") {
     return raw;
   }
-  if (
-    process.env.RAZORPAY_KEY_ID?.trim() &&
-    process.env.RAZORPAY_KEY_SECRET?.trim()
-  ) {
-    return "razorpay";
-  }
-  if (
-    process.env.INSTAMOJO_API_KEY?.trim() &&
-    process.env.INSTAMOJO_AUTH_TOKEN?.trim()
-  ) {
-    return "instamojo";
-  }
-  return "cashfree";
+  return "payu";
 }
 
 export const WALLET_TOPUP_DISABLED_ERROR =
@@ -540,6 +530,10 @@ export async function createEscrowCheckoutSession(
   }
 
   if (provider === "payu") {
+    // Fail fast with PaymentGatewayConfigError if PayU credentials are missing;
+    // never fall back to Razorpay or another provider.
+    getPayuCredentials();
+
     const txnid = buildPayuTxnId(params.orderCode, params.orderId);
     const baseOrigin = params.returnUrl
       ? new URL(params.returnUrl).origin
@@ -558,6 +552,11 @@ export async function createEscrowCheckoutSession(
   }
 
   if (provider === "razorpay") {
+    if (process.env.PAYMENT_GATEWAY?.trim().toLowerCase() !== "razorpay") {
+      throw new PaymentGatewayConfigError(
+        "Razorpay checkout is disabled; PayU India is the active payment gateway."
+      );
+    }
     const purpose = params.purpose ?? "order_checkout";
     const notes: Record<string, string> =
       purpose === "wallet_topup"

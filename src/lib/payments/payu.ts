@@ -5,6 +5,16 @@ import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
 
 export type PayuMode = "live" | "test";
 
+export class PaymentGatewayConfigError extends Error {
+  readonly status = 500 as const;
+  readonly code = "PAYMENT_GATEWAY_NOT_CONFIGURED" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentGatewayConfigError";
+  }
+}
+
 export interface PayuEndpoints {
   mode: PayuMode;
   paymentUrl: string;
@@ -125,11 +135,8 @@ function normalizePayuEmail(rawEmail: string | null | undefined): string {
 
 export function getPayuMode(): PayuMode {
   const raw = process.env.PAYU_MODE?.trim().toLowerCase();
-  if (raw === "live") return "live";
   if (raw === "test") return "test";
-  return process.env.PAYMENT_MODE?.trim().toLowerCase() === "live"
-    ? "live"
-    : "test";
+  return "live";
 }
 
 export function getPayuEndpoints(mode: PayuMode = getPayuMode()): PayuEndpoints {
@@ -151,8 +158,8 @@ export function getPayuCredentials(): PayuCredentials {
   const key = process.env.PAYU_MERCHANT_KEY?.trim();
   const salt = process.env.PAYU_MERCHANT_SALT?.trim();
   if (!key || !salt) {
-    throw new Error(
-      "Missing PAYU_MERCHANT_KEY or PAYU_MERCHANT_SALT environment variable."
+    throw new PaymentGatewayConfigError(
+      "PayU India payment gateway is not configured on the server (missing PAYU_MERCHANT_KEY or PAYU_MERCHANT_SALT)."
     );
   }
   return { key, salt };

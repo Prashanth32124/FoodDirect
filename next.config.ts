@@ -5,15 +5,15 @@ const isProduction = process.env.NODE_ENV === "production";
 const csp = [
   "default-src 'self'",
   isProduction
-    ? "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://*.razorpay.com https://sdk.cashfree.com https://*.cashfree.com"
-    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://sdk.cashfree.com https://*.cashfree.com",
+    ? "script-src 'self' 'unsafe-inline' https://*.payu.in https://checkout.razorpay.com https://*.razorpay.com https://sdk.cashfree.com https://*.cashfree.com"
+    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.payu.in https://checkout.razorpay.com https://*.razorpay.com https://sdk.cashfree.com https://*.cashfree.com",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://*.supabase.co https://cdn.razorpay.com https://*.razorpay.com",
+  "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://*.supabase.co https://*.payu.in https://cdn.razorpay.com https://*.razorpay.com",
   "font-src 'self' data:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com https://sdk.cashfree.com",
-  "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com https://sdk.cashfree.com",
+  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://secure.payu.in https://test.payu.in https://*.payu.in https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com https://sdk.cashfree.com",
+  "frame-src 'self' https://secure.payu.in https://test.payu.in https://*.payu.in https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com https://sdk.cashfree.com",
   "frame-ancestors 'none'",
-  "form-action 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com",
+  "form-action 'self' https://secure.payu.in https://test.payu.in https://*.payu.in https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.instamojo.com https://test.instamojo.com https://*.instamojo.com https://*.cashfree.com",
   "object-src 'none'",
   "base-uri 'self'",
 ].join("; ");

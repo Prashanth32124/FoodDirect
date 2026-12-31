@@ -189,6 +189,7 @@ describe("Real Cashfree Wallet Top-Up & Payout Manual Fallback", () => {
     vi.stubEnv("DEV_AUTH_SECRET", "topup-test-dev-secret-1234567890");
     vi.stubEnv("ENABLE_WALLET_TOPUP", "true");
     vi.stubEnv("PAYMENT_MODE", "sandbox");
+    vi.stubEnv("PAYMENT_GATEWAY", "cashfree");
     vi.stubEnv("CASHFREE_APP_ID", "cf_test_app_id");
     vi.stubEnv("CASHFREE_SECRET_KEY", "cf_test_secret_key");
     vi.stubEnv("CASHFREE_WEBHOOK_SECRET", "cf_test_webhook_secret");

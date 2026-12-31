@@ -222,6 +222,7 @@ describe("Razorpay Integration (Orders, Wallet Top-Ups, Webhooks & RRN Refunds)"
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH_BYPASS", "true");
     vi.stubEnv("DEV_AUTH_SECRET", "unit-test-dev-secret-1234567890");
     vi.stubEnv("PAYMENT_MODE", "sandbox");
+    vi.stubEnv("PAYMENT_GATEWAY", "razorpay");
     vi.stubEnv("PAYMENT_PROVIDER", "razorpay");
     vi.stubEnv("RAZORPAY_KEY_ID", "rzp_test_unit12345");
     vi.stubEnv("RAZORPAY_KEY_SECRET", "unit_razorpay_key_secret_abc");

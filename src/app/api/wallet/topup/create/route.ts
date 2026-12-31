@@ -8,6 +8,7 @@ import {
   getPaymentMode,
   getPaymentProvider,
   isWalletTopupEnabled,
+  PaymentGatewayConfigError,
   WALLET_TOPUP_DISABLED_ERROR,
 } from "@/lib/payments/provider";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
@@ -94,6 +95,7 @@ export async function POST(request: Request) {
 
       if (existingTopup && existingTopup.payment_session_id) {
         const provider = getPaymentProvider();
+        const isPayu = provider === "payu";
         const isRazorpay = provider === "razorpay";
         const keyId = isRazorpay
           ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID?.trim() ||
@@ -107,9 +109,11 @@ export async function POST(request: Request) {
             mode,
             provider,
             payment_session_id: existingTopup.payment_session_id,
-            payment_url: isRazorpay
-              ? `${getAppBaseUrl(new URL(request.url).origin)}/pay/razorpay/${encodeURIComponent(existingTopup.payment_session_id)}`
-              : null,
+            payment_url: isPayu
+              ? `${getAppBaseUrl(new URL(request.url).origin)}/pay/payu/${encodeURIComponent(existingTopup.payment_session_id)}`
+              : isRazorpay
+                ? `${getAppBaseUrl(new URL(request.url).origin)}/pay/razorpay/${encodeURIComponent(existingTopup.payment_session_id)}`
+                : null,
             ...(isRazorpay
               ? {
                   razorpay_order_id: existingTopup.payment_session_id,
@@ -173,15 +177,19 @@ export async function POST(request: Request) {
     const reqOrigin = new URL(request.url).origin;
     const baseUrl = getAppBaseUrl(reqOrigin);
     const returnUrl =
-      provider === "instamojo" || provider === "razorpay"
+      provider === "payu" ||
+      provider === "instamojo" ||
+      provider === "razorpay"
         ? `${baseUrl}/app?wallet_topup_id=${topupOrderId}`
         : `${baseUrl}/app?wallet_topup_id={order_id}`;
     const notifyUrl =
-      provider === "razorpay"
-        ? `${baseUrl}/api/webhooks/razorpay`
-        : provider === "instamojo"
-          ? `${baseUrl}/api/webhooks/instamojo`
-          : `${baseUrl}/api/webhooks/cashfree`;
+      provider === "payu"
+        ? `${baseUrl}/api/webhooks/payu`
+        : provider === "razorpay"
+          ? `${baseUrl}/api/webhooks/razorpay`
+          : provider === "instamojo"
+            ? `${baseUrl}/api/webhooks/instamojo`
+            : `${baseUrl}/api/webhooks/cashfree`;
 
     let session;
     try {
@@ -199,6 +207,16 @@ export async function POST(request: Request) {
         .from("wallet_topup_orders")
         .update({ status: "FAILED" })
         .eq("id", topupOrderId);
+
+      if (err instanceof PaymentGatewayConfigError) {
+        return NextResponse.json(
+          {
+            error: err.message,
+            code: "PAYMENT_GATEWAY_NOT_CONFIGURED",
+          },
+          { status: 500 }
+        );
+      }
 
       return NextResponse.json(
         {

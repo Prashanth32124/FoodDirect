@@ -15,6 +15,7 @@ import {
   getAppBaseUrl,
   getPaymentMode,
   getPaymentProvider,
+  PaymentGatewayConfigError,
 } from "@/lib/payments/provider";
 import {
   buildAuthoritativeQuote,
@@ -601,6 +602,16 @@ export async function POST(request: Request) {
           cancel_stage: "PAYMENT_INIT_FAILED",
         })
         .eq("id", orderId);
+
+      if (err instanceof PaymentGatewayConfigError) {
+        return NextResponse.json(
+          {
+            error: err.message,
+            code: "PAYMENT_GATEWAY_NOT_CONFIGURED",
+          },
+          { status: 500 }
+        );
+      }
 
       return NextResponse.json(
         {

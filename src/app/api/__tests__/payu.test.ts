@@ -16,6 +16,7 @@ import {
   createEscrowCheckoutSession,
   getPaymentProvider,
   initiateGatewayRefund,
+  PaymentGatewayConfigError,
 } from "@/lib/payments/provider";
 
 const TEST_KEY = "TESTMERCHKEY";
@@ -302,7 +303,56 @@ describe("PayU India Hosted Checkout", () => {
     }
 
     delete process.env.PAYMENT_GATEWAY;
+    delete process.env.PAYMENT_PROVIDER;
+    expect(getPaymentProvider()).toBe("payu");
+
+    // Legacy PAYMENT_PROVIDER=razorpay must NOT activate Razorpay
+    process.env.PAYMENT_PROVIDER = "razorpay";
+    expect(getPaymentProvider()).toBe("payu");
+
+    // Only explicit PAYMENT_GATEWAY=razorpay selects Razorpay
+    process.env.PAYMENT_GATEWAY = "razorpay";
     expect(getPaymentProvider()).toBe("razorpay");
+
+    // PAYU_MODE defaults to live when unset
+    delete process.env.PAYU_MODE;
+    expect(getPayuMode()).toBe("live");
+    expect(getPayuEndpoints()).toEqual({
+      mode: "live",
+      paymentUrl: "https://secure.payu.in/_payment",
+      verifyUrl: "https://info.payu.in/merchant/postservice?form=2",
+    });
+  });
+
+  it("throws PaymentGatewayConfigError (500) when PayU credentials are missing instead of falling back to Razorpay", async () => {
+    delete process.env.PAYMENT_GATEWAY;
+    delete process.env.PAYMENT_PROVIDER;
+    delete process.env.PAYU_MERCHANT_KEY;
+    delete process.env.PAYU_MERCHANT_SALT;
+    process.env.RAZORPAY_KEY_ID = "rzp_test_should_not_use";
+    process.env.RAZORPAY_KEY_SECRET = "rzp_secret_should_not_use";
+
+    expect(getPaymentProvider()).toBe("payu");
+
+    let caught: unknown;
+    try {
+      await createEscrowCheckoutSession({
+        orderId: ORDER_ID,
+        orderCode: "FD-TEST01",
+        amountPaise: 19550,
+        customerId: CUSTOMER_ID,
+        customerPhone: "+919876543210",
+        returnUrl: "https://food-direct-rosy.vercel.app/app?payment_order_id=1",
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(PaymentGatewayConfigError);
+    if (caught instanceof PaymentGatewayConfigError) {
+      expect(caught.status).toBe(500);
+      expect(caught.code).toBe("PAYMENT_GATEWAY_NOT_CONFIGURED");
+    }
   });
 
   it("rejects tampered webhook signature with 401", async () => {
