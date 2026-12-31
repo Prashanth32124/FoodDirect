@@ -3,22 +3,27 @@
 import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowLeft, Download, Loader2, Printer, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Download, Loader2, Printer, RefreshCw, ShieldCheck } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 interface QrResponse {
   restaurant_id: string;
+  short_id?: string;
   restaurant_name: string;
   area: string;
   qr_payload: string;
   qr_data_url: string;
+  pickup_qr_token?: string;
+  pickup_qr_version?: number;
+  pickup_qr_data_url?: string;
 }
 
 export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
   const [qr, setQr] = useState<QrResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rotating, setRotating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadQr = useCallback(async () => {
@@ -52,11 +57,32 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
     const anchor = document.createElement("a");
-    anchor.href = qr.qr_data_url;
-    anchor.download = `food-direct-qr-${safeSlug || qr.restaurant_id}.png`;
+    anchor.href = qr.pickup_qr_data_url ?? qr.qr_data_url;
+    anchor.download = `food-direct-pickup-qr-${safeSlug || qr.restaurant_id}-v${qr.pickup_qr_version ?? 1}.png`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+  }
+
+  async function handleRotateQr() {
+    if (!qr || rotating) return;
+    setRotating(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/restaurants/${restaurantId}/qr`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as QrResponse & { error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Failed to rotate pickup QR.");
+        return;
+      }
+      setQr(data);
+    } catch {
+      setError("Network error rotating pickup QR.");
+    } finally {
+      setRotating(false);
+    }
   }
 
   return (
@@ -84,12 +110,23 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
             </Button>
             <Button
               type="button"
+              variant="outline"
+              size="sm"
+              disabled={rotating}
+              onClick={() => void handleRotateQr()}
+              className="gap-1.5 rounded-xl border-[#D32F2F]/30 bg-white font-bold text-[#D32F2F]"
+            >
+              <RefreshCw className={`size-4 ${rotating ? "animate-spin" : ""}`} />
+              <span>Rotate QR</span>
+            </Button>
+            <Button
+              type="button"
               size="sm"
               onClick={() => window.print()}
               className="gap-1.5 rounded-xl bg-[#00A859] font-bold text-white hover:bg-[#008F4C]"
             >
               <Printer className="size-4" />
-              <span>Print Standee</span>
+              <span>Print Sticker</span>
             </Button>
           </div>
         )}
@@ -122,28 +159,31 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
           {/* Restaurant Identity */}
           <div className="px-6 pt-6 text-center">
             <p className="text-xs font-bold tracking-widest text-[#008F4C] uppercase">
-              Authorized Counter QR Standee
+              Driver Pickup Verification QR &bull; v{qr.pickup_qr_version ?? 1}
             </p>
             <h1 className="mt-1.5 text-2xl font-extrabold leading-tight text-[#111827]">
               {qr.restaurant_name}
             </h1>
             <p className="mt-1 text-sm font-medium text-[#686B78]">
-              {qr.area}, Vijayawada
+              {qr.area}, Vijayawada &bull; ID: {qr.short_id ?? qr.restaurant_id.slice(0, 8).toUpperCase()}
             </p>
           </div>
 
           {/* QR Image */}
-          <div className="flex justify-center px-6 py-6">
+          <div className="flex flex-col items-center px-6 py-6">
             <div className="rounded-2xl border-4 border-[#00A859] bg-white p-3">
               <Image
-                src={qr.qr_data_url}
-                alt={`Food Direct Counter QR for ${qr.restaurant_name}`}
+                src={qr.pickup_qr_data_url ?? qr.qr_data_url}
+                alt={`Driver Pickup Verification QR — Unique to ${qr.restaurant_name}`}
                 width={260}
                 height={260}
                 unoptimized
                 className="block size-[260px]"
               />
             </div>
+            <p className="mt-3 text-center text-xs font-extrabold text-[#008F4C]">
+              Driver Pickup Verification QR — Unique to {qr.restaurant_name}
+            </p>
           </div>
 
           {/* Cashier / Driver Instructions */}

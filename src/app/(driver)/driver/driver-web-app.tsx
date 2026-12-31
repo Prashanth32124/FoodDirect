@@ -95,6 +95,7 @@ interface DriverOrder {
   distance_meters: number;
   delivery_base_paise?: number;
   delivery_fee_paise: number;
+  tip_paise?: number;
   driver_payout_paise?: number;
   driver_payout?: number;
   pickup_distance_km?: number | null;
@@ -1351,6 +1352,41 @@ export function DriverWebApp({
           return;
         }
         setGpsShareStatus("sharing");
+        if (qrToSubmit.toUpperCase().startsWith("FDQR1:")) {
+          const res = await fetch(
+            `/api/orders/${encodeURIComponent(activeOrder.id)}/pickup-scan`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                qr_token: qrToSubmit,
+                lat: posResult.lat,
+                lng: posResult.lng,
+                ...(posResult.accuracy !== undefined
+                  ? { accuracy_m: posResult.accuracy }
+                  : {}),
+              }),
+            }
+          );
+          const json = await res.json();
+          if (!res.ok) throw new Error(json.error ?? "Pickup QR verification failed.");
+          const sp = json.split ?? {};
+          const restPaise = Number(sp.restaurant_amount_paise ?? 0);
+          const tipPaiseVal = Number(sp.driver_tip_paise ?? 0);
+          const driverTotalPaise = Number(sp.driver_delivery_paise ?? 0) + tipPaiseVal;
+          setQrReceipt({
+            amount_paise: restPaise,
+            restaurant_name: json.restaurant_name,
+            order_code: json.order_code,
+            pg_transfer_ref: null,
+          });
+          setActionMsg(
+            `${formatINR(restPaise)} released to ${json.restaurant_name} · Your ${formatINR(driverTotalPaise)}${tipPaiseVal > 0 ? ` (incl. ${formatINR(tipPaiseVal)} tip)` : ""} unlocks at Delivery OTP.`
+          );
+          setQrInput("");
+          await loadJobs();
+          return;
+        }
         const res = await fetch("/api/orders/verify-qr-payout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2020,6 +2056,9 @@ export function DriverWebApp({
                             activeOrder.delivery_base_paise ??
                               activeOrder.delivery_fee_paise
                           )}
+                          {(activeOrder.tip_paise ?? 0) > 0
+                            ? ` + ${formatINR(activeOrder.tip_paise ?? 0)} Tip`
+                            : ""}
                         </span>
                       </div>
                     </div>

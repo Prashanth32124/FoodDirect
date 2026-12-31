@@ -1,6 +1,7 @@
 import "server-only";
 
 import { dispatchMerchantNewOrderAlert } from "@/lib/notifications";
+import { computeOrderSettlementSplit } from "@/lib/payments/payu-split";
 import type { SettlementResult } from "@/lib/payments/razorpay-settlement";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -33,7 +34,15 @@ interface OrderRowForPayuSettlement {
   id: string;
   order_code: string;
   customer_id: string;
+  restaurant_id?: string;
   status: OrderStatus;
+  food_base_paise?: number | null;
+  food_subtotal_paise?: number;
+  delivery_base_paise?: number | null;
+  delivery_fee_paise?: number;
+  platform_fee_paise?: number;
+  tip_paise?: number | null;
+  total_paise?: number;
   wallet_used_paise: number;
   upi_paid_paise: number;
   cancel_stage: string | null;
@@ -73,7 +82,7 @@ export async function settlePayuOrderPayment(params: {
   let query = admin
     .from("orders")
     .select(
-      "id, order_code, customer_id, status, wallet_used_paise, upi_paid_paise, cancel_stage, pg_payment_session_id, pg_payment_id"
+      "id, order_code, customer_id, restaurant_id, status, food_base_paise, food_subtotal_paise, delivery_base_paise, delivery_fee_paise, platform_fee_paise, tip_paise, total_paise, wallet_used_paise, upi_paid_paise, cancel_stage, pg_payment_session_id, pg_payment_id"
     );
 
   if (params.orderId) {
@@ -170,6 +179,39 @@ export async function settlePayuOrderPayment(params: {
   }
 
   if (transitioned) {
+    // Initialize 3-way settlement split (held at PayU pending pickup QR & delivery OTP)
+    if (
+      order.restaurant_id &&
+      typeof order.food_subtotal_paise === "number" &&
+      typeof order.delivery_fee_paise === "number" &&
+      typeof order.platform_fee_paise === "number" &&
+      typeof order.total_paise === "number"
+    ) {
+      try {
+        const split = computeOrderSettlementSplit({
+          food_base_paise: order.food_base_paise,
+          food_subtotal_paise: order.food_subtotal_paise,
+          delivery_base_paise: order.delivery_base_paise,
+          delivery_fee_paise: order.delivery_fee_paise,
+          platform_fee_paise: order.platform_fee_paise,
+          tip_paise: order.tip_paise,
+          total_paise: order.total_paise,
+        });
+        await admin.from("order_settlement_splits").upsert(
+          {
+            order_id: order.id,
+            restaurant_id: order.restaurant_id,
+            driver_id: null,
+            ...split,
+            restaurant_status: "HELD_PENDING_PICKUP",
+            driver_status: "HELD_PENDING_DELIVERY",
+          },
+          { onConflict: "order_id", ignoreDuplicates: true }
+        );
+      } catch {
+        // Non-blocking
+      }
+    }
     void dispatchMerchantNewOrderAlert(order.id).catch((err) => {
       console.warn("[FoodDirect][Notify] payu alert failed:", err);
     });

@@ -41,7 +41,7 @@ export async function GET(request: Request) {
     const { data: restaurants, error: restError } = await admin
       .from("restaurants")
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, settlement_mode, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, is_open, avg_prep_mins, created_at"
       )
       .order("created_at", { ascending: false });
 
@@ -161,12 +161,14 @@ export async function POST(request: Request) {
         lat: parsed.data.lat,
         lng: parsed.data.lng,
         qr_secret_token: qrSecretToken,
+        qr_token_version: 1,
+        settlement_mode: "ledger_manual",
         pg_beneficiary_id: pgBeneficiaryId,
         is_open: parsed.data.is_open,
         avg_prep_mins: parsed.data.avg_prep_mins,
       })
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, settlement_mode, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, is_open, avg_prep_mins, created_at"
       )
       .single();
 

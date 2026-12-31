@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { AdminRestaurantSettlementsSection } from "@/components/admin/AdminRestaurantSettlementsSection";
 import { AdminWithdrawalsSection } from "@/components/admin/AdminWithdrawalsSection";
 import { filterFinancePayouts } from "@/lib/admin-helpers";
 import { formatINR } from "@/lib/money";
@@ -1016,6 +1017,8 @@ export function FinanceClient() {
           </div>
         </div>
       )}
+
+      <AdminRestaurantSettlementsSection />
 
       <AdminWithdrawalsSection
         onSettled={() => {

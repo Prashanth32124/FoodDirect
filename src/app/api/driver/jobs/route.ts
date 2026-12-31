@@ -42,6 +42,7 @@ interface SafeDriverOrderRow {
   distance_meters: number;
   delivery_base_paise?: number | null;
   delivery_fee_paise: number;
+  tip_paise?: number | null;
   food_base_paise?: number | null;
   food_subtotal_paise: number;
   qr_scanned_at: string | null;
@@ -124,7 +125,7 @@ export async function GET(request: Request) {
     const { data: activeRows } = await admin
       .from("orders")
       .select(
-        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, delivery_base_paise, delivery_fee_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, pickup_photo_meta, handover_photo_url, handover_photo_meta, dispute_open_bag_photo_url, dispute_open_bag_photo_meta, all_items_confirmed, handover_mode, otp_unlocked_at, doorstep_dispute_json, deadlock_escalated_at, created_at"
+        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, delivery_base_paise, delivery_fee_paise, tip_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, pickup_photo_meta, handover_photo_url, handover_photo_meta, dispute_open_bag_photo_url, dispute_open_bag_photo_meta, all_items_confirmed, handover_mode, otp_unlocked_at, doorstep_dispute_json, deadlock_escalated_at, created_at"
       )
       .eq("driver_id", user.id)
       .in("status", DRIVER_ACTIVE_STATUSES)
@@ -140,7 +141,7 @@ export async function GET(request: Request) {
       const { data: openRows, error: openError } = await admin
         .from("orders")
         .select(
-          "id, order_code, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, delivery_base_paise, delivery_fee_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, created_at"
+          "id, order_code, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, delivery_base_paise, delivery_fee_paise, tip_paise, food_base_paise, food_subtotal_paise, qr_scanned_at, merchant_ready_at, created_at"
         )
         .eq("status", "CONFIRMED")
         .order("created_at", { ascending: true })
@@ -305,6 +306,10 @@ export async function GET(request: Request) {
             ? order.delivery_base_paise
             : order.delivery_fee_paise,
         delivery_fee_paise: order.delivery_fee_paise,
+        tip_paise:
+          typeof order.tip_paise === "number" && order.tip_paise > 0
+            ? Math.trunc(order.tip_paise)
+            : 0,
         driver_payout_paise: driverPayoutPaise,
         driver_payout: driverPayoutPaise,
         pickup_distance_km: metrics?.pickup_distance_km ?? null,

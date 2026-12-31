@@ -245,7 +245,9 @@ export default function DriverEarningsScreen() {
                       ]}
                     >
                       {isDelivery
-                        ? "Settled"
+                        ? entry.note?.toLowerCase().includes("tip")
+                          ? "100% Customer Tip"
+                          : "Settled"
                         : isTravelComp
                           ? "Cancelled w/ Travel Comp"
                           : entry.entry_type === "CREDIT"

@@ -11,6 +11,7 @@ import {
   UtensilsCrossed,
   X,
 } from "lucide-react";
+import { AdminRestaurantQrGrid } from "@/components/admin/AdminRestaurantQrGrid";
 import { formatINR } from "@/lib/money";
 
 interface AdminRestaurant {
@@ -22,6 +23,7 @@ interface AdminRestaurant {
   lat: number;
   lng: number;
   pg_beneficiary_id: string | null;
+  qr_token_version?: number;
   is_open: boolean;
   avg_prep_mins: number;
   menu_item_count: number;
@@ -422,6 +424,17 @@ export function AdminDashboard() {
           </div>
         )}
       </div>
+
+      {restaurants.length > 0 && (
+        <AdminRestaurantQrGrid
+          restaurants={restaurants.map((r) => ({
+            id: r.id,
+            name: r.name,
+            area: r.area,
+            qr_token_version: r.qr_token_version,
+          }))}
+        />
+      )}
 
       {/* Add Restaurant Modal */}
       {modalOpen && (

@@ -192,10 +192,53 @@ export interface RestaurantRow {
   lat: number;
   lng: number;
   qr_secret_token: string;
+  qr_token_version?: number;
+  payu_child_merchant_key?: string | null;
+  payout_account_holder?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
+  settlement_mode?: "ledger_manual" | "payu_split";
   pg_beneficiary_id: string | null;
   is_open: boolean;
   avg_prep_mins: number;
   created_at: string;
+}
+
+export type SettlementSplitRestaurantStatus =
+  | "HELD_PENDING_PICKUP"
+  | "RELEASED_ON_QR_SCAN"
+  | "PAYU_RELEASE_REQUESTED"
+  | "SETTLED"
+  | "REFUNDED_REVERSED";
+
+export type SettlementSplitDriverStatus =
+  | "HELD_PENDING_DELIVERY"
+  | "CREDITED_TO_WALLET"
+  | "REFUNDED_REVERSED";
+
+export interface OrderSettlementSplitRow {
+  id: string;
+  order_id: string;
+  restaurant_id: string;
+  driver_id: string | null;
+  gross_total_paise: number;
+  restaurant_amount_paise: number;
+  driver_delivery_paise: number;
+  driver_tip_paise: number;
+  platform_fee_paise: number;
+  restaurant_status: SettlementSplitRestaurantStatus;
+  driver_status: SettlementSplitDriverStatus;
+  qr_scanned_at: string | null;
+  qr_scanned_by: string | null;
+  qr_scan_distance_m: number | null;
+  qr_proximity_flagged: boolean;
+  payu_split_ref: string | null;
+  payu_release_response: Record<string, unknown> | null;
+  settled_at: string | null;
+  settlement_utr: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface MenuItemRow {
@@ -256,6 +299,7 @@ export interface OrderRow {
   delivery_gst_paise: number;
   delivery_fee_paise: number;
   platform_fee_paise: number;
+  tip_paise?: number;
   wallet_used_paise: number;
   upi_paid_paise: number;
   total_paise: number;

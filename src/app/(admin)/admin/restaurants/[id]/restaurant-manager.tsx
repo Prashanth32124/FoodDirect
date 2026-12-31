@@ -36,6 +36,13 @@ interface RestaurantDetail {
   lat: number;
   lng: number;
   pg_beneficiary_id: string | null;
+  qr_token_version?: number;
+  payu_child_merchant_key?: string | null;
+  payout_account_holder?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
+  settlement_mode?: "ledger_manual" | "payu_split";
   is_open: boolean;
   avg_prep_mins: number;
 }
@@ -71,6 +78,12 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   const [rLng, setRLng] = useState("");
   const [rPrep, setRPrep] = useState("20");
   const [rOpen, setROpen] = useState(true);
+  const [pHolder, setPHolder] = useState("");
+  const [pUpi, setPUpi] = useState("");
+  const [pBankAcct, setPBankAcct] = useState("");
+  const [pIfsc, setPIfsc] = useState("");
+  const [pChildKey, setPChildKey] = useState("");
+  const [pMode, setPMode] = useState<"ledger_manual" | "payu_split">("ledger_manual");
   const [savingRest, setSavingRest] = useState(false);
   const [regeneratingQr, setRegeneratingQr] = useState(false);
 
@@ -128,6 +141,12 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       setRLng(String(r.lng));
       setRPrep(String(r.avg_prep_mins));
       setROpen(r.is_open);
+      setPHolder(r.payout_account_holder ?? "");
+      setPUpi(r.payout_upi_id ?? "");
+      setPIfsc(r.payout_ifsc ?? "");
+      setPChildKey(r.payu_child_merchant_key ?? "");
+      setPMode(r.settlement_mode === "payu_split" ? "payu_split" : "ledger_manual");
+      setPBankAcct("");
 
       setItems(menuData.items ?? []);
     } catch {
@@ -177,6 +196,12 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
           lng: parsedLng,
           avg_prep_mins: parsedPrep,
           is_open: rOpen,
+          payout_account_holder: pHolder.trim() || null,
+          payout_upi_id: pUpi.trim() || null,
+          payout_ifsc: pIfsc.trim() ? pIfsc.trim().toUpperCase() : null,
+          payu_child_merchant_key: pChildKey.trim() || null,
+          settlement_mode: pMode,
+          ...(pBankAcct.trim() ? { payout_bank_account: pBankAcct.trim() } : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -188,7 +213,8 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
         return;
       }
       setRestaurant(data.restaurant);
-      setNotice("Restaurant details saved.");
+      setPBankAcct("");
+      setNotice("Restaurant details & payout settings saved.");
     } catch {
       setError("Network error saving restaurant.");
     } finally {
@@ -206,7 +232,7 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       const res = await fetch(`/api/admin/restaurants/${restaurantId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ regenerate_qr: true }),
+        body: JSON.stringify({ regenerate_qr: true, rotate_pickup_qr: true }),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
@@ -525,6 +551,84 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                 placeholder="20"
                 required
               />
+            </div>
+            <div className="border-t border-[#EAECEF] pt-3 sm:col-span-3">
+              <p className="mb-2 text-xs font-extrabold text-[#111827]">
+                Payout &amp; Split Config (Pickup QR v{restaurant.qr_token_version ?? 1})
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payout-holder" className="text-[11px] font-bold text-[#686B78]">
+                    Account Holder
+                  </Label>
+                  <Input
+                    id="edit-payout-holder"
+                    value={pHolder}
+                    onChange={(e) => setPHolder(e.target.value)}
+                    placeholder="Kitchen Legal Name"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payout-upi" className="text-[11px] font-bold text-[#686B78]">
+                    Payout UPI ID
+                  </Label>
+                  <Input
+                    id="edit-payout-upi"
+                    value={pUpi}
+                    onChange={(e) => setPUpi(e.target.value)}
+                    placeholder="kitchen@okaxis"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payout-mode" className="text-[11px] font-bold text-[#686B78]">
+                    Settlement Mode
+                  </Label>
+                  <select
+                    id="edit-payout-mode"
+                    value={pMode}
+                    onChange={(e) =>
+                      setPMode(e.target.value === "payu_split" ? "payu_split" : "ledger_manual")
+                    }
+                    className="h-9 w-full rounded-md border border-[#EAECEF] bg-white px-2.5 text-xs font-semibold text-[#111827]"
+                  >
+                    <option value="ledger_manual">Ledger Manual (UTR)</option>
+                    <option value="payu_split">PayU Split Settlement</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payout-bank" className="text-[11px] font-bold text-[#686B78]">
+                    Bank Account {restaurant.payout_bank_last4 ? `(saved XXXX${restaurant.payout_bank_last4})` : "(optional)"}
+                  </Label>
+                  <Input
+                    id="edit-payout-bank"
+                    value={pBankAcct}
+                    onChange={(e) => setPBankAcct(e.target.value.replace(/\D/g, ""))}
+                    placeholder="Enter new 9–18 digits to update"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payout-ifsc" className="text-[11px] font-bold text-[#686B78]">
+                    IFSC Code
+                  </Label>
+                  <Input
+                    id="edit-payout-ifsc"
+                    value={pIfsc}
+                    onChange={(e) => setPIfsc(e.target.value.toUpperCase())}
+                    placeholder="HDFC0001234"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-payu-child" className="text-[11px] font-bold text-[#686B78]">
+                    PayU Child Merchant Key
+                  </Label>
+                  <Input
+                    id="edit-payu-child"
+                    value={pChildKey}
+                    onChange={(e) => setPChildKey(e.target.value)}
+                    placeholder="Optional (for PayU Split)"
+                  />
+                </div>
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1 sm:col-span-3">
               <label

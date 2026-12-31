@@ -27,7 +27,7 @@ export async function GET(request: Request) {
         : 0;
 
     const ordersSelectCols =
-      "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, qr_scanned_at, delivered_at, merchant_deadline_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, handover_photo_url, all_items_confirmed, handover_mode, otp_unlocked_at, otp_verified_at, cancel_stage, created_at, updated_at";
+      "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, tip_paise, wallet_used_paise, upi_paid_paise, total_paise, qr_scanned_at, delivered_at, merchant_deadline_at, merchant_ready_at, driver_arrived_at, pickup_bill_photo_url, handover_photo_url, all_items_confirmed, handover_mode, otp_unlocked_at, otp_verified_at, cancel_stage, created_at, updated_at";
 
     const ordersQuery = admin
       .from("orders")

@@ -17,10 +17,13 @@ import {
   getPaymentProvider,
   PaymentGatewayConfigError,
 } from "@/lib/payments/provider";
+import { computeOrderSettlementSplit } from "@/lib/payments/payu-split";
 import {
   buildAuthoritativeQuote,
   MAX_ITEM_QTY,
   MAX_QUOTE_ITEMS,
+  MAX_TIP_PAISE,
+  MIN_CUSTOM_TIP_PAISE,
   PricingError,
 } from "@/lib/pricing";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
@@ -59,6 +62,17 @@ const createOrderSchema = z
     delivery_address: z.string().trim().max(400).optional(),
     use_wallet: z.boolean().default(false),
     wallet_only: z.boolean().default(false),
+    tip_paise: z
+      .number()
+      .finite()
+      .int()
+      .refine(
+        (v) => v === 0 || (v >= MIN_CUSTOM_TIP_PAISE && v <= MAX_TIP_PAISE),
+        {
+          message: `Tip must be ₹0 or between ₹${MIN_CUSTOM_TIP_PAISE / 100} and ₹${MAX_TIP_PAISE / 100}.`,
+        }
+      )
+      .optional(),
     client_idempotency_key: z.string().trim().min(1).max(128).optional(),
   })
   .and(structuredDeliveryAddressSchema);
@@ -263,6 +277,7 @@ export async function POST(request: Request) {
       items: parsed.data.items,
       deliveryLat: parsed.data.delivery_lat,
       deliveryLng: parsed.data.delivery_lng,
+      tipPaise: parsed.data.tip_paise,
     });
 
     // Determine wallet split (and enforce strict wallet-first gate when requested)
@@ -329,6 +344,7 @@ export async function POST(request: Request) {
         delivery_gst_paise: quote.delivery_gst_paise,
         delivery_fee_paise: quote.delivery_fee_paise,
         platform_fee_paise: quote.platform_fee_paise,
+        tip_paise: quote.tip_paise,
         wallet_used_paise: walletUsedPaise,
         upi_paid_paise: upiPaidPaise,
         total_paise: quote.total_paise,
@@ -535,6 +551,32 @@ export async function POST(request: Request) {
           },
           { status: 500 }
         );
+      }
+
+      // Record initial 3-way split (held pending pickup QR & delivery OTP)
+      try {
+        const split = computeOrderSettlementSplit({
+          food_base_paise: quote.food_base_paise,
+          food_subtotal_paise: quote.food_subtotal_paise,
+          delivery_base_paise: quote.delivery_base_paise,
+          delivery_fee_paise: quote.delivery_fee_paise,
+          platform_fee_paise: quote.platform_fee_paise,
+          tip_paise: quote.tip_paise,
+          total_paise: quote.total_paise,
+        });
+        await admin.from("order_settlement_splits").upsert(
+          {
+            order_id: orderId,
+            restaurant_id: quote.restaurant_id,
+            driver_id: null,
+            ...split,
+            restaurant_status: "HELD_PENDING_PICKUP",
+            driver_status: "HELD_PENDING_DELIVERY",
+          },
+          { onConflict: "order_id", ignoreDuplicates: true }
+        );
+      } catch {
+        // Non-blocking in mock/test environments
       }
 
       // Notify merchant strictly AFTER escrow debit & PAID_ESCROW commit

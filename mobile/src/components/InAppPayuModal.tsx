@@ -33,11 +33,15 @@ function isUpiIntentUrl(url: string): boolean {
 function isFoodDirectReturnUrl(url: string, apiBase: string): boolean {
   const cleanBase = apiBase.replace(/\/+$/, "").toLowerCase();
   const lower = url.trim().toLowerCase();
-  if (!lower.startsWith(`${cleanBase}/app`)) return false;
+  const appPrefix = `${cleanBase}/app`;
+  // Intercept ANY return back to Food Direct /app (exact, ?query, #hash, or /app/)
+  // so WebView ALWAYS closes and triggers server-side verification instead of
+  // trapping the web app inside the modal.
   return (
-    lower.includes("payment_order_id=") ||
-    lower.includes("wallet_topup_id=") ||
-    lower.includes("payment_error=")
+    lower === appPrefix ||
+    lower.startsWith(`${appPrefix}?`) ||
+    lower.startsWith(`${appPrefix}#`) ||
+    lower.startsWith(`${appPrefix}/`)
   );
 }
 

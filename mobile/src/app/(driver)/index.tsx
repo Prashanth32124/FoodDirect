@@ -37,6 +37,7 @@ import {
   LiveCameraModal,
   type MobileCapturedPhoto,
 } from "@/components/LiveCameraModal";
+import { PickupQrScannerModal } from "@/components/PickupQrScannerModal";
 import { useAuth } from "@/context/AuthContext";
 import { useDriverActiveOrder } from "@/context/DriverActiveOrderContext";
 import { apiGet, apiPost } from "@/lib/api";
@@ -109,6 +110,7 @@ const driverJobSchema = z.object({
   distance_meters: z.number(),
   delivery_base_paise: z.number().int().nonnegative().optional(),
   delivery_fee_paise: z.number().int().nonnegative(),
+  tip_paise: z.number().int().nonnegative().optional(),
   driver_payout_paise: z.number().int().nonnegative().optional(),
   driver_payout: z.number().int().nonnegative().optional(),
   pickup_distance_km: z.number().nullable().optional(),
@@ -223,6 +225,7 @@ export default function DriverHomeScreen() {
   const [gpsShareStatus, setGpsShareStatus] =
     useState<DriverGpsShareStatus>("idle");
   const [activeOrder, setActiveOrder] = useState<DriverJob | null>(null);
+  const [pickupQrOpen, setPickupQrOpen] = useState(false);
   const [availableJobs, setAvailableJobs] = useState<DriverJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -1239,6 +1242,9 @@ export default function DriverHomeScreen() {
                       activeOrder.delivery_base_paise ??
                       activeOrder.delivery_fee_paise
                   )}
+                  {(activeOrder.tip_paise ?? 0) > 0
+                    ? ` + ${formatINR(activeOrder.tip_paise ?? 0)} Tip`
+                    : ""}
                 </Text>
               </View>
             </View>
@@ -1473,17 +1479,31 @@ export default function DriverHomeScreen() {
                 </View>
 
                 {activeOrder.status === "DRIVER_AT_RESTAURANT" && (
-                  <Pressable
-                    onPress={() => {
-                      void handleOpenScanQr(activeOrder);
-                    }}
-                    style={styles.tealButtonRow}
-                  >
-                    <QrCode size={18} color={COLORS.white} />
-                    <Text style={styles.tealButtonText}>
-                      Scan Counter QR to Pay Restaurant
-                    </Text>
-                  </Pressable>
+                  <View style={{ gap: 8 }}>
+                    <Pressable
+                      onPress={() => setPickupQrOpen(true)}
+                      style={styles.tealButtonRow}
+                    >
+                      <QrCode size={18} color={COLORS.white} />
+                      <Text style={styles.tealButtonText}>
+                        Scan Restaurant QR to Release Payment &amp; Pickup
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        void handleOpenScanQr(activeOrder);
+                      }}
+                      style={[
+                        styles.tealButtonRow,
+                        { backgroundColor: COLORS.primary },
+                      ]}
+                    >
+                      <QrCode size={16} color={COLORS.white} />
+                      <Text style={styles.tealButtonText}>
+                        Legacy Counter QR Scanner
+                      </Text>
+                    </Pressable>
+                  </View>
                 )}
               </>
             )}
@@ -2160,6 +2180,18 @@ export default function DriverHomeScreen() {
         onClose={() => setCameraMode(null)}
         onConfirm={handlePhotoUpload}
       />
+
+      {activeOrder && (
+        <PickupQrScannerModal
+          visible={pickupQrOpen}
+          orderId={activeOrder.id}
+          restaurantName={activeOrder.restaurant?.name ?? "Restaurant"}
+          onClose={() => setPickupQrOpen(false)}
+          onReleased={() => {
+            void loadJobs(true);
+          }}
+        />
+      )}
     </SafeAreaView>
   );
 }

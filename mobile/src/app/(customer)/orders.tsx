@@ -34,6 +34,7 @@ const ordersResponseSchema = z.object({
       status: z.string(),
       wallet_used_paise: z.number().int().nonnegative(),
       upi_paid_paise: z.number().int().nonnegative(),
+      tip_paise: z.number().int().nonnegative().optional(),
       total_paise: z.number().int().positive(),
       delivery_otp: z.string().nullable().optional(),
       otp_unlocked_at: z.string().nullable().optional(),
@@ -260,6 +261,9 @@ export default function CustomerOrdersScreen() {
                   <Text style={styles.splitText}>
                     Credits {formatINR(order.wallet_used_paise)} • UPI{" "}
                     {formatINR(order.upi_paid_paise)}
+                    {(order.tip_paise ?? 0) > 0
+                      ? ` • Tip ${formatINR(order.tip_paise ?? 0)}`
+                      : ""}
                   </Text>
                   <Text style={styles.totalText}>
                     {formatINR(order.total_paise)}

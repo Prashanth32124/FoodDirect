@@ -63,6 +63,7 @@ const quoteResponseSchema = z.object({
     food_subtotal_paise: z.number().int().positive(),
     delivery_fee_paise: z.number().int().nonnegative(),
     platform_fee_paise: z.number().int().nonnegative(),
+    tip_paise: z.number().int().nonnegative().optional(),
     total_paise: z.number().int().positive(),
     items: z.array(
       z.object({
@@ -311,6 +312,9 @@ export default function CheckoutScreen() {
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [useWallet, setUseWallet] = useState(true);
+  const [tipPaise, setTipPaise] = useState(0);
+  const [customTipOpen, setCustomTipOpen] = useState(false);
+  const [customTipRupees, setCustomTipRupees] = useState("");
   const { refreshActiveOrder } = useActiveOrder();
 
   const [submitting, setSubmitting] = useState(false);
@@ -367,6 +371,7 @@ export default function CheckoutScreen() {
           })),
           delivery_lat: deliveryLocation.lat,
           delivery_lng: deliveryLocation.lng,
+          tip_paise: tipPaise,
         },
         { schema: quoteResponseSchema }
       );
@@ -381,7 +386,7 @@ export default function CheckoutScreen() {
     } finally {
       setQuoting(false);
     }
-  }, [deliveryLocation.lat, deliveryLocation.lng, items, restaurant]);
+  }, [deliveryLocation.lat, deliveryLocation.lng, items, restaurant, tipPaise]);
 
   useEffect(() => {
     void fetchQuote();
@@ -536,6 +541,7 @@ export default function CheckoutScreen() {
           pin_mismatch_confirmed: deliveryLocation.pin_mismatch_confirmed,
           use_wallet: effectiveUseWallet,
           wallet_only: walletOnly,
+          tip_paise: tipPaise,
           client_idempotency_key: clientIdempotencyKey,
         },
         { schema: createOrderResponseSchema }
@@ -1110,6 +1116,90 @@ export default function CheckoutScreen() {
                 </Text>
               </View>
 
+              <View style={styles.tipSection}>
+                <View style={styles.betweenRow}>
+                  <Text style={styles.tipTitle}>
+                    Delivery Partner Tip (100% goes to rider)
+                  </Text>
+                  {tipPaise > 0 && (
+                    <Text style={styles.tipAmountText}>
+                      {formatINR(tipPaise)}
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.tipChipRow}>
+                  {[0, 1000, 2000, 3000, 5000].map((preset) => {
+                    const active = !customTipOpen && tipPaise === preset;
+                    return (
+                      <Pressable
+                        key={preset}
+                        onPress={() => {
+                          setCustomTipOpen(false);
+                          setCustomTipRupees("");
+                          setTipPaise(preset);
+                        }}
+                        style={[
+                          styles.tipChip,
+                          active && styles.tipChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tipChipText,
+                            active && styles.tipChipTextActive,
+                          ]}
+                        >
+                          {preset === 0 ? "No tip" : `₹${preset / 100}`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  <Pressable
+                    onPress={() => setCustomTipOpen(true)}
+                    style={[
+                      styles.tipChip,
+                      customTipOpen && styles.tipChipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.tipChipText,
+                        customTipOpen && styles.tipChipTextActive,
+                      ]}
+                    >
+                      Custom
+                    </Text>
+                  </Pressable>
+                </View>
+                {customTipOpen && (
+                  <View style={styles.customTipRow}>
+                    <TextInput
+                      value={customTipRupees}
+                      onChangeText={(raw) => {
+                        setCustomTipRupees(raw);
+                        const n = Number(raw);
+                        if (!raw.trim()) {
+                          setTipPaise(0);
+                        } else if (
+                          Number.isInteger(n) &&
+                          n >= 1 &&
+                          n <= 500
+                        ) {
+                          setTipPaise(n * 100);
+                        }
+                      }}
+                      placeholder="₹1 – ₹500"
+                      placeholderTextColor={COLORS.textMuted}
+                      keyboardType="number-pad"
+                      style={styles.customTipInput}
+                    />
+                    <Text style={styles.customTipHint}>
+                      0% cut • No extra GST
+                    </Text>
+                  </View>
+                )}
+              </View>
+
               <View style={styles.divider} />
 
               <View style={styles.betweenRow}>
@@ -1390,6 +1480,66 @@ export default function CheckoutScreen() {
 }
 
 const styles = StyleSheet.create({
+  tipSection: {
+    marginTop: 6,
+    gap: 8,
+  },
+  tipTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: COLORS.text,
+    flex: 1,
+  },
+  tipAmountText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: COLORS.accent,
+  },
+  tipChipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  tipChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.white,
+  },
+  tipChipActive: {
+    borderColor: COLORS.accent,
+    backgroundColor: COLORS.accent,
+  },
+  tipChipText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: COLORS.text,
+  },
+  tipChipTextActive: {
+    color: COLORS.white,
+  },
+  customTipRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  customTipInput: {
+    width: 110,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.inputBorder,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 10,
+    fontSize: 12,
+    color: COLORS.text,
+  },
+  customTipHint: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+  },
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.surfaceMuted,

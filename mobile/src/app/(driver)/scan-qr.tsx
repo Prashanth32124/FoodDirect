@@ -303,6 +303,37 @@ export default function DriverScanQrScreen() {
           return;
         }
 
+        const trimmedQr = qrString.trim();
+        if (trimmedQr.toUpperCase().startsWith("FDQR1:")) {
+          const splitRes = await apiPost<{
+            released: boolean;
+            already_released: boolean;
+            order_code: string;
+            restaurant_name: string;
+            split: {
+              restaurant_amount_paise: number;
+              driver_delivery_paise: number;
+              driver_tip_paise: number;
+            };
+          }>(`/api/orders/${encodeURIComponent(targetOrderId)}/pickup-scan`, {
+            qr_token: trimmedQr,
+            lat: driverLat,
+            lng: driverLng,
+            ...(driverAccuracyM !== undefined ? { accuracy_m: driverAccuracyM } : {}),
+          });
+          setPendingTimeout(null);
+          setReceipt({
+            paid: true,
+            already_paid: splitRes.already_released,
+            amount_paise: splitRes.split.restaurant_amount_paise,
+            restaurant_name: splitRes.restaurant_name,
+            order_code: splitRes.order_code,
+            pg_transfer_ref: `PICKUP_SPLIT_${splitRes.order_code}`,
+            scanned_at: new Date().toISOString(),
+          });
+          return;
+        }
+
         const result = await apiPost(
           "/api/orders/verify-qr-payout",
           {

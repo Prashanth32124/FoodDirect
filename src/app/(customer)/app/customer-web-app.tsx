@@ -191,6 +191,7 @@ interface ServerQuote {
   food_subtotal_paise: number;
   delivery_fee_paise: number;
   platform_fee_paise: number;
+  tip_paise?: number;
   total_paise: number;
 }
 
@@ -278,6 +279,7 @@ interface OrderDetailPayload {
     food_subtotal_paise: number;
     delivery_fee_paise: number;
     platform_fee_paise: number;
+    tip_paise?: number;
     wallet_used_paise: number;
     upi_paid_paise: number;
     total_paise: number;
@@ -562,6 +564,9 @@ export function CustomerWebApp({
   } | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [useWallet, setUseWallet] = useState(true);
+  const [tipPaise, setTipPaise] = useState(0);
+  const [customTipOpen, setCustomTipOpen] = useState(false);
+  const [customTipRupees, setCustomTipRupees] = useState("");
   const [quote, setQuote] = useState<ServerQuote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
@@ -1721,6 +1726,7 @@ export function CustomerWebApp({
               })),
               delivery_lat: activeDeliveryLat,
               delivery_lng: activeDeliveryLng,
+              tip_paise: tipPaise,
             }),
           });
           const json = await res.json();
@@ -1783,6 +1789,7 @@ export function CustomerWebApp({
     activeBrowseLng,
     loadRestaurants,
     quoteRetryNonce,
+    tipPaise,
   ]);
 
   async function openRestaurant(rest: RestaurantCardData) {
@@ -1989,6 +1996,9 @@ export function CustomerWebApp({
       setPayuFallbackUrl(null);
       setPendingPayuBoltRetry(null);
       setPaymentError(null);
+      setTipPaise(0);
+      setCustomTipOpen(false);
+      setCustomTipRupees("");
       setTab("orders");
       await Promise.all([loadMe(), loadOrders(), loadWallet()]);
       setTrackingOrderId(orderId);
@@ -2082,7 +2092,7 @@ export function CustomerWebApp({
       .join(",");
     const attemptSig = `${cartRest.id}|${itemsSig}|${activeDeliveryLat.toFixed(
       5
-    )},${activeDeliveryLng.toFixed(5)}|${shouldUseWallet ? "1" : "0"}`;
+    )},${activeDeliveryLng.toFixed(5)}|${shouldUseWallet ? "1" : "0"}|${tipPaise}`;
 
     // If Bolt failed earlier for this exact order attempt, auto-fallback cleanly to hosted PayU page
     if (
@@ -2141,6 +2151,7 @@ export function CustomerWebApp({
           pin_mismatch_confirmed: addressDraft.pin_mismatch_confirmed,
           use_wallet: shouldUseWallet,
           wallet_only: shouldUseWallet && availableWalletPaise >= quote.total_paise,
+          tip_paise: tipPaise,
           client_idempotency_key: checkoutIdempRef.current.key,
         }),
       });
@@ -4648,6 +4659,80 @@ export function CustomerWebApp({
                               {formatINR(quote.platform_fee_paise)}
                             </span>
                           </div>
+                          {/* Delivery Partner Tip Selector (0% cut, zero extra tax) */}
+                          <div className="space-y-2 border-t border-[#EAECEF] pt-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12px] font-bold text-[#111827]">
+                                Delivery Partner Tip (100% goes to rider)
+                              </span>
+                              {tipPaise > 0 && (
+                                <span className="text-[12px] font-extrabold text-[#008F4C] tabular-nums">
+                                  {formatINR(tipPaise)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {[0, 1000, 2000, 3000, 5000].map((preset) => {
+                                const active = !customTipOpen && tipPaise === preset;
+                                return (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() => {
+                                      setCustomTipOpen(false);
+                                      setCustomTipRupees("");
+                                      setTipPaise(preset);
+                                    }}
+                                    className={`h-8 rounded-full border px-3 text-[11px] font-bold transition-colors ${
+                                      active
+                                        ? "border-[#00A859] bg-[#00A859] text-white"
+                                        : "border-[#EAECEF] bg-white text-[#111827] hover:border-[#00A859]/50"
+                                    }`}
+                                  >
+                                    {preset === 0 ? "No tip" : `₹${preset / 100}`}
+                                  </button>
+                                );
+                              })}
+                              <button
+                                type="button"
+                                onClick={() => setCustomTipOpen(true)}
+                                className={`h-8 rounded-full border px-3 text-[11px] font-bold transition-colors ${
+                                  customTipOpen
+                                    ? "border-[#00A859] bg-[#00A859] text-white"
+                                    : "border-[#EAECEF] bg-white text-[#111827] hover:border-[#00A859]/50"
+                                }`}
+                              >
+                                Custom
+                              </button>
+                            </div>
+                            {customTipOpen && (
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={500}
+                                  step={1}
+                                  value={customTipRupees}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setCustomTipRupees(raw);
+                                    const n = Number(raw);
+                                    if (!raw.trim()) {
+                                      setTipPaise(0);
+                                    } else if (Number.isInteger(n) && n >= 1 && n <= 500) {
+                                      setTipPaise(n * 100);
+                                    }
+                                  }}
+                                  placeholder="₹1 – ₹500"
+                                  aria-label="Custom tip in rupees"
+                                  className="h-9 w-32 rounded-lg border border-[#EAECEF] bg-white px-2.5 text-[12px] font-semibold text-[#111827] tabular-nums focus:border-[#00A859] focus:outline-none"
+                                />
+                                <span className="text-[11px] text-[#686B78]">
+                                  0% platform cut · No extra GST
+                                </span>
+                              </div>
+                            )}
+                          </div>
                           <div className="flex justify-between border-t border-[#EAECEF] pt-2 text-[15px] font-extrabold text-[#111827]">
                             <span>Grand Total</span>
                             <span className="tabular-nums">
@@ -5401,6 +5486,14 @@ export function CustomerWebApp({
                         {formatINR(trackingDetail.order.platform_fee_paise)}
                       </span>
                     </div>
+                    {(trackingDetail.order.tip_paise ?? 0) > 0 && (
+                      <div className="flex justify-between text-[#008F4C]">
+                        <span>Delivery Partner Tip (100% goes to rider)</span>
+                        <span className="font-bold tabular-nums">
+                          {formatINR(trackingDetail.order.tip_paise ?? 0)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="mt-2 flex justify-between border-t border-[#EAECEF] pt-2 text-[14px] font-extrabold text-[#111827]">
                     <span>Grand Total</span>

@@ -10,6 +10,8 @@ import {
   buildAuthoritativeQuote,
   MAX_ITEM_QTY,
   MAX_QUOTE_ITEMS,
+  MAX_TIP_PAISE,
+  MIN_CUSTOM_TIP_PAISE,
   PricingError,
 } from "@/lib/pricing";
 
@@ -29,6 +31,17 @@ const quoteRequestSchema = z
       .max(MAX_QUOTE_ITEMS),
     delivery_lat: z.number().finite().min(-90).max(90),
     delivery_lng: z.number().finite().min(-180).max(180),
+    tip_paise: z
+      .number()
+      .finite()
+      .int()
+      .refine(
+        (v) => v === 0 || (v >= MIN_CUSTOM_TIP_PAISE && v <= MAX_TIP_PAISE),
+        {
+          message: `Tip must be ₹0 or between ₹${MIN_CUSTOM_TIP_PAISE / 100} and ₹${MAX_TIP_PAISE / 100}.`,
+        }
+      )
+      .optional(),
   })
   .superRefine((data, ctx) => {
     if (isNullIsland(data.delivery_lat, data.delivery_lng)) {
@@ -119,6 +132,7 @@ export async function POST(request: Request) {
       items: parsed.data.items,
       deliveryLat: parsed.data.delivery_lat,
       deliveryLng: parsed.data.delivery_lng,
+      tipPaise: parsed.data.tip_paise,
     });
 
     return NextResponse.json(

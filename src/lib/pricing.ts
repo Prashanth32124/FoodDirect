@@ -27,6 +27,42 @@ export function getPlatformFeePaise(): number {
 
 export const MAX_QUOTE_ITEMS = 30;
 export const MAX_ITEM_QTY = 50;
+export const TIP_PRESETS_PAISE = [0, 1000, 2000, 3000, 5000] as const;
+export const MIN_CUSTOM_TIP_PAISE = 100; // ₹1.00
+export const MAX_TIP_PAISE = 50000; // ₹500.00
+
+/**
+ * Validates optional delivery partner tip strictly in integer paise.
+ * Accepts 0 / undefined / null, or integer 100..50000 paise (₹1–₹500).
+ * 0% platform cut and ZERO extra tax applied on tip.
+ */
+export function validateTipPaise(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === 0) {
+    return 0;
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
+    throw new PricingError(
+      400,
+      "INVALID_INPUT",
+      "Tip amount must be a whole integer in paise."
+    );
+  }
+  if (raw < 0) {
+    throw new PricingError(
+      400,
+      "INVALID_INPUT",
+      "Tip amount cannot be negative."
+    );
+  }
+  if (raw < MIN_CUSTOM_TIP_PAISE || raw > MAX_TIP_PAISE) {
+    throw new PricingError(
+      400,
+      "INVALID_INPUT",
+      `Tip must be ₹0 or between ₹${MIN_CUSTOM_TIP_PAISE / 100} and ₹${MAX_TIP_PAISE / 100}.`
+    );
+  }
+  return raw;
+}
 
 export type PricingErrorCode =
   | "INVALID_INPUT"
@@ -198,6 +234,7 @@ export interface AuthoritativeQuote {
   delivery_gst_paise: number;
   delivery_fee_paise: number;
   platform_fee_paise: number;
+  tip_paise: number;
   total_paise: number;
   items: QuoteItemSnapshot[];
 }
@@ -207,6 +244,7 @@ export interface BuildQuoteInput {
   items: QuoteItemInput[];
   deliveryLat: number;
   deliveryLng: number;
+  tipPaise?: number;
 }
 
 /**
@@ -413,7 +451,10 @@ export async function buildAuthoritativeQuote(
   const deliveryGstPaise = computeGst5Paise(deliveryBasePaise);
   const deliveryFeePaise = deliveryBasePaise + deliveryGstPaise;
   const platformFeePaise = getPlatformFeePaise();
-  const totalPaise = foodSubtotalPaise + deliveryFeePaise + platformFeePaise;
+  const tipPaise = validateTipPaise(input.tipPaise);
+  // Tip has 0% platform cut and ZERO extra tax — added directly to total_paise
+  const totalPaise =
+    foodSubtotalPaise + deliveryFeePaise + platformFeePaise + tipPaise;
   assertPositiveInt(totalPaise, "total_paise");
 
   const estimatedMins =
@@ -434,6 +475,7 @@ export async function buildAuthoritativeQuote(
     delivery_gst_paise: deliveryGstPaise,
     delivery_fee_paise: deliveryFeePaise,
     platform_fee_paise: platformFeePaise,
+    tip_paise: tipPaise,
     total_paise: totalPaise,
     items: snapshots,
   };

@@ -15,7 +15,24 @@ const updateRestaurantSchema = z.object({
   is_open: z.boolean().optional(),
   avg_prep_mins: z.number().int().min(5).max(120).optional(),
   pg_beneficiary_id: z.string().trim().min(2).max(100).nullable().optional(),
+  payu_child_merchant_key: z.string().trim().max(120).nullable().optional(),
+  payout_account_holder: z.string().trim().max(120).nullable().optional(),
+  payout_upi_id: z.string().trim().max(120).nullable().optional(),
+  payout_bank_account: z
+    .string()
+    .trim()
+    .regex(/^\d{9,18}$/, "Bank account number must be 9 to 18 digits.")
+    .nullable()
+    .optional(),
+  payout_ifsc: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{4}0[A-Za-z0-9]{6}$/, "Enter a valid 11-character Indian IFSC code.")
+    .nullable()
+    .optional(),
+  settlement_mode: z.enum(["ledger_manual", "payu_split"]).optional(),
   regenerate_qr: z.boolean().optional(),
+  rotate_pickup_qr: z.boolean().optional(),
 });
 
 interface RouteContext {
@@ -39,7 +56,7 @@ export async function GET(request: Request, context: RouteContext) {
     const { data: restaurant, error } = await admin
       .from("restaurants")
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, avg_prep_mins, created_at"
       )
       .eq("id", validId.data)
       .maybeSingle();
@@ -122,11 +139,48 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (parsed.data.pg_beneficiary_id !== undefined) {
       updates.pg_beneficiary_id = parsed.data.pg_beneficiary_id;
     }
+    if (parsed.data.payu_child_merchant_key !== undefined) {
+      updates.payu_child_merchant_key =
+        parsed.data.payu_child_merchant_key?.trim() || null;
+    }
+    if (parsed.data.payout_account_holder !== undefined) {
+      updates.payout_account_holder =
+        parsed.data.payout_account_holder?.trim() || null;
+    }
+    if (parsed.data.payout_upi_id !== undefined) {
+      updates.payout_upi_id = parsed.data.payout_upi_id?.trim() || null;
+    }
+    if (parsed.data.payout_ifsc !== undefined) {
+      updates.payout_ifsc = parsed.data.payout_ifsc
+        ? parsed.data.payout_ifsc.trim().toUpperCase()
+        : null;
+    }
+    if (parsed.data.settlement_mode !== undefined) {
+      updates.settlement_mode = parsed.data.settlement_mode;
+    }
+    if (parsed.data.payout_bank_account !== undefined) {
+      updates.payout_bank_last4 = parsed.data.payout_bank_account
+        ? parsed.data.payout_bank_account.slice(-4)
+        : null;
+    }
     if (parsed.data.regenerate_qr) {
       updates.qr_secret_token = generateSignedQrPayload(
         validId.data,
         generateQrNonce()
       );
+    }
+
+    const admin = createAdminClient();
+    if (parsed.data.rotate_pickup_qr) {
+      const { data: curr } = await admin
+        .from("restaurants")
+        .select("qr_token_version")
+        .eq("id", validId.data)
+        .maybeSingle();
+      const nextVer =
+        (typeof curr?.qr_token_version === "number" ? curr.qr_token_version : 1) +
+        1;
+      updates.qr_token_version = nextVer;
     }
 
     if (Object.keys(updates).length === 0) {
@@ -136,13 +190,22 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
     }
 
-    const admin = createAdminClient();
+    if (parsed.data.payout_bank_account !== undefined) {
+      await admin.from("restaurant_payout_accounts").upsert(
+        {
+          restaurant_id: validId.data,
+          bank_account_number: parsed.data.payout_bank_account || null,
+        },
+        { onConflict: "restaurant_id" }
+      );
+    }
+
     const { data: updated, error } = await admin
       .from("restaurants")
       .update(updates)
       .eq("id", validId.data)
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, avg_prep_mins, created_at"
       )
       .maybeSingle();
 
@@ -163,6 +226,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     return NextResponse.json({
       restaurant: updated,
       qr_regenerated: Boolean(parsed.data.regenerate_qr),
+      pickup_qr_rotated: Boolean(parsed.data.rotate_pickup_qr),
     });
   } catch (error) {
     return authErrorResponse(error);

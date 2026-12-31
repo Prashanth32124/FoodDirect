@@ -30,6 +30,7 @@ export interface TaxInvoiceData {
     total_paise: number;
   };
   platform_fee_paise: number;
+  tip_paise?: number;
   total_taxable_paise: number;
   food_cgst_paise: number;
   food_sgst_paise: number;
@@ -52,6 +53,7 @@ export interface TaxInvoiceOrderInput {
   delivery_gst_paise?: number | null;
   delivery_fee_paise: number;
   platform_fee_paise: number;
+  tip_paise?: number | null;
   total_paise: number;
   qr_scanned_at?: string | null;
   delivered_at?: string | null;
@@ -132,6 +134,11 @@ export function buildTaxInvoice(
     (typeof process !== "undefined" ? process.env.OPERATOR_GSTIN?.trim() : undefined) ||
     "GST Registration In Progress (Sec 9(5) ECO)";
 
+  const tipPaise =
+    typeof order.tip_paise === "number" && order.tip_paise > 0
+      ? Math.trunc(order.tip_paise)
+      : 0;
+
   return {
     invoice_number: `INV-${order.order_code}`,
     order_code: order.order_code,
@@ -154,6 +161,7 @@ export function buildTaxInvoice(
       total_paise: deliveryBasePaise + deliveryGstPaise,
     },
     platform_fee_paise: order.platform_fee_paise,
+    tip_paise: tipPaise,
     total_taxable_paise: totalTaxablePaise,
     food_cgst_paise: foodSplit.cgst_paise,
     food_sgst_paise: foodSplit.sgst_paise,
