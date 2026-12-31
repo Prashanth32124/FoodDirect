@@ -21,6 +21,7 @@ import {
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -106,6 +107,16 @@ const pollOrderSchema = z.object({
     status: z.string(),
   }),
 });
+
+const POST_ESCROW_STATUSES = new Set([
+  "PAID_ESCROW",
+  "CONFIRMED",
+  "DRIVER_ASSIGNED",
+  "DRIVER_AT_RESTAURANT",
+  "QR_SCANNED_PAID",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+]);
 
 type AuthoritativeQuote = z.infer<typeof quoteResponseSchema>["quote"];
 
@@ -305,6 +316,7 @@ export default function CheckoutScreen() {
   const [mockPayment, setMockPayment] = useState<PendingMockPayment | null>(null);
   const [mockBusy, setMockBusy] = useState(false);
   const [pollingOrderId, setPollingOrderId] = useState<string | null>(null);
+  const [checkingPayment, setCheckingPayment] = useState(false);
   const [orderingHours, setOrderingHours] = useState<{
     ordering_open: boolean;
     reason: string | null;
@@ -320,6 +332,7 @@ export default function CheckoutScreen() {
   }, []);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const verifyInFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -383,7 +396,60 @@ export default function CheckoutScreen() {
       pollTimerRef.current = null;
     }
     setPollingOrderId(null);
+    setCheckingPayment(false);
   }, []);
+
+  const verifyAndSyncOrderPayment = useCallback(
+    async (orderId: string, opts?: { manual?: boolean }) => {
+      if (verifyInFlightRef.current) return false;
+      verifyInFlightRef.current = true;
+      if (opts?.manual) setCheckingPayment(true);
+      try {
+        let status = "";
+        let paid = false;
+        try {
+          const verifyRes = await apiPost<{
+            order_id: string;
+            status: string;
+            paid: boolean;
+          }>(`/api/orders/${encodeURIComponent(orderId)}/verify-payment`, {});
+          status = verifyRes.status;
+          paid = Boolean(verifyRes.paid);
+        } catch {
+          const statusRes = await apiGet(
+            `/api/orders/${encodeURIComponent(orderId)}`,
+            { schema: pollOrderSchema }
+          );
+          status = statusRes.order.status;
+          paid = POST_ESCROW_STATUSES.has(status);
+        }
+
+        if (paid || POST_ESCROW_STATUSES.has(status)) {
+          stopPolling();
+          clearCart();
+          await refreshMe().catch(() => undefined);
+          router.replace("/(customer)/orders");
+          return true;
+        }
+        if (status === "CANCELLED_FREE") {
+          stopPolling();
+          await refreshMe().catch(() => undefined);
+          Alert.alert(
+            "Payment Failed",
+            "Your held Food Direct credits (if any) have been released."
+          );
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      } finally {
+        verifyInFlightRef.current = false;
+        if (opts?.manual) setCheckingPayment(false);
+      }
+    },
+    [clearCart, refreshMe, router, stopPolling]
+  );
 
   const startPollingOrder = useCallback(
     (orderId: string) => {
@@ -394,36 +460,27 @@ export default function CheckoutScreen() {
       pollTimerRef.current = setInterval(() => {
         attempts += 1;
         void (async () => {
-          try {
-            const statusRes = await apiGet(
-              `/api/orders/${encodeURIComponent(orderId)}`,
-              { schema: pollOrderSchema }
-            );
-            if (statusRes.order.status === "PAID_ESCROW") {
-              stopPolling();
-              clearCart();
-              await refreshMe().catch(() => undefined);
-              router.replace("/(customer)/orders");
-            } else if (statusRes.order.status === "CANCELLED_FREE") {
-              stopPolling();
-              await refreshMe().catch(() => undefined);
-              Alert.alert(
-                "Payment Failed",
-                "Your held Food Direct credits (if any) have been released."
-              );
-            } else if (attempts >= 15) {
-              stopPolling();
-            }
-          } catch {
-            if (attempts >= 15) {
-              stopPolling();
-            }
+          const done = await verifyAndSyncOrderPayment(orderId);
+          if (!done && attempts >= 60) {
+            stopPolling();
           }
         })();
-      }, 2000);
+      }, 3000);
     },
-    [clearCart, refreshMe, router, stopPolling]
+    [stopPolling, verifyAndSyncOrderPayment]
   );
+
+  useEffect(() => {
+    if (!pollingOrderId) return;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void verifyAndSyncOrderPayment(pollingOrderId);
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [pollingOrderId, verifyAndSyncOrderPayment]);
 
   const handlePayAndPlaceOrder = async () => {
     if (!restaurant || !quote || submitting || quoting) {
@@ -503,9 +560,11 @@ export default function CheckoutScreen() {
       const apiBase = process.env.EXPO_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
       const launchUrl =
         res.payment.payment_url ||
-        (res.payment.razorpay_order_id && apiBase
-          ? `${apiBase}/pay/razorpay/${encodeURIComponent(res.payment.razorpay_order_id)}`
-          : null);
+        (res.payment.provider === "payu" && res.payment.payment_session_id && apiBase
+          ? `${apiBase}/pay/payu/${encodeURIComponent(res.payment.payment_session_id)}`
+          : res.payment.razorpay_order_id && apiBase
+            ? `${apiBase}/pay/razorpay/${encodeURIComponent(res.payment.razorpay_order_id)}`
+            : null);
 
       if (launchUrl) {
         await Linking.openURL(launchUrl);
@@ -1235,10 +1294,30 @@ export default function CheckoutScreen() {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
             <ActivityIndicator size="large" color={COLORS.accent} />
-            <Text style={styles.modalTitle}>Waiting for UPI confirmation</Text>
+            <Text style={styles.modalTitle}>Waiting for PayU confirmation</Text>
             <Text style={styles.modalHint}>
               Checking order payment status automatically...
             </Text>
+            <Pressable
+              disabled={checkingPayment || !pollingOrderId}
+              onPress={() => {
+                if (pollingOrderId) {
+                  void verifyAndSyncOrderPayment(pollingOrderId, {
+                    manual: true,
+                  });
+                }
+              }}
+              style={[
+                styles.mockSuccessBtn,
+                checkingPayment && styles.payBtnDisabled,
+              ]}
+            >
+              {checkingPayment ? (
+                <ActivityIndicator size="small" color={COLORS.white} />
+              ) : (
+                <Text style={styles.mockBtnText}>Check Payment Now</Text>
+              )}
+            </Pressable>
             <Pressable
               onPress={stopPolling}
               style={styles.mockFailBtn}

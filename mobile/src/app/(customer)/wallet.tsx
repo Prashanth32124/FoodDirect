@@ -139,13 +139,13 @@ export default function CustomerWalletScreen() {
   }, [loadWallet]);
 
   const providerLabel =
-    data?.payment_provider === "payu"
-      ? "PayU"
+    data?.payment_provider === "razorpay"
+      ? "Razorpay"
       : data?.payment_provider === "cashfree"
         ? "Cashfree"
         : data?.payment_provider === "instamojo"
           ? "Instamojo"
-          : "Razorpay";
+          : "PayU India";
 
   const makeIdempotencyKey = (prefix: string) =>
     `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -157,6 +157,8 @@ export default function CustomerWalletScreen() {
     try {
       const res = await apiPost<{
         topup_order_id: string;
+        provider?: string;
+        payment_session_id?: string | null;
         payment_url: string | null;
         razorpay_order_id?: string | null;
       }>("/api/wallet/topup/create", {
@@ -168,9 +170,11 @@ export default function CustomerWalletScreen() {
       const baseApi = process.env.EXPO_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
       const launchUrl =
         res.payment_url ||
-        (res.razorpay_order_id && baseApi
-          ? `${baseApi}/pay/razorpay/${encodeURIComponent(res.razorpay_order_id)}`
-          : null);
+        (res.provider === "payu" && res.payment_session_id && baseApi
+          ? `${baseApi}/pay/payu/${encodeURIComponent(res.payment_session_id)}`
+          : res.razorpay_order_id && baseApi
+            ? `${baseApi}/pay/razorpay/${encodeURIComponent(res.razorpay_order_id)}`
+            : null);
       if (launchUrl) {
         await Linking.openURL(launchUrl);
         setTopUpMsg(
