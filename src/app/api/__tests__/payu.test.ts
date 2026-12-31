@@ -532,4 +532,81 @@ describe("PayU India Hosted Checkout", () => {
     expect(verified.order_status).toBe("ACTIVE");
     expect(verified.order_currency).toBe("INR");
   });
+
+  it("strips leading/trailing whitespace, newlines, and surrounding quotes from PayU env credentials", () => {
+    const cleanParams = buildPayuCheckoutParams({
+      txnid: TXN_ID,
+      amountPaise: 12300,
+      productinfo: "Food Direct Order FD-TEST01",
+      firstname: "Prashanth",
+      email: "user@example.com",
+      phone: "9876543210",
+      baseUrl: "https://food-direct-rosy.vercel.app",
+      orderId: ORDER_ID,
+      purpose: "order_checkout",
+    });
+
+    process.env.PAYU_MERCHANT_KEY = `  "${TEST_KEY}"\r\n`;
+    process.env.PAYU_MERCHANT_SALT = `\n '${TEST_SALT}'  `;
+
+    const dirtyParams = buildPayuCheckoutParams({
+      txnid: TXN_ID,
+      amountPaise: 12300,
+      productinfo: "Food Direct Order FD-TEST01",
+      firstname: "Prashanth",
+      email: "user@example.com",
+      phone: "9876543210",
+      baseUrl: "https://food-direct-rosy.vercel.app",
+      orderId: ORDER_ID,
+      purpose: "order_checkout",
+    });
+
+    expect(dirtyParams.key).toBe(TEST_KEY);
+    expect(dirtyParams.hash).toBe(cleanParams.hash);
+  });
+
+  it("sanitizes pipes and newlines before hashing so posted form fields match hash exactly", () => {
+    const params = buildPayuCheckoutParams({
+      txnid: TXN_ID,
+      amountPaise: 12300,
+      productinfo: "Order|FD-TEST01\r\nCombo\nMeal",
+      firstname: "Sai|Kumar\nReddy",
+      email: "user@example.com",
+      phone: "9876543210",
+      baseUrl: "https://food-direct-rosy.vercel.app",
+      orderId: ORDER_ID,
+      purpose: "order_checkout",
+    });
+
+    expect(params.productinfo).not.toMatch(/[|\r\n]/);
+    expect(params.firstname).not.toMatch(/[|\r\n]/);
+    expect(params.amount).toBe("123.00");
+
+    const independentStr = [
+      params.key,
+      params.txnid,
+      params.amount,
+      params.productinfo,
+      params.firstname,
+      params.email,
+      params.udf1,
+      params.udf2,
+      params.udf3,
+      params.udf4,
+      params.udf5,
+      "",
+      "",
+      "",
+      "",
+      "",
+      TEST_SALT,
+    ].join("|");
+
+    expect((independentStr.match(/\|/g) ?? []).length).toBe(16);
+    const independentHash = crypto
+      .createHash("sha512")
+      .update(independentStr, "utf8")
+      .digest("hex");
+    expect(params.hash).toBe(independentHash);
+  });
 });

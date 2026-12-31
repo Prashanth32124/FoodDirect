@@ -154,9 +154,21 @@ export function getPayuEndpoints(mode: PayuMode = getPayuMode()): PayuEndpoints 
   };
 }
 
+function sanitizeEnvValue(raw: string | undefined): string {
+  let cleaned = (raw ?? "").trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
 export function getPayuCredentials(): PayuCredentials {
-  const key = process.env.PAYU_MERCHANT_KEY?.trim();
-  const salt = process.env.PAYU_MERCHANT_SALT?.trim();
+  const key = sanitizeEnvValue(process.env.PAYU_MERCHANT_KEY);
+  const salt = sanitizeEnvValue(process.env.PAYU_MERCHANT_SALT);
   if (!key || !salt) {
     throw new PaymentGatewayConfigError(
       "PayU India payment gateway is not configured on the server (missing PAYU_MERCHANT_KEY or PAYU_MERCHANT_SALT)."
@@ -166,8 +178,8 @@ export function getPayuCredentials(): PayuCredentials {
 }
 
 export function getPayuOAuthCredentials(): PayuOAuthCredentials | null {
-  const clientId = process.env.PAYU_CLIENT_ID?.trim();
-  const clientSecret = process.env.PAYU_CLIENT_SECRET?.trim();
+  const clientId = sanitizeEnvValue(process.env.PAYU_CLIENT_ID);
+  const clientSecret = sanitizeEnvValue(process.env.PAYU_CLIENT_SECRET);
   if (!clientId || !clientSecret) {
     return null;
   }
