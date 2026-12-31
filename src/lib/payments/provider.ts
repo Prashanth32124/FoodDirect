@@ -2,9 +2,10 @@ import "server-only";
 
 import crypto from "node:crypto";
 import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
+import { buildPayuTxnId, verifyPayuTransaction } from "@/lib/payments/payu";
 
 export type PaymentMode = "mock" | "sandbox" | "live";
-export type PaymentProvider = "razorpay" | "instamojo" | "cashfree";
+export type PaymentProvider = "payu" | "razorpay" | "instamojo" | "cashfree";
 
 export interface CheckoutSessionParams {
   orderId: string;
@@ -61,8 +62,22 @@ export function getPaymentMode(): PaymentMode {
 }
 
 export function getPaymentProvider(): PaymentProvider {
+  const gateway = process.env.PAYMENT_GATEWAY?.trim().toLowerCase();
+  if (
+    gateway === "payu" ||
+    gateway === "razorpay" ||
+    gateway === "instamojo" ||
+    gateway === "cashfree"
+  ) {
+    return gateway;
+  }
   const raw = process.env.PAYMENT_PROVIDER?.trim().toLowerCase();
-  if (raw === "razorpay" || raw === "instamojo" || raw === "cashfree") {
+  if (
+    raw === "payu" ||
+    raw === "razorpay" ||
+    raw === "instamojo" ||
+    raw === "cashfree"
+  ) {
     return raw;
   }
   if (
@@ -524,6 +539,24 @@ export async function createEscrowCheckoutSession(
     };
   }
 
+  if (provider === "payu") {
+    const txnid = buildPayuTxnId(params.orderCode, params.orderId);
+    const baseOrigin = params.returnUrl
+      ? new URL(params.returnUrl).origin
+      : getAppBaseUrl();
+    const paymentUrl = `${baseOrigin}/pay/payu/${encodeURIComponent(txnid)}`;
+
+    return {
+      mode,
+      provider: "payu",
+      payment_session_id: txnid,
+      payment_url: paymentUrl,
+      cf_order_id: txnid,
+      amount_paise: params.amountPaise,
+      currency: "INR",
+    };
+  }
+
   if (provider === "razorpay") {
     const purpose = params.purpose ?? "order_checkout";
     const notes: Record<string, string> =
@@ -910,6 +943,20 @@ export async function fetchPaymentOrderStatus(
   gatewayRefId?: string | null
 ): Promise<CashfreeOrderStatusResult> {
   const provider = getPaymentProvider();
+  if (provider === "payu") {
+    const refId = gatewayRefId?.trim();
+    if (!refId) {
+      throw new Error(`Missing PayU txnid for order ${orderId}.`);
+    }
+    const verified = await verifyPayuTransaction(refId);
+    return {
+      order_id: verified.order_id,
+      order_status: verified.order_status,
+      order_amount_paise: verified.order_amount_paise,
+      order_currency: verified.order_currency,
+      cf_order_id: verified.cf_order_id,
+    };
+  }
   if (provider === "razorpay") {
     const refId = gatewayRefId?.trim();
     if (!refId) {
@@ -1047,6 +1094,15 @@ export async function initiateGatewayRefund(
       manual_required: true,
       reason:
         "Programmatic refund unavailable in PAYMENT_MODE=mock; manual RRN entry required.",
+    };
+  }
+
+  if (provider === "payu") {
+    return {
+      ok: false,
+      manual_required: true,
+      reason:
+        "PayU refunds require manual settlement via the PayU Dashboard; enter the real RRN/refund reference manually.",
     };
   }
 

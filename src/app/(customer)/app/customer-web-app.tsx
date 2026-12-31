@@ -332,7 +332,7 @@ interface WalletPayload {
   cached_balance_paise: number;
   held_balance_paise: number;
   payment_mode?: "mock" | "sandbox" | "live";
-  payment_provider?: "razorpay" | "instamojo" | "cashfree";
+  payment_provider?: "payu" | "razorpay" | "instamojo" | "cashfree";
   wallet_topup_enabled?: boolean;
   ledger: Array<{
     id: string;
@@ -3814,11 +3814,13 @@ export function CustomerWebApp({
                         </p>
                       </div>
                       <span className="inline-flex rounded-full border border-[#EAECEF] bg-[#F4F5F7] px-2.5 py-1 text-[10px] font-bold tracking-wide text-[#111827] uppercase">
-                        {walletData?.payment_provider === "razorpay"
-                          ? "Razorpay"
-                          : walletData?.payment_provider === "cashfree"
-                            ? "Cashfree"
-                            : "Instamojo"}
+                        {walletData?.payment_provider === "payu"
+                          ? "PayU"
+                          : walletData?.payment_provider === "razorpay"
+                            ? "Razorpay"
+                            : walletData?.payment_provider === "cashfree"
+                              ? "Cashfree"
+                              : "Instamojo"}
                       </span>
                     </div>
 

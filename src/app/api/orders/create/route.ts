@@ -85,6 +85,7 @@ function buildIdempotentOrderResponse(existingOrder: Record<string, unknown>) {
       ? existingOrder.pg_payment_session_id
       : null;
   const isRazorpay = provider === "razorpay";
+  const isPayu = provider === "payu";
   const keyId = isRazorpay
     ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID?.trim() ||
       process.env.RAZORPAY_KEY_ID?.trim() ||
@@ -104,9 +105,11 @@ function buildIdempotentOrderResponse(existingOrder: Record<string, unknown>) {
               persistedSessionId ??
               (mode === "mock" ? `mock_session_${id}` : null),
             payment_url:
-              isRazorpay && persistedSessionId
-                ? `${getAppBaseUrl()}/pay/razorpay/${encodeURIComponent(persistedSessionId)}`
-                : null,
+              isPayu && persistedSessionId
+                ? `${getAppBaseUrl()}/pay/payu/${encodeURIComponent(persistedSessionId)}`
+                : isRazorpay && persistedSessionId
+                  ? `${getAppBaseUrl()}/pay/razorpay/${encodeURIComponent(persistedSessionId)}`
+                  : null,
             upi_payable_paise: upiPaidPaise,
             ...(isRazorpay
               ? {
@@ -554,15 +557,19 @@ export async function POST(request: Request) {
     const reqOrigin = new URL(request.url).origin;
     const baseUrl = getAppBaseUrl(reqOrigin);
     const returnUrl =
-      provider === "instamojo" || provider === "razorpay"
+      provider === "payu" ||
+      provider === "instamojo" ||
+      provider === "razorpay"
         ? `${baseUrl}/app?payment_order_id=${orderId}`
         : `${baseUrl}/app?payment_order_id={order_id}`;
     const notifyUrl =
-      provider === "razorpay"
-        ? `${baseUrl}/api/webhooks/razorpay`
-        : provider === "instamojo"
-          ? `${baseUrl}/api/webhooks/instamojo`
-          : `${baseUrl}/api/webhooks/cashfree`;
+      provider === "payu"
+        ? `${baseUrl}/api/webhooks/payu`
+        : provider === "razorpay"
+          ? `${baseUrl}/api/webhooks/razorpay`
+          : provider === "instamojo"
+            ? `${baseUrl}/api/webhooks/instamojo`
+            : `${baseUrl}/api/webhooks/cashfree`;
     let session;
     try {
       session = await createEscrowCheckoutSession({

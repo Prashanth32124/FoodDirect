@@ -138,11 +138,13 @@ export async function POST(request: Request) {
 
     const activeProvider = getPaymentProvider();
     const providerLabel =
-      activeProvider === "razorpay"
-        ? "Razorpay"
-        : activeProvider === "instamojo"
-          ? "Instamojo"
-          : "Cashfree";
+      activeProvider === "payu"
+        ? "PayU"
+        : activeProvider === "razorpay"
+          ? "Razorpay"
+          : activeProvider === "instamojo"
+            ? "Instamojo"
+            : "Cashfree";
     const cfStatus = await fetchPaymentOrderStatus(
       topup.id,
       topup.payment_session_id ?? topup.cf_order_id

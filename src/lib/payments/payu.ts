@@ -1,0 +1,452 @@
+import "server-only";
+
+import crypto from "node:crypto";
+import { assertPositiveInt, paiseToRupees, rupeesToPaise } from "@/lib/money";
+
+export type PayuMode = "live" | "test";
+
+export interface PayuEndpoints {
+  mode: PayuMode;
+  paymentUrl: string;
+  verifyUrl: string;
+}
+
+export interface PayuCredentials {
+  key: string;
+  salt: string;
+}
+
+export interface PayuOAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+export interface PayuHashInput {
+  key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  udf1?: string;
+  udf2?: string;
+  udf3?: string;
+  udf4?: string;
+  udf5?: string;
+}
+
+export interface PayuResponseHashInput {
+  key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  status: string;
+  udf1?: string;
+  udf2?: string;
+  udf3?: string;
+  udf4?: string;
+  udf5?: string;
+  additionalCharges?: string;
+}
+
+export interface PayuCheckoutFormParams {
+  actionUrl: string;
+  mode: PayuMode;
+  key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  phone: string;
+  surl: string;
+  furl: string;
+  udf1: string;
+  udf2: string;
+  udf3: string;
+  udf4: string;
+  udf5: string;
+  hash: string;
+}
+
+export interface PayuVerifyResult {
+  order_id: string;
+  order_status: "PAID" | "ACTIVE" | "EXPIRED";
+  order_amount_paise: number | null;
+  order_currency: "INR";
+  cf_order_id: string | null;
+  raw_status: string;
+  bank_ref_num: string | null;
+  unmappedstatus: string | null;
+}
+
+function sha512Hex(value: string): string {
+  return crypto.createHash("sha512").update(value, "utf8").digest("hex").toLowerCase();
+}
+
+function safeTimingEqualHex(expectedHex: string, providedHex: string): boolean {
+  const normalizedProvided = providedHex.trim().toLowerCase();
+  if (!normalizedProvided || !/^[a-f0-9]+$/.test(normalizedProvided)) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expectedHex.toLowerCase(), "utf8");
+  const providedBuf = Buffer.from(normalizedProvided, "utf8");
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function cleanPayuField(value: string | null | undefined, maxLen: number): string {
+  return String(value ?? "")
+    .replaceAll("|", " ")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizePayuPhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (digits.length >= 10) {
+    return digits.slice(-10);
+  }
+  return digits || "9999999999";
+}
+
+function normalizePayuEmail(rawEmail: string | null | undefined): string {
+  const cleaned = cleanPayuField(rawEmail, 100);
+  if (cleaned && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  return "customer@fooddirect.in";
+}
+
+export function getPayuMode(): PayuMode {
+  const raw = process.env.PAYU_MODE?.trim().toLowerCase();
+  if (raw === "live") return "live";
+  if (raw === "test") return "test";
+  return process.env.PAYMENT_MODE?.trim().toLowerCase() === "live"
+    ? "live"
+    : "test";
+}
+
+export function getPayuEndpoints(mode: PayuMode = getPayuMode()): PayuEndpoints {
+  if (mode === "live") {
+    return {
+      mode: "live",
+      paymentUrl: "https://secure.payu.in/_payment",
+      verifyUrl: "https://info.payu.in/merchant/postservice?form=2",
+    };
+  }
+  return {
+    mode: "test",
+    paymentUrl: "https://test.payu.in/_payment",
+    verifyUrl: "https://test.payu.in/merchant/postservice?form=2",
+  };
+}
+
+export function getPayuCredentials(): PayuCredentials {
+  const key = process.env.PAYU_MERCHANT_KEY?.trim();
+  const salt = process.env.PAYU_MERCHANT_SALT?.trim();
+  if (!key || !salt) {
+    throw new Error(
+      "Missing PAYU_MERCHANT_KEY or PAYU_MERCHANT_SALT environment variable."
+    );
+  }
+  return { key, salt };
+}
+
+export function getPayuOAuthCredentials(): PayuOAuthCredentials | null {
+  const clientId = process.env.PAYU_CLIENT_ID?.trim();
+  const clientSecret = process.env.PAYU_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    return null;
+  }
+  return { clientId, clientSecret };
+}
+
+/**
+ * Generates a PayU-safe alphanumeric transaction ID (max 25 chars).
+ */
+export function buildPayuTxnId(orderCode: string, orderId: string): string {
+  const cleanCode = orderCode.replace(/[^A-Za-z0-9]/g, "").slice(0, 10);
+  const cleanId = orderId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
+  const suffix = cleanId.padEnd(8, "0");
+  const base = cleanCode.startsWith("FD") ? cleanCode : `FD${cleanCode}`;
+  return `${base}${suffix}`.slice(0, 25);
+}
+
+/**
+ * Computes PayU India Hosted Checkout forward SHA-512 hash:
+ * sha512(key|txnid|amount|productinfo|firstname|email|udf1|udf2|udf3|udf4|udf5||||||SALT)
+ * (When udf1..udf5 are empty, there are 11 consecutive pipes between email and SALT.)
+ */
+export function generatePayuRequestHash(
+  input: PayuHashInput,
+  salt: string
+): string {
+  const hashString = [
+    input.key,
+    input.txnid,
+    input.amount,
+    input.productinfo,
+    input.firstname,
+    input.email,
+    input.udf1 ?? "",
+    input.udf2 ?? "",
+    input.udf3 ?? "",
+    input.udf4 ?? "",
+    input.udf5 ?? "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    salt,
+  ].join("|");
+  return sha512Hex(hashString);
+}
+
+/**
+ * Computes PayU India Hosted Checkout reverse SHA-512 hash:
+ * Standard: sha512(SALT|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key)
+ * With additionalCharges: sha512(additionalCharges|SALT|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key)
+ */
+export function generatePayuResponseHash(
+  input: PayuResponseHashInput,
+  salt: string
+): string {
+  const fields = [
+    salt,
+    input.status,
+    "",
+    "",
+    "",
+    "",
+    "",
+    input.udf5 ?? "",
+    input.udf4 ?? "",
+    input.udf3 ?? "",
+    input.udf2 ?? "",
+    input.udf1 ?? "",
+    input.email,
+    input.firstname,
+    input.productinfo,
+    input.amount,
+    input.txnid,
+    input.key,
+  ];
+
+  const additionalCharges = input.additionalCharges?.trim();
+  const hashString = additionalCharges
+    ? `${additionalCharges}|${fields.join("|")}`
+    : fields.join("|");
+
+  return sha512Hex(hashString);
+}
+
+/**
+ * Validates PayU merchant key and reverse SHA-512 signature using constant-time comparison.
+ * Never throws on malformed input.
+ */
+export function verifyPayuResponseHash(
+  params: PayuResponseHashInput,
+  providedHash: string | null | undefined
+): boolean {
+  if (!providedHash) return false;
+  let creds: PayuCredentials;
+  try {
+    creds = getPayuCredentials();
+  } catch {
+    return false;
+  }
+
+  if (!params.key || params.key.trim() !== creds.key) {
+    return false;
+  }
+
+  const expectedHash = generatePayuResponseHash(params, creds.salt);
+  return safeTimingEqualHex(expectedHash, providedHash);
+}
+
+/**
+ * Builds server-signed PayU Hosted Checkout form POST parameters.
+ * NEVER includes PAYU_MERCHANT_SALT in the returned object.
+ */
+export function buildPayuCheckoutParams(params: {
+  txnid: string;
+  amountPaise: number;
+  productinfo: string;
+  firstname: string;
+  email?: string | null;
+  phone: string;
+  baseUrl: string;
+  orderId: string;
+  purpose: "order_checkout" | "wallet_topup";
+}): PayuCheckoutFormParams {
+  assertPositiveInt(params.amountPaise, "amountPaise");
+  const { key, salt } = getPayuCredentials();
+  const endpoints = getPayuEndpoints();
+  const normalizedBase = params.baseUrl.replace(/\/+$/, "");
+
+  const txnid = cleanPayuField(params.txnid, 25);
+  const amount = paiseToRupees(params.amountPaise);
+  const productinfo = cleanPayuField(params.productinfo, 100) || "Food Direct Order";
+  const firstname = cleanPayuField(params.firstname, 60) || "Customer";
+  const email = normalizePayuEmail(params.email);
+  const phone = normalizePayuPhone(params.phone);
+  const udf1 = cleanPayuField(params.orderId, 100);
+  const udf2 = cleanPayuField(params.purpose, 40);
+  const udf3 = "";
+  const udf4 = "";
+  const udf5 = "";
+
+  const hash = generatePayuRequestHash(
+    {
+      key,
+      txnid,
+      amount,
+      productinfo,
+      firstname,
+      email,
+      udf1,
+      udf2,
+      udf3,
+      udf4,
+      udf5,
+    },
+    salt
+  );
+
+  return {
+    actionUrl: endpoints.paymentUrl,
+    mode: endpoints.mode,
+    key,
+    txnid,
+    amount,
+    productinfo,
+    firstname,
+    email,
+    phone,
+    surl: `${normalizedBase}/api/payments/payu/callback?outcome=success`,
+    furl: `${normalizedBase}/api/payments/payu/callback?outcome=failure`,
+    udf1,
+    udf2,
+    udf3,
+    udf4,
+    udf5,
+    hash,
+  };
+}
+
+/**
+ * Reconciles a PayU transaction server-to-server using PayU's `verify_payment` postservice API.
+ * Command hash formula: sha512(key|verify_payment|txnid|SALT)
+ */
+export async function verifyPayuTransaction(
+  txnid: string
+): Promise<PayuVerifyResult> {
+  const cleanTxnId = txnid.trim();
+  if (!cleanTxnId) {
+    throw new Error("Missing PayU txnid for verification.");
+  }
+
+  const { key, salt } = getPayuCredentials();
+  const { verifyUrl } = getPayuEndpoints();
+  const command = "verify_payment";
+  const hash = sha512Hex(`${key}|${command}|${cleanTxnId}|${salt}`);
+
+  const form = new URLSearchParams();
+  form.set("key", key);
+  form.set("command", command);
+  form.set("var1", cleanTxnId);
+  form.set("hash", hash);
+
+  const response = await fetch(verifyUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `PayU verify_payment failed (${response.status}): ${errorText.slice(0, 300)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    status?: number;
+    msg?: string;
+    transaction_details?: Record<
+      string,
+      {
+        mihpayid?: string | number | null;
+        status?: string | null;
+        unmappedstatus?: string | null;
+        amt?: string | number | null;
+        transaction_amount?: string | number | null;
+        bank_ref_num?: string | null;
+        txnid?: string | null;
+      }
+    >;
+  };
+
+  const details =
+    data.transaction_details?.[cleanTxnId] ??
+    (data.transaction_details
+      ? Object.values(data.transaction_details)[0]
+      : undefined);
+
+  const rawStatus = String(details?.status ?? "").trim().toLowerCase();
+  const unmapped = details?.unmappedstatus
+    ? String(details.unmappedstatus).trim().toLowerCase()
+    : null;
+
+  let orderStatus: "PAID" | "ACTIVE" | "EXPIRED" = "ACTIVE";
+  if (rawStatus === "success") {
+    orderStatus = "PAID";
+  } else if (
+    rawStatus === "failure" ||
+    rawStatus === "failed" ||
+    unmapped === "bounced" ||
+    unmapped === "dropped" ||
+    unmapped === "failed" ||
+    unmapped === "usercancelled" ||
+    unmapped === "cancelled"
+  ) {
+    orderStatus = "EXPIRED";
+  }
+
+  const rawAmount = details?.transaction_amount ?? details?.amt;
+  let orderAmountPaise: number | null = null;
+  if (rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== "") {
+    try {
+      orderAmountPaise = rupeesToPaise(String(rawAmount));
+    } catch {
+      orderAmountPaise = null;
+    }
+  }
+
+  const mihpayid =
+    details?.mihpayid !== undefined && details?.mihpayid !== null
+      ? String(details.mihpayid).trim() || null
+      : null;
+
+  return {
+    order_id: details?.txnid?.trim() || cleanTxnId,
+    order_status: orderStatus,
+    order_amount_paise: orderAmountPaise,
+    order_currency: "INR",
+    cf_order_id: mihpayid,
+    raw_status: rawStatus || "pending",
+    bank_ref_num: details?.bank_ref_num?.trim() || null,
+    unmappedstatus: unmapped,
+  };
+}

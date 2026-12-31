@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPageShell } from "@/components/legal-page-shell";
+import { getPaymentProvider } from "@/lib/payments/provider";
 import {
   GRIEVANCE_OFFICER_DESIGNATION,
   GRIEVANCE_OFFICER_EMAIL,
@@ -11,6 +12,8 @@ import {
   PRIMARY_SUPPORT_TEL,
   SUPPORT_EMAIL,
 } from "@/lib/support-constants";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
@@ -24,6 +27,9 @@ export const metadata: Metadata = {
 };
 
 export default function PrivacyPolicyPage() {
+  const gatewayName =
+    getPaymentProvider() === "payu" ? "PayU India" : "Razorpay";
+
   return (
     <LegalPageShell title="Privacy Policy" updatedAt="December 30, 2026">
       <section className="space-y-2">
@@ -48,9 +54,9 @@ export default function PrivacyPolicyPage() {
         </h2>
         <p>
           All online payments (UPI, Cards, NetBanking) are processed securely by
-          our PCI-DSS compliant payment partner, Razorpay (and supported payment
-          gateway partners). Food Direct never stores raw card numbers, CVVs, or
-          UPI PINs on our servers.
+          our PCI-DSS compliant payment partner, {gatewayName} (and supported
+          payment gateway partners). Food Direct never stores raw card numbers,
+          CVVs, or UPI PINs on our servers.
         </p>
       </section>
 
