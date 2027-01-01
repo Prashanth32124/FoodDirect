@@ -13,6 +13,7 @@ import {
 } from "@/lib/push-notifications";
 import { verifySignedQrPayload } from "@/lib/qr";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
+import { resolveEffectiveSettlementMode } from "@/lib/settlement-display";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus, PayoutStatus } from "@/types/database";
 
@@ -44,6 +45,11 @@ interface RestaurantForPayout {
   lng: number;
   qr_secret_token: string;
   pg_beneficiary_id: string | null;
+  settlement_mode?: string | null;
+  payu_child_merchant_key?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
 }
 
 interface ExistingTransferRow {
@@ -120,7 +126,9 @@ export async function POST(request: Request) {
 
     const { data: restData, error: restError } = await admin
       .from("restaurants")
-      .select("id, name, lat, lng, qr_secret_token, pg_beneficiary_id")
+      .select(
+        "id, name, lat, lng, qr_secret_token, pg_beneficiary_id, settlement_mode, payu_child_merchant_key, payout_upi_id, payout_bank_last4, payout_ifsc"
+      )
       .eq("id", order.restaurant_id)
       .maybeSingle();
 
@@ -138,6 +146,16 @@ export async function POST(request: Request) {
         { status: 404 }
       );
     }
+
+    const restaurantSettlementMeta = {
+      settlement_mode: resolveEffectiveSettlementMode(restaurant),
+      has_payu_child_merchant_key: Boolean(
+        restaurant.payu_child_merchant_key?.trim()
+      ),
+      payout_upi_id: restaurant.payout_upi_id ?? null,
+      payout_bank_last4: restaurant.payout_bank_last4 ?? null,
+      payout_ifsc: restaurant.payout_ifsc ?? null,
+    };
 
     // -------------------------------------------------------------------------
     // POINT 1: Ownership & Atomic Order / Transfer State Lock
@@ -192,6 +210,7 @@ export async function POST(request: Request) {
           scanned_at: scannedAt,
           status: hasPickupPhoto ? "OUT_FOR_DELIVERY" : "QR_SCANNED_PAID",
           requires_pickup_photo: !hasPickupPhoto,
+          ...restaurantSettlementMeta,
         },
         { status: 200 }
       );
@@ -523,6 +542,7 @@ export async function POST(request: Request) {
         scanned_at: scannedAtIso,
         status: nextOrderStatus,
         requires_pickup_photo: !hasPickupPhoto,
+        ...restaurantSettlementMeta,
       },
       { status: 200 }
     );

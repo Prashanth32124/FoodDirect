@@ -39,7 +39,7 @@ export default function PrivacyPolicyPage() {
           payments, and delivery dispatch in Vijayawada, Andhra Pradesh: your
           Google Sign-In account identity (name and email), WhatsApp-verified
           mobile phone number, delivery address, GPS coordinates (for pilot
-          delivery geofencing and 80m Counter QR settlement verification), and
+          delivery geofencing and 80m Counter QR pickup verification), and
           order and Refund Credits ledger history.
         </p>
       </section>

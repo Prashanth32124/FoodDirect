@@ -444,7 +444,7 @@ const PROGRESS_STEPS = [
   { key: "check", label: "Restaurant Check" },
   { key: "prep", label: "Preparing" },
   { key: "driver", label: "Driver Assigned" },
-  { key: "counter", label: "Paid at Counter" },
+  { key: "counter", label: "Pickup Verified" },
   { key: "out", label: "Out for Delivery" },
   { key: "done", label: "Delivered" },
 ];

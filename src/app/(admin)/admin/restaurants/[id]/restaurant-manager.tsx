@@ -123,6 +123,7 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   const [pIfsc, setPIfsc] = useState("");
   const [pChildKey, setPChildKey] = useState("");
   const [pMode, setPMode] = useState<"ledger_manual" | "payu_split">("ledger_manual");
+  const [payuSplitServerEnabled, setPayuSplitServerEnabled] = useState(false);
   const [savingRest, setSavingRest] = useState(false);
   const [regeneratingQr, setRegeneratingQr] = useState(false);
 
@@ -159,12 +160,14 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
 
       const restData = (await restRes.json()) as {
         restaurant?: RestaurantDetail;
+        payu_split_server_enabled?: boolean;
         error?: string;
       };
       if (!restRes.ok || !restData.restaurant) {
         setError(restData.error ?? "Restaurant not found.");
         return;
       }
+      setPayuSplitServerEnabled(Boolean(restData.payu_split_server_enabled));
 
       const menuData = (await menuRes.json()) as {
         items?: MenuItem[];
@@ -651,8 +654,22 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                     className="h-9 w-full rounded-md border border-[#EAECEF] bg-white px-2.5 text-xs font-semibold text-[#111827]"
                   >
                     <option value="ledger_manual">Ledger Manual (UTR)</option>
-                    <option value="payu_split">PayU Split Settlement</option>
+                    <option
+                      value="payu_split"
+                      disabled={
+                        !payuSplitServerEnabled || pChildKey.trim().length < 4
+                      }
+                    >
+                      PayU Split Settlement
+                    </option>
                   </select>
+                  {(!payuSplitServerEnabled || pChildKey.trim().length < 4) && (
+                    <p className="text-[10px] text-[#686B78]">
+                      {!payuSplitServerEnabled
+                        ? "PayU Split is disabled server-side; defaults to manual UTR settlement."
+                        : "Enter a verified PayU child merchant key to enable PayU Split."}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="edit-payout-bank" className="text-[11px] font-bold text-[#686B78]">

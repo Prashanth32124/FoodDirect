@@ -108,8 +108,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
             Exact restaurant menu prices. Zero hidden fees.
           </h1>
           <p className="text-[15px] leading-relaxed text-white/85">
-            Order directly from neighborhood Vijayawada kitchens with instant
-            Counter QR settlement and live doorstep tracking.
+            Order directly from neighborhood Vijayawada kitchens with verified
+            Counter QR pickup and live doorstep tracking.
           </p>
 
           <div className="flex flex-wrap gap-2.5 pt-1">

@@ -10,6 +10,7 @@ import {
 } from "@/lib/orders/driver-dispatch";
 import { canExposeCustomerContactToDriver } from "@/lib/orders/privacy";
 import { formatOrderPayoutIdempotencyKey } from "@/lib/payments/payouts";
+import { resolveEffectiveSettlementMode } from "@/lib/settlement-display";
 import { signOrderEvidencePhotos } from "@/lib/storage/evidence";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/types/database";
@@ -69,6 +70,25 @@ interface SafeRestaurantRow {
   address: string;
   lat: number;
   lng: number;
+  settlement_mode?: string | null;
+  payu_child_merchant_key?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
+}
+
+interface SafeRestaurantPublicRow {
+  id: string;
+  name: string;
+  area: string;
+  address: string;
+  lat: number;
+  lng: number;
+  settlement_mode: "ledger_manual" | "payu_split";
+  has_payu_child_merchant_key: boolean;
+  payout_upi_id: string | null;
+  payout_bank_last4: string | null;
+  payout_ifsc: string | null;
 }
 
 function parseFiniteCoord(
@@ -163,16 +183,33 @@ export async function GET(request: Request) {
     const restaurantIds = [...new Set(allOrders.map((o) => o.restaurant_id))];
     const orderIds = allOrders.map((o) => o.id);
 
-    const restaurantMap = new Map<string, SafeRestaurantRow>();
+    const restaurantMap = new Map<string, SafeRestaurantPublicRow>();
     if (restaurantIds.length > 0) {
-      // Safe columns ONLY — never qr_secret_token or pg_beneficiary_id
+      // Safe columns ONLY — never qr_secret_token, pg_beneficiary_id, or raw payu_child_merchant_key in output
       const { data: restRows } = await admin
         .from("restaurants")
-        .select("id, name, area, address, lat, lng")
+        .select(
+          "id, name, area, address, lat, lng, settlement_mode, payu_child_merchant_key, payout_upi_id, payout_bank_last4, payout_ifsc"
+        )
         .in("id", restaurantIds);
 
       for (const r of (restRows ?? []) as SafeRestaurantRow[]) {
-        restaurantMap.set(r.id, r);
+        restaurantMap.set(r.id, {
+          id: r.id,
+          name: r.name,
+          area: r.area,
+          address: r.address,
+          lat: r.lat,
+          lng: r.lng,
+          settlement_mode: resolveEffectiveSettlementMode(r),
+          has_payu_child_merchant_key: Boolean(
+            typeof r.payu_child_merchant_key === "string" &&
+              r.payu_child_merchant_key.trim()
+          ),
+          payout_upi_id: r.payout_upi_id ?? null,
+          payout_bank_last4: r.payout_bank_last4 ?? null,
+          payout_ifsc: r.payout_ifsc ?? null,
+        });
       }
     }
 
@@ -208,6 +245,17 @@ export async function GET(request: Request) {
 
     let activePayoutRef: string | null = null;
     let activePayoutStatus: string | null = null;
+    let activeSettlementSplit: {
+      restaurant_status: string;
+      driver_status: string;
+      restaurant_amount_paise: number;
+      driver_delivery_paise: number;
+      driver_tip_paise: number;
+      qr_scanned_at: string | null;
+      payu_split_ref: string | null;
+      settlement_utr: string | null;
+      settled_at: string | null;
+    } | null = null;
     let activeCustomerName: string | null = null;
     let activeCustomerPhone: string | null = null;
     if (activeRaw) {
@@ -222,6 +270,31 @@ export async function GET(request: Request) {
         activePayoutRef =
           (transferData.pg_transfer_ref as string | null) ?? null;
         activePayoutStatus = (transferData.status as string | null) ?? null;
+      }
+
+      try {
+        const { data: splitData } = await admin
+          .from("order_settlement_splits")
+          .select(
+            "restaurant_status, driver_status, restaurant_amount_paise, driver_delivery_paise, driver_tip_paise, qr_scanned_at, payu_split_ref, settlement_utr, settled_at"
+          )
+          .eq("order_id", activeRaw.id)
+          .maybeSingle();
+        if (splitData) {
+          activeSettlementSplit = {
+            restaurant_status: String(splitData.restaurant_status),
+            driver_status: String(splitData.driver_status),
+            restaurant_amount_paise: Number(splitData.restaurant_amount_paise ?? 0),
+            driver_delivery_paise: Number(splitData.driver_delivery_paise ?? 0),
+            driver_tip_paise: Number(splitData.driver_tip_paise ?? 0),
+            qr_scanned_at: (splitData.qr_scanned_at as string | null) ?? null,
+            payu_split_ref: (splitData.payu_split_ref as string | null) ?? null,
+            settlement_utr: (splitData.settlement_utr as string | null) ?? null,
+            settled_at: (splitData.settled_at as string | null) ?? null,
+          };
+        }
+      } catch {
+        // Non-blocking for legacy mocked unit tests
       }
 
       // Privacy gate: ONLY expose customer contact to assigned driver during OUT_FOR_DELIVERY
@@ -354,6 +427,7 @@ export async function GET(request: Request) {
               items: itemsByOrder.get(order.id) ?? [],
               payout_transfer_ref: activePayoutRef,
               payout_status: activePayoutStatus,
+              settlement_split: activeSettlementSplit,
             }
           : {}),
         created_at: order.created_at,

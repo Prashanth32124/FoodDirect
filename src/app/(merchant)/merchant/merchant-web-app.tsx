@@ -37,6 +37,11 @@ import {
   filterMerchantPayoutsByOutlet,
   resolveItemVegStatus,
 } from "@/lib/partner-helpers";
+import {
+  getPreScanSettlementCopy,
+  getSettlementStatusCopy,
+  isQrAlreadyScannedOrPaid,
+} from "@/lib/settlement-display";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   playChimeBeep,
@@ -64,6 +69,33 @@ interface MerchantOutlet {
   name: string;
   area: string;
   is_open: boolean;
+  settlement_mode?: string | null;
+  has_payu_child_merchant_key?: boolean | null;
+  payout_account_holder?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
+}
+
+interface MerchantSettlementSplit {
+  id: string;
+  order_id: string;
+  order_code?: string | null;
+  restaurant_id: string;
+  restaurant_name?: string | null;
+  restaurant_amount_paise: number;
+  restaurant_status: string;
+  qr_scanned_at?: string | null;
+  payu_split_ref?: string | null;
+  settlement_utr?: string | null;
+  settled_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+  settlement_mode?: string | null;
+  has_payu_child_merchant_key?: boolean | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
 }
 
 interface MerchantOrder {
@@ -80,7 +112,17 @@ interface MerchantOrder {
   merchant_ready_at?: string | null;
   cancel_stage: string | null;
   created_at: string;
-  restaurant: { id: string; name: string; area: string } | null;
+  restaurant: {
+    id: string;
+    name: string;
+    area: string;
+    settlement_mode?: string | null;
+    has_payu_child_merchant_key?: boolean | null;
+    payout_upi_id?: string | null;
+    payout_bank_last4?: string | null;
+    payout_ifsc?: string | null;
+  } | null;
+  settlement_split?: MerchantSettlementSplit | null;
   items: Array<{
     id: string;
     item_name_snapshot: string;
@@ -104,6 +146,12 @@ interface MerchantQrData {
   restaurant_id: string;
   restaurant_name: string;
   area: string;
+  settlement_mode?: string | null;
+  has_payu_child_merchant_key?: boolean | null;
+  payout_account_holder?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
   qr_payload: string;
   qr_data_url: string;
 }
@@ -196,6 +244,9 @@ export function MerchantWebApp({
   const [activeOrders, setActiveOrders] = useState<MerchantOrder[]>([]);
   const [history, setHistory] = useState<MerchantOrder[]>([]);
   const [payouts, setPayouts] = useState<PayoutRow[]>([]);
+  const [settlementSplits, setSettlementSplits] = useState<
+    MerchantSettlementSplit[]
+  >([]);
   const [markingReadyId, setMarkingReadyId] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -280,6 +331,9 @@ export function MerchantWebApp({
       setActiveOrders((json.active ?? []) as MerchantOrder[]);
       setHistory((json.history ?? []) as MerchantOrder[]);
       setPayouts((json.payouts ?? []) as PayoutRow[]);
+      setSettlementSplits(
+        (json.settlement_splits ?? []) as MerchantSettlementSplit[]
+      );
       setError(null);
 
       for (const order of nextIncoming) {
@@ -738,11 +792,37 @@ export function MerchantWebApp({
     [payouts, activeOutletId, outletOrderIds]
   );
 
+  const outletSettlementSplits = useMemo(
+    () =>
+      activeOutletId
+        ? settlementSplits.filter((s) => s.restaurant_id === activeOutletId)
+        : settlementSplits,
+    [settlementSplits, activeOutletId]
+  );
+
+  const outletPreScanCopy = useMemo(
+    () => getPreScanSettlementCopy(activeOutlet ?? undefined),
+    [activeOutlet]
+  );
+
   const todaySettledPaise = useMemo(() => {
     const todayIst = getTodayIstDateString();
     let total = 0;
+    const seenOrders = new Set<string>();
+    for (const s of outletSettlementSplits) {
+      const settledDate = s.settled_at ?? "";
+      if (
+        s.restaurant_status === "SETTLED" &&
+        settledDate &&
+        getIstDateString(settledDate) === todayIst
+      ) {
+        total += s.restaurant_amount_paise;
+        seenOrders.add(s.order_id);
+      }
+    }
     for (const p of outletPayouts) {
       if (
+        !seenOrders.has(p.order_id) &&
         (p.status === "SUCCESS" || p.status === "MANUAL_PAID") &&
         getIstDateString(p.created_at) === todayIst
       ) {
@@ -750,7 +830,7 @@ export function MerchantWebApp({
       }
     }
     return total;
-  }, [outletPayouts]);
+  }, [outletPayouts, outletSettlementSplits]);
 
   const ordersFulfilled = useMemo(
     () => outletHistory.filter((h) => h.status === "DELIVERED").length,
@@ -1261,23 +1341,87 @@ export function MerchantWebApp({
                               : "Mark Ready for Pickup"}
                           </button>
                         ) : orderFilter === "ready" ? (
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="rounded-full bg-[#1BA672]/10 px-2.5 py-1 text-[11px] font-bold text-[#1BA672]">
-                              {order.status === "DRIVER_AT_RESTAURANT"
-                                ? "Rider at Counter"
-                                : order.status === "OUT_FOR_DELIVERY"
-                                  ? "Picked Up"
-                                  : "Ready for Pickup"}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setTab("qr")}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                            >
-                              <QrCode className="size-3.5 text-[#00A859]" />
-                              <span>Show Counter QR</span>
-                            </button>
-                          </div>
+                          (() => {
+                            const orderSplit = order.settlement_split ?? null;
+                            const scannedOrPaid = isQrAlreadyScannedOrPaid({
+                              orderStatus: order.status,
+                              qrScannedAt: orderSplit?.qr_scanned_at ?? null,
+                              splitStatus: orderSplit?.restaurant_status ?? null,
+                            });
+                            if (scannedOrPaid) {
+                              const copy = getSettlementStatusCopy({
+                                order_status: order.status,
+                                qr_scanned_at: orderSplit?.qr_scanned_at ?? null,
+                                settlement_mode:
+                                  orderSplit?.settlement_mode ??
+                                  order.restaurant?.settlement_mode ??
+                                  "ledger_manual",
+                                has_payu_child_merchant_key:
+                                  orderSplit?.has_payu_child_merchant_key ??
+                                  order.restaurant?.has_payu_child_merchant_key ??
+                                  false,
+                                payout_upi_id:
+                                  orderSplit?.payout_upi_id ??
+                                  order.restaurant?.payout_upi_id ??
+                                  null,
+                                payout_bank_last4:
+                                  orderSplit?.payout_bank_last4 ??
+                                  order.restaurant?.payout_bank_last4 ??
+                                  null,
+                                payout_ifsc:
+                                  orderSplit?.payout_ifsc ??
+                                  order.restaurant?.payout_ifsc ??
+                                  null,
+                                payu_split_ref:
+                                  orderSplit?.payu_split_ref ?? null,
+                                restaurant_status:
+                                  orderSplit?.restaurant_status ?? null,
+                                settlement_utr:
+                                  orderSplit?.settlement_utr ?? null,
+                                settled_at: orderSplit?.settled_at ?? null,
+                              });
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="rounded-full bg-[#1BA672]/10 px-2.5 py-1 text-[11px] font-bold text-[#0F8A65]">
+                                      {order.status === "OUT_FOR_DELIVERY"
+                                        ? "Picked Up"
+                                        : "QR Verified"}
+                                    </span>
+                                    <span
+                                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                        orderSplit?.restaurant_status === "SETTLED"
+                                          ? "bg-[#00A859]/10 text-[#008F4C]"
+                                          : "bg-[#FEF3C7] text-[#92400E]"
+                                      }`}
+                                    >
+                                      {copy.badgeLabel}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#686B78]">
+                                    {copy.detail}
+                                  </p>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="rounded-full bg-[#1BA672]/10 px-2.5 py-1 text-[11px] font-bold text-[#1BA672]">
+                                  {order.status === "DRIVER_AT_RESTAURANT"
+                                    ? "Rider at Counter"
+                                    : "Ready for Pickup"}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setTab("qr")}
+                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-3 text-[12px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                                >
+                                  <QrCode className="size-3.5 text-[#00A859]" />
+                                  <span>Show Pickup QR</span>
+                                </button>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <div className="flex items-center justify-between text-[12px]">
                             <span
@@ -1331,7 +1475,7 @@ export function MerchantWebApp({
                   />
 
                   <p className="text-[13px] font-semibold text-[#111827]">
-                    Driver scans at pickup for instant payout
+                    {getPreScanSettlementCopy(qrData).merchantQrHint}
                   </p>
 
                   <div className="flex flex-wrap gap-2 print:hidden">
@@ -1364,46 +1508,97 @@ export function MerchantWebApp({
               )}
             </div>
 
-            {/* Recent QR-Verified Pickup Payouts */}
+            {/* Recent QR-Verified Pickup Settlements */}
             <div className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-[#EAECEF] bg-white print:hidden">
               <div className="border-b border-[#EAECEF] bg-[#F4F5F7] px-4 py-3">
                 <h3 className="text-[13px] font-extrabold text-[#111827]">
-                  Recent QR-Verified Pickup Payouts
+                  Recent QR-Verified Pickup Settlements
                 </h3>
               </div>
-              {outletPayouts.length === 0 ? (
+              {outletSettlementSplits.length === 0 && outletPayouts.length === 0 ? (
                 <p className="px-4 py-8 text-center text-[13px] text-[#686B78]">
-                  No QR-verified payouts settled yet for this outlet.
+                  No QR-verified settlements recorded yet for this outlet.
                 </p>
               ) : (
                 <div className="divide-y divide-[#EAECEF]">
-                  {outletPayouts.slice(0, 8).map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]"
-                    >
-                      <div>
-                        <p className="font-mono text-[12px] font-bold text-[#111827] tabular-nums">
-                          {p.pg_transfer_ref ?? p.status}
-                        </p>
-                        <p className="text-[11px] text-[#686B78] tabular-nums">
-                          {new Date(p.created_at).toLocaleString()}
-                        </p>
+                  {outletSettlementSplits.slice(0, 8).map((s) => {
+                    const copy = getSettlementStatusCopy({
+                      settlement_mode: s.settlement_mode,
+                      has_payu_child_merchant_key: s.has_payu_child_merchant_key,
+                      payout_upi_id: s.payout_upi_id,
+                      payout_bank_last4: s.payout_bank_last4,
+                      payout_ifsc: s.payout_ifsc,
+                      payu_split_ref: s.payu_split_ref,
+                      restaurant_status: s.restaurant_status,
+                      settlement_utr: s.settlement_utr,
+                      settled_at: s.settled_at,
+                    });
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono text-[12px] font-bold text-[#111827] tabular-nums">
+                            {s.order_code ?? s.order_id.slice(0, 8)}
+                            {copy.refLabel ? ` • ${copy.refLabel}` : ""}
+                          </p>
+                          <p className="text-[11px] text-[#686B78]">
+                            {copy.detail}
+                          </p>
+                          <p className="text-[10px] text-[#686B78] tabular-nums">
+                            {s.settled_at
+                              ? `Settled: ${new Date(s.settled_at).toLocaleString()}`
+                              : new Date(s.created_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              s.restaurant_status === "SETTLED"
+                                ? "bg-[#1BA672]/10 text-[#1BA672]"
+                                : s.restaurant_status === "REFUNDED_REVERSED"
+                                  ? "bg-[#D32F2F]/10 text-[#D32F2F]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                            }`}
+                          >
+                            {copy.badgeLabel}
+                          </span>
+                          <span className="font-extrabold text-[#1BA672] tabular-nums">
+                            {formatINR(s.restaurant_amount_paise)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${payoutStatusClass(
-                            p.status
-                          )}`}
-                        >
-                          {p.status}
-                        </span>
-                        <span className="font-extrabold text-[#1BA672] tabular-nums">
-                          {formatINR(p.amount_paise)}
-                        </span>
+                    );
+                  })}
+                  {outletSettlementSplits.length === 0 &&
+                    outletPayouts.slice(0, 8).map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]"
+                      >
+                        <div>
+                          <p className="font-mono text-[12px] font-bold text-[#111827] tabular-nums">
+                            {p.pg_transfer_ref ?? p.status}
+                          </p>
+                          <p className="text-[11px] text-[#686B78] tabular-nums">
+                            {new Date(p.created_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${payoutStatusClass(
+                              p.status
+                            )}`}
+                          >
+                            {p.status}
+                          </span>
+                          <span className="font-extrabold text-[#1BA672] tabular-nums">
+                            {formatINR(p.amount_paise)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               )}
             </div>
@@ -1590,16 +1785,92 @@ export function MerchantWebApp({
                 <p className="text-[12px] font-semibold text-[#686B78]">
                   Platform Commission
                 </p>
-                <div className="mt-1 flex items-center gap-2">
+                <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="text-2xl font-extrabold tracking-tight text-[#111827] tabular-nums">
                     0%
                   </span>
                   <span className="rounded-full bg-[#00A859]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#00A859]">
-                    Direct Counter QR
+                    {outletPreScanCopy.modeLabel}
                   </span>
                 </div>
+                <p className="mt-1 text-[11px] text-[#686B78]">
+                  Destination: {outletPreScanCopy.destination}
+                </p>
               </div>
             </div>
+
+            {outletSettlementSplits.length > 0 && (
+              <div className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
+                <div className="border-b border-[#EAECEF] bg-[#F4F5F7] px-4 py-3">
+                  <h3 className="text-[13px] font-extrabold text-[#111827]">
+                    Pickup QR Settlement Ledger
+                  </h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[13px]">
+                    <thead className="border-b border-[#EAECEF] bg-[#F4F5F7]/60 text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                      <tr>
+                        <th className="px-4 py-3">Order</th>
+                        <th className="px-4 py-3">Status &amp; Details</th>
+                        <th className="px-4 py-3">Reference / UTR</th>
+                        <th className="px-4 py-3">Settled At</th>
+                        <th className="px-4 py-3 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EAECEF]">
+                      {outletSettlementSplits.map((s) => {
+                        const copy = getSettlementStatusCopy({
+                          settlement_mode: s.settlement_mode,
+                          has_payu_child_merchant_key:
+                            s.has_payu_child_merchant_key,
+                          payout_upi_id: s.payout_upi_id,
+                          payout_bank_last4: s.payout_bank_last4,
+                          payout_ifsc: s.payout_ifsc,
+                          payu_split_ref: s.payu_split_ref,
+                          restaurant_status: s.restaurant_status,
+                          settlement_utr: s.settlement_utr,
+                          settled_at: s.settled_at,
+                        });
+                        return (
+                          <tr key={s.id} className="hover:bg-[#F9FAFB]">
+                            <td className="px-4 py-3 font-mono text-[12px] font-bold text-[#111827] tabular-nums">
+                              {s.order_code ?? s.order_id.slice(0, 8)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-flex rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                  s.restaurant_status === "SETTLED"
+                                    ? "bg-[#1BA672]/10 text-[#1BA672]"
+                                    : s.restaurant_status === "REFUNDED_REVERSED"
+                                      ? "bg-[#D32F2F]/10 text-[#D32F2F]"
+                                      : "bg-[#FEF3C7] text-[#92400E]"
+                                }`}
+                              >
+                                {copy.badgeLabel}
+                              </span>
+                              <p className="mt-1 text-[11px] text-[#686B78]">
+                                {copy.detail}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[12px] text-[#111827] tabular-nums">
+                              {copy.refLabel ?? "—"}
+                            </td>
+                            <td className="px-4 py-3 text-[12px] text-[#686B78] tabular-nums">
+                              {s.settled_at
+                                ? new Date(s.settled_at).toLocaleString()
+                                : "Pending"}
+                            </td>
+                            <td className="px-4 py-3 text-right font-extrabold text-[#111827] tabular-nums">
+                              {formatINR(s.restaurant_amount_paise)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             <div className="overflow-hidden rounded-2xl border border-[#EAECEF] bg-white">
               {outletPayouts.length === 0 ? (

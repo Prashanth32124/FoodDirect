@@ -163,6 +163,7 @@ export async function POST(request: Request) {
         qr_secret_token: qrSecretToken,
         qr_token_version: 1,
         settlement_mode: "ledger_manual",
+        payu_child_merchant_key: null,
         pg_beneficiary_id: pgBeneficiaryId,
         is_open: parsed.data.is_open,
         avg_prep_mins: parsed.data.avg_prep_mins,

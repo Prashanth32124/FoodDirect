@@ -6,6 +6,7 @@ import {
   generateRestaurantPickupQrDataUrl,
   generateRestaurantPickupQrToken,
 } from "@/lib/restaurant-qr";
+import { resolveEffectiveSettlementMode } from "@/lib/settlement-display";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 const uuidSchema = z.string().uuid();
@@ -20,6 +21,11 @@ async function buildQrResponsePayload(restaurant: {
   area: string;
   qr_secret_token: string;
   qr_token_version?: number | null;
+  settlement_mode?: string | null;
+  payu_child_merchant_key?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
 }) {
   const version =
     typeof restaurant.qr_token_version === "number" &&
@@ -37,6 +43,14 @@ async function buildQrResponsePayload(restaurant: {
     short_id: restaurant.id.replace(/-/g, "").slice(0, 8).toUpperCase(),
     restaurant_name: restaurant.name,
     area: restaurant.area,
+    settlement_mode: resolveEffectiveSettlementMode(restaurant),
+    has_payu_child_merchant_key: Boolean(
+      typeof restaurant.payu_child_merchant_key === "string" &&
+        restaurant.payu_child_merchant_key.trim()
+    ),
+    payout_upi_id: restaurant.payout_upi_id ?? null,
+    payout_bank_last4: restaurant.payout_bank_last4 ?? null,
+    payout_ifsc: restaurant.payout_ifsc ?? null,
     qr_payload: restaurant.qr_secret_token,
     qr_data_url: qrDataUrl,
     pickup_qr_token: pickupToken,
@@ -61,7 +75,9 @@ export async function GET(request: Request, context: RouteContext) {
     const admin = createAdminClient();
     const { data: restaurant, error } = await admin
       .from("restaurants")
-      .select("id, name, area, qr_secret_token, qr_token_version")
+      .select(
+        "id, name, area, qr_secret_token, qr_token_version, settlement_mode, payu_child_merchant_key, payout_upi_id, payout_bank_last4, payout_ifsc"
+      )
       .eq("id", validId.data)
       .maybeSingle();
 
@@ -106,7 +122,9 @@ export async function POST(request: Request, context: RouteContext) {
     const admin = createAdminClient();
     const { data: restaurant, error } = await admin
       .from("restaurants")
-      .select("id, name, area, qr_secret_token, qr_token_version")
+      .select(
+        "id, name, area, qr_secret_token, qr_token_version, settlement_mode, payu_child_merchant_key, payout_upi_id, payout_bank_last4, payout_ifsc"
+      )
       .eq("id", validId.data)
       .maybeSingle();
 
@@ -127,7 +145,9 @@ export async function POST(request: Request, context: RouteContext) {
       .from("restaurants")
       .update({ qr_token_version: nextVersion })
       .eq("id", validId.data)
-      .select("id, name, area, qr_secret_token, qr_token_version")
+      .select(
+        "id, name, area, qr_secret_token, qr_token_version, settlement_mode, payu_child_merchant_key, payout_upi_id, payout_bank_last4, payout_ifsc"
+      )
       .single();
 
     if (updateErr || !updated) {

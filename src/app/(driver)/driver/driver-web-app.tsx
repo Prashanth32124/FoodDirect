@@ -17,12 +17,11 @@ import {
   MapPin,
   Navigation,
   Phone,
-  QrCode,
   RefreshCw,
   ShoppingBag,
-  X,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
+import { DriverPickupQrCard } from "@/components/driver/DriverPickupQrCard";
 import { PartnerVerificationGate } from "@/components/PartnerVerificationGate";
 import type { AdminRole, PartnerApprovalStatus } from "@/types/database";
 import {
@@ -51,6 +50,10 @@ import {
   formatSignedLedgerPaise,
   shouldGoOfflineAfterDelivery,
 } from "@/lib/partner-helpers";
+import {
+  getSettlementStatusCopy,
+  isQrAlreadyScannedOrPaid,
+} from "@/lib/settlement-display";
 import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   ESCALATION_DESK_PHONE,
@@ -108,9 +111,21 @@ interface DriverOrder {
   distance_to_zone_km?: number | null;
   food_base_paise?: number;
   food_subtotal_paise: number;
+  qr_scanned_at?: string | null;
   item_count: number;
   payout_transfer_ref?: string | null;
   payout_status?: string | null;
+  settlement_split?: {
+    restaurant_status: string;
+    driver_status?: string | null;
+    restaurant_amount_paise?: number | null;
+    driver_delivery_paise?: number | null;
+    driver_tip_paise?: number | null;
+    qr_scanned_at?: string | null;
+    payu_split_ref?: string | null;
+    settlement_utr?: string | null;
+    settled_at?: string | null;
+  } | null;
   merchant_ready_at?: string | null;
   driver_arrived_at?: string | null;
   pickup_bill_photo_url?: string | null;
@@ -140,6 +155,11 @@ interface DriverOrder {
     address: string;
     lat: number;
     lng: number;
+    settlement_mode?: string | null;
+    has_payu_child_merchant_key?: boolean | null;
+    payout_upi_id?: string | null;
+    payout_bank_last4?: string | null;
+    payout_ifsc?: string | null;
   } | null;
 }
 
@@ -264,6 +284,16 @@ export function DriverWebApp({
     restaurant_name: string;
     order_code: string;
     pg_transfer_ref: string | null;
+    settlement_mode?: string | null;
+    has_payu_child_merchant_key?: boolean | null;
+    payu_split_ref?: string | null;
+    restaurant_status?: string | null;
+    settlement_utr?: string | null;
+    settled_at?: string | null;
+    payout_status?: string | null;
+    payout_upi_id?: string | null;
+    payout_bank_last4?: string | null;
+    payout_ifsc?: string | null;
   } | null>(null);
   const [qrTimeoutRefId, setQrTimeoutRefId] = useState<string | null>(null);
 
@@ -419,7 +449,21 @@ export function DriverWebApp({
             nextActive.food_base_paise ?? nextActive.food_subtotal_paise,
           restaurant_name: nextActive.restaurant?.name ?? "Restaurant",
           order_code: nextActive.order_code,
-          pg_transfer_ref: nextActive.payout_transfer_ref ?? "SETTLED",
+          pg_transfer_ref: nextActive.payout_transfer_ref ?? null,
+          settlement_mode: nextActive.restaurant?.settlement_mode ?? "ledger_manual",
+          has_payu_child_merchant_key:
+            nextActive.restaurant?.has_payu_child_merchant_key ?? false,
+          payu_split_ref: nextActive.settlement_split?.payu_split_ref ?? null,
+          restaurant_status: nextActive.settlement_split?.restaurant_status ?? null,
+          settlement_utr:
+            nextActive.settlement_split?.settlement_utr ??
+            nextActive.payout_transfer_ref ??
+            null,
+          settled_at: nextActive.settlement_split?.settled_at ?? null,
+          payout_status: nextActive.payout_status ?? null,
+          payout_upi_id: nextActive.restaurant?.payout_upi_id ?? null,
+          payout_bank_last4: nextActive.restaurant?.payout_bank_last4 ?? null,
+          payout_ifsc: nextActive.restaurant?.payout_ifsc ?? null,
         });
       }
 
@@ -825,7 +869,7 @@ export function DriverWebApp({
         setActionMsg(
           json.advanced_to_out_for_delivery
             ? "Pickup + Bill photo saved! Order is now OUT_FOR_DELIVERY."
-            : "Pickup + Bill photo saved. Now scan the Counter QR to pay restaurant."
+            : "Pickup + Bill photo saved. Now scan the restaurant Counter QR to verify pickup."
         );
       } else if (cameraMode === "handover") {
         setActionMsg(
@@ -961,15 +1005,28 @@ export function DriverWebApp({
     };
   }, [stopQrScanner]);
 
+  const activeOrderAlreadyScanned = activeOrder
+    ? isQrAlreadyScannedOrPaid({
+        orderStatus: activeOrder.status,
+        qrScannedAt:
+          activeOrder.qr_scanned_at ??
+          activeOrder.settlement_split?.qr_scanned_at ??
+          null,
+        splitStatus: activeOrder.settlement_split?.restaurant_status ?? null,
+        payoutStatus: activeOrder.payout_status ?? null,
+      })
+    : false;
+
   useEffect(() => {
     if (
-      activeOrderStatus !== "DRIVER_AT_RESTAURANT" &&
-      activeOrderStatus !== "QR_SCANNED_PAID"
+      activeOrderAlreadyScanned ||
+      (activeOrderStatus !== "DRIVER_AT_RESTAURANT" &&
+        activeOrderStatus !== "QR_SCANNED_PAID")
     ) {
       setScannerOpen(false);
       void stopQrScanner();
     }
-  }, [activeOrderStatus, stopQrScanner]);
+  }, [activeOrderAlreadyScanned, activeOrderStatus, stopQrScanner]);
 
   async function handleToggleOnline() {
     if (isOnline && activeOrder) {
@@ -1215,7 +1272,7 @@ export function DriverWebApp({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to mark arrival.");
       setActionMsg(
-        "Arrived at restaurant. Capture Pickup + Bill photo and scan Counter QR to release instant payout."
+        "Arrived at restaurant. Capture Pickup + Bill photo and scan Counter QR to verify pickup and log settlement."
       );
       await loadJobs();
     } catch (err) {
@@ -1261,7 +1318,7 @@ export function DriverWebApp({
       setGpsAccuracyMeters(acc || null);
 
       if (dist > effectiveLimit) {
-        const msg = `You are ${dist}m away from ${rest.name}. Move within 80m of the counter to scan and pay.`;
+        const msg = `You are ${dist}m away from ${rest.name}. Move within 80m of the counter to scan the pickup QR.`;
         setScannerError(msg);
         setError(msg);
         return;
@@ -1374,14 +1431,45 @@ export function DriverWebApp({
           const restPaise = Number(sp.restaurant_amount_paise ?? 0);
           const tipPaiseVal = Number(sp.driver_tip_paise ?? 0);
           const driverTotalPaise = Number(sp.driver_delivery_paise ?? 0) + tipPaiseVal;
+          const restMeta = activeOrder.restaurant;
+          const copy = getSettlementStatusCopy({
+            settlement_mode: json.settlement_mode ?? restMeta?.settlement_mode ?? "ledger_manual",
+            has_payu_child_merchant_key:
+              json.has_payu_child_merchant_key ??
+              restMeta?.has_payu_child_merchant_key ??
+              false,
+            payout_upi_id: json.payout_upi_id ?? restMeta?.payout_upi_id ?? null,
+            payout_bank_last4:
+              json.payout_bank_last4 ?? restMeta?.payout_bank_last4 ?? null,
+            payout_ifsc: json.payout_ifsc ?? restMeta?.payout_ifsc ?? null,
+            payu_split_ref: json.payu_split_ref ?? sp.payu_split_ref ?? null,
+            restaurant_status: sp.restaurant_status ?? "RELEASED_ON_QR_SCAN",
+            settlement_utr: json.settlement_utr ?? sp.settlement_utr ?? null,
+            settled_at: json.settled_at ?? sp.settled_at ?? null,
+            amount_paise: restPaise,
+            restaurant_name: json.restaurant_name,
+          });
           setQrReceipt({
             amount_paise: restPaise,
             restaurant_name: json.restaurant_name,
             order_code: json.order_code,
             pg_transfer_ref: null,
+            settlement_mode: copy.effectiveMode,
+            has_payu_child_merchant_key:
+              json.has_payu_child_merchant_key ??
+              restMeta?.has_payu_child_merchant_key ??
+              false,
+            payu_split_ref: json.payu_split_ref ?? sp.payu_split_ref ?? null,
+            restaurant_status: sp.restaurant_status ?? "RELEASED_ON_QR_SCAN",
+            settlement_utr: json.settlement_utr ?? sp.settlement_utr ?? null,
+            settled_at: json.settled_at ?? sp.settled_at ?? null,
+            payout_upi_id: json.payout_upi_id ?? restMeta?.payout_upi_id ?? null,
+            payout_bank_last4:
+              json.payout_bank_last4 ?? restMeta?.payout_bank_last4 ?? null,
+            payout_ifsc: json.payout_ifsc ?? restMeta?.payout_ifsc ?? null,
           });
           setActionMsg(
-            `${formatINR(restPaise)} released to ${json.restaurant_name} · Your ${formatINR(driverTotalPaise)}${tipPaiseVal > 0 ? ` (incl. ${formatINR(tipPaiseVal)} tip)` : ""} unlocks at Delivery OTP.`
+            `${copy.headline}: ${copy.detail} Your ${formatINR(driverTotalPaise)}${tipPaiseVal > 0 ? ` (incl. ${formatINR(tipPaiseVal)} tip)` : ""} unlocks at Delivery OTP.`
           );
           setQrInput("");
           await loadJobs();
@@ -1407,11 +1495,24 @@ export function DriverWebApp({
           return;
         }
         if (!res.ok) throw new Error(json.error ?? "QR verification failed.");
+        const restMeta = activeOrder.restaurant;
         setQrReceipt({
           amount_paise: json.amount_paise,
           restaurant_name: json.restaurant_name,
           order_code: json.order_code,
           pg_transfer_ref: json.pg_transfer_ref ?? null,
+          settlement_mode:
+            json.settlement_mode ?? restMeta?.settlement_mode ?? "ledger_manual",
+          has_payu_child_merchant_key:
+            json.has_payu_child_merchant_key ??
+            restMeta?.has_payu_child_merchant_key ??
+            false,
+          payout_status: json.paid && json.pg_transfer_ref ? "SUCCESS" : null,
+          settlement_utr: json.pg_transfer_ref ?? null,
+          payout_upi_id: json.payout_upi_id ?? restMeta?.payout_upi_id ?? null,
+          payout_bank_last4:
+            json.payout_bank_last4 ?? restMeta?.payout_bank_last4 ?? null,
+          payout_ifsc: json.payout_ifsc ?? restMeta?.payout_ifsc ?? null,
         });
         setQrInput("");
         await loadJobs();
@@ -1635,7 +1736,7 @@ export function DriverWebApp({
           </h1>
           <p className="text-[13px] leading-relaxed text-[#686B78]">
             {devBypassEnabled
-              ? "Sign in with your registered rider mobile number (+919000000003) to accept pickups and settle Counter QR payouts."
+              ? "Sign in with your registered rider mobile number (+919000000003) to accept pickups and verify Counter QR handovers."
               : "Sign in with your registered delivery partner account to apply or manage deliveries."}
           </p>
           <Link
@@ -1906,31 +2007,55 @@ export function DriverWebApp({
           </div>
         )}
 
-        {/* Instant Settlement Receipt Banner */}
-        {qrReceipt && (
-          <div className="rounded-2xl border border-[#1BA672]/30 bg-[#1BA672]/10 p-5 text-center">
-            <CheckCircle2 className="mx-auto size-8 text-[#1BA672]" />
-            <p className="mt-2 text-lg font-extrabold tracking-tight text-[#111827] tabular-nums">
-              {formatINR(qrReceipt.amount_paise)} Paid Instantly
-            </p>
-            <p className="mt-0.5 text-[13px] font-semibold text-[#111827]">
-              {qrReceipt.restaurant_name} •{" "}
-              <span className="font-mono tabular-nums">
-                {qrReceipt.order_code}
-              </span>
-            </p>
-            <p className="mt-1 font-mono text-[11px] text-[#686B78] tabular-nums">
-              Ref: {qrReceipt.pg_transfer_ref ?? "SETTLED"}
-            </p>
-            <button
-              type="button"
-              onClick={() => setQrReceipt(null)}
-              className="mt-4 h-11 w-full rounded-xl bg-[#00A859] text-sm font-bold text-white hover:bg-[#008F4C]"
-            >
-              Continue to Customer Drop
-            </button>
-          </div>
-        )}
+        {/* Honest Settlement Receipt Banner */}
+        {qrReceipt &&
+          (() => {
+            const receiptCopy = getSettlementStatusCopy({
+              settlement_mode: qrReceipt.settlement_mode ?? "ledger_manual",
+              has_payu_child_merchant_key:
+                qrReceipt.has_payu_child_merchant_key ?? false,
+              payu_split_ref: qrReceipt.payu_split_ref ?? null,
+              restaurant_status: qrReceipt.restaurant_status ?? null,
+              settlement_utr:
+                qrReceipt.settlement_utr ?? qrReceipt.pg_transfer_ref ?? null,
+              settled_at: qrReceipt.settled_at ?? null,
+              payout_status: qrReceipt.payout_status ?? null,
+              payout_upi_id: qrReceipt.payout_upi_id ?? null,
+              payout_bank_last4: qrReceipt.payout_bank_last4 ?? null,
+              payout_ifsc: qrReceipt.payout_ifsc ?? null,
+              amount_paise: qrReceipt.amount_paise,
+              restaurant_name: qrReceipt.restaurant_name,
+            });
+            return (
+              <div className="rounded-2xl border border-[#1BA672]/30 bg-[#1BA672]/10 p-5 text-center">
+                <CheckCircle2 className="mx-auto size-8 text-[#1BA672]" />
+                <p className="mt-2 text-lg font-extrabold tracking-tight text-[#111827] tabular-nums">
+                  {formatINR(qrReceipt.amount_paise)} • {receiptCopy.badgeLabel}
+                </p>
+                <p className="mt-0.5 text-[13px] font-semibold text-[#111827]">
+                  {qrReceipt.restaurant_name} •{" "}
+                  <span className="font-mono tabular-nums">
+                    {qrReceipt.order_code}
+                  </span>
+                </p>
+                <p className="mt-1 text-[12px] text-[#374151]">
+                  {receiptCopy.detail}
+                </p>
+                {receiptCopy.refLabel && (
+                  <p className="mt-1 font-mono text-[11px] text-[#686B78] tabular-nums">
+                    {receiptCopy.refLabel}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setQrReceipt(null)}
+                  className="mt-4 h-11 w-full rounded-xl bg-[#00A859] text-sm font-bold text-white hover:bg-[#008F4C]"
+                >
+                  Continue to Customer Drop
+                </button>
+              </div>
+            );
+          })()}
 
         {/* Responsive 2-column desktop layout / single-column mobile */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -2180,8 +2305,8 @@ export function DriverWebApp({
                       {activeOrder.status === "QR_SCANNED_PAID" &&
                         !activeOrder.pickup_bill_photo_url && (
                           <p className="text-[11px] font-bold text-[#D32F2F]">
-                            Counter payment settled! Capture the Pickup + Bill
-                            photo above to unlock OUT_FOR_DELIVERY.
+                            Pickup QR verified! Capture the Pickup + Bill photo
+                            above to unlock OUT_FOR_DELIVERY.
                           </p>
                         )}
                     </div>
@@ -2214,151 +2339,29 @@ export function DriverWebApp({
                       )}
                     </div>
 
-                    <div className="space-y-3 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] p-4">
-                      <div className="flex items-center gap-2">
-                        <span className="flex size-8 items-center justify-center rounded-lg bg-[#00A859]/10 text-[#00A859]">
-                          <QrCode className="size-4" />
-                        </span>
-                        <div>
-                          <p className="text-[13px] font-extrabold text-[#111827]">
-                            Scan Restaurant Counter QR
-                          </p>
-                          <p className="text-[11px] text-[#686B78] tabular-nums">
-                            Instant payout of{" "}
-                            {formatINR(
-                              activeOrder.food_base_paise ??
-                                activeOrder.food_subtotal_paise
-                            )}{" "}
-                            directly to restaurant
-                          </p>
-                        </div>
-                      </div>
-
-                      {!scannerOpen ? (
-                        <button
-                          type="button"
-                          disabled={busyId === activeOrder.id}
-                          onClick={() => void handleOpenQrScanner()}
-                          className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[14px] font-bold text-white transition-colors hover:bg-[#008F4C] disabled:opacity-50"
-                        >
-                          <Camera className="size-4" />
-                          <span>
-                            {busyId === activeOrder.id
-                              ? "Verifying QR & GPS..."
-                              : `Scan Counter QR & Pay ${formatINR(
-                                  activeOrder.food_base_paise ??
-                                    activeOrder.food_subtotal_paise
-                                )}`}
-                          </span>
-                        </button>
-                      ) : (
-                        <div className="space-y-2">
-                          <div
-                            id="fd-driver-qr-reader"
-                            className="overflow-hidden rounded-xl border border-[#EAECEF] bg-black"
-                          />
-                          <div className="flex gap-2">
-                            {hasMultipleCameras && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setQrFacingMode((prev) =>
-                                    prev === "environment"
-                                      ? "user"
-                                      : "environment"
-                                  )
-                                }
-                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                              >
-                                <RefreshCw className="size-4" />
-                                <span>
-                                  {qrFacingMode === "environment"
-                                    ? "Switch to Front"
-                                    : "Switch to Rear"}
-                                </span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setScannerOpen(false);
-                                void stopQrScanner();
-                              }}
-                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#EAECEF] bg-white text-[13px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
-                            >
-                              <X className="size-4" />
-                              <span>Close Camera</span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {scannerError && (
-                        <div className="space-y-2 rounded-lg border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2.5 text-[12px] font-medium text-[#D32F2F]">
-                          <p>{scannerError}</p>
-                          <a
-                            href={ESCALATION_DESK_TEL}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 text-[11px] font-bold text-[#D32F2F] hover:bg-red-50"
-                          >
-                            <Phone className="size-3.5" />
-                            <span>
-                              Call Escalation Desk ({ESCALATION_DESK_PHONE})
-                            </span>
-                          </a>
-                        </div>
-                      )}
-
-                      {devBypassEnabled && (
-                        <div className="space-y-2 border-t border-[#EAECEF] pt-3">
-                          <p className="text-[11px] font-bold text-[#686B78]">
-                            Dev Mode: Manual QR Paste
-                          </p>
-                          <input
-                            value={qrInput}
-                            onChange={(e) => setQrInput(e.target.value)}
-                            placeholder="fd://pay?mid=...&v=1&sig=..."
-                            className="h-11 w-full rounded-xl border border-[#EAECEF] bg-white px-3 font-mono text-[12px] text-[#111827] placeholder:text-[#686B78] focus:border-[#00A859] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={
-                              busyId === activeOrder.id || !qrInput.trim()
-                            }
-                            onClick={() => void handleVerifyQrPayout()}
-                            className="h-10 w-full rounded-xl bg-[#111827] text-[13px] font-bold text-white tabular-nums transition-colors hover:bg-[#111827]/90 disabled:opacity-50"
-                          >
-                            Verify Pasted QR &amp; Pay{" "}
-                            {formatINR(
-                              activeOrder.food_base_paise ??
-                                activeOrder.food_subtotal_paise
-                            )}
-                          </button>
-                        </div>
-                      )}
-
-                      {qrTimeoutRefId && (
-                        <div className="space-y-2 rounded-xl border border-[#FF2E7E]/30 bg-white p-3 text-[12px] font-medium text-[#111827]">
-                          <p>
-                            <AlertTriangle className="mr-1.5 inline size-4 text-[#FF2E7E]" />
-                            Bank server slow — support alerted (Ref:{" "}
-                            <span className="font-mono font-bold tabular-nums">
-                              {qrTimeoutRefId}
-                            </span>
-                            ). We&apos;ll automatically update as soon as payout
-                            settles.
-                          </p>
-                          <a
-                            href={ESCALATION_DESK_TEL}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D32F2F]/35 bg-white px-2.5 text-[11px] font-bold text-[#D32F2F] hover:bg-red-50"
-                          >
-                            <Phone className="size-3.5" />
-                            <span>
-                              Call Escalation Desk ({ESCALATION_DESK_PHONE})
-                            </span>
-                          </a>
-                        </div>
-                      )}
-                    </div>
+                    <DriverPickupQrCard
+                      activeOrder={activeOrder}
+                      scannerOpen={scannerOpen}
+                      busy={busyId === activeOrder.id}
+                      hasMultipleCameras={hasMultipleCameras}
+                      qrFacingMode={qrFacingMode}
+                      scannerError={scannerError}
+                      devBypassEnabled={devBypassEnabled}
+                      qrInput={qrInput}
+                      qrTimeoutRefId={qrTimeoutRefId}
+                      onOpenScanner={() => void handleOpenQrScanner()}
+                      onToggleCamera={() =>
+                        setQrFacingMode((prev) =>
+                          prev === "environment" ? "user" : "environment"
+                        )
+                      }
+                      onCloseScanner={() => {
+                        setScannerOpen(false);
+                        void stopQrScanner();
+                      }}
+                      onQrInputChange={(val) => setQrInput(val)}
+                      onVerifyManualQr={() => void handleVerifyQrPayout()}
+                    />
                   </div>
                 )}
 

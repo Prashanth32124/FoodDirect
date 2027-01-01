@@ -60,9 +60,10 @@ export default function TermsPage() {
         </h2>
         <p>
           Customers must share the 4-digit Delivery OTP with the rider upon
-          receiving their order. Riders settle partner kitchen payouts at the
-          counter exclusively via signed Counter QR verification within 80
-          meters GPS proximity.
+          receiving their order. Riders verify pickup at partner kitchens via
+          signed Counter QR verification within 80 meters GPS proximity, and
+          kitchen settlements are tracked transparently in our ledger (with UTR
+          recorded on payout).
         </p>
       </section>
 

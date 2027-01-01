@@ -64,6 +64,16 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    if (existing.restaurant_status === "SETTLED") {
+      return NextResponse.json(
+        {
+          error: "This settlement split has already been marked as SETTLED.",
+          code: "ALREADY_SETTLED",
+        },
+        { status: 409 }
+      );
+    }
+
     if (
       existing.restaurant_status !== "RELEASED_ON_QR_SCAN" &&
       existing.restaurant_status !== "PAYU_RELEASE_REQUESTED"

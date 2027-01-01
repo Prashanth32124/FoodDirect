@@ -1,11 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Loader2, QrCode, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, Loader2, QrCode, RefreshCw, Search, X } from "lucide-react";
 import { formatINR } from "@/lib/money";
+import {
+  formatPayoutDestination,
+  getSettlementStatusCopy,
+  isPayuSplitReleaseConfirmed,
+  resolveEffectiveSettlementMode,
+} from "@/lib/settlement-display";
 
-interface SettlementSplitItem {
+export interface SettlementSplitItem {
   id: string;
   order_id: string;
   order_code: string;
@@ -14,6 +20,8 @@ interface SettlementSplitItem {
   restaurant_name: string;
   restaurant_area: string;
   settlement_mode: string;
+  raw_settlement_mode?: string;
+  has_payu_child_merchant_key?: boolean;
   payout_upi_id: string | null;
   payout_bank_last4: string | null;
   payout_ifsc: string | null;
@@ -43,11 +51,174 @@ function splitStatusBadge(status: string): string {
   return "bg-[#F4F5F7] text-[#686B78]";
 }
 
-export function AdminRestaurantSettlementsSection() {
+export function AdminSettlementsTable({
+  items,
+  onMarkSettledClick,
+}: {
+  items: SettlementSplitItem[];
+  onMarkSettledClick?: (item: SettlementSplitItem) => void;
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[920px] text-left text-xs">
+        <thead>
+          <tr className="border-b border-[#EAECEF] text-[11px] font-bold text-[#686B78]">
+            <th className="py-2 pr-3">Order</th>
+            <th className="py-2 pr-3">Restaurant &amp; Payout Details</th>
+            <th className="py-2 pr-3">Mode</th>
+            <th className="py-2 pr-3">Restaurant Share</th>
+            <th className="py-2 pr-3">Driver + Tip</th>
+            <th className="py-2 pr-3">Platform / GST</th>
+            <th className="py-2 pr-3">Scan GPS</th>
+            <th className="py-2 pr-3">Status &amp; UTR / Ref</th>
+            <th className="py-2 text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#EAECEF]">
+          {items.map((item) => {
+            const effectiveMode = resolveEffectiveSettlementMode(item);
+            const destination = formatPayoutDestination(item);
+            const splitConfirmed = isPayuSplitReleaseConfirmed(item);
+            const statusCopy = getSettlementStatusCopy({
+              settlement_mode: item.settlement_mode,
+              has_payu_child_merchant_key: item.has_payu_child_merchant_key,
+              payout_upi_id: item.payout_upi_id,
+              payout_bank_last4: item.payout_bank_last4,
+              payout_ifsc: item.payout_ifsc,
+              payu_split_ref: item.payu_split_ref,
+              restaurant_status: item.restaurant_status,
+              settlement_utr: item.settlement_utr,
+              settled_at: item.settled_at,
+            });
+            const canSettle =
+              item.restaurant_status === "RELEASED_ON_QR_SCAN" ||
+              item.restaurant_status === "PAYU_RELEASE_REQUESTED";
+
+            return (
+              <tr key={item.id}>
+                <td className="py-3 pr-3 font-mono font-bold text-[#111827]">
+                  {item.order_code}
+                </td>
+                <td className="py-3 pr-3">
+                  <p className="font-bold text-[#111827]">
+                    {item.restaurant_name}
+                  </p>
+                  {item.payout_account_holder && (
+                    <p className="text-[10px] font-semibold text-[#374151]">
+                      {item.payout_account_holder}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-[#686B78]">{destination}</p>
+                </td>
+                <td className="py-3 pr-3">
+                  <span
+                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      effectiveMode === "payu_split"
+                        ? "bg-blue-50 text-blue-700"
+                        : "bg-[#F4F5F7] text-[#374151]"
+                    }`}
+                  >
+                    {effectiveMode === "payu_split"
+                      ? "PayU Split"
+                      : "Ledger Manual"}
+                  </span>
+                </td>
+                <td className="py-3 pr-3 font-extrabold text-[#111827] tabular-nums">
+                  {formatINR(item.restaurant_amount_paise)}
+                </td>
+                <td className="py-3 pr-3 tabular-nums">
+                  <p className="font-bold text-[#111827]">
+                    {formatINR(item.driver_delivery_paise + item.driver_tip_paise)}
+                  </p>
+                  {item.driver_tip_paise > 0 && (
+                    <p className="text-[10px] font-bold text-[#008F4C]">
+                      incl. {formatINR(item.driver_tip_paise)} tip
+                    </p>
+                  )}
+                  <p className="text-[10px] text-[#686B78]">{item.driver_status}</p>
+                </td>
+                <td className="py-3 pr-3 text-[#686B78] tabular-nums">
+                  {formatINR(item.platform_fee_paise)}
+                </td>
+                <td className="py-3 pr-3 text-[11px]">
+                  {item.qr_scan_distance_m !== null ? (
+                    <span
+                      className={
+                        item.qr_proximity_flagged
+                          ? "font-bold text-[#D97706]"
+                          : "text-[#008F4C]"
+                      }
+                    >
+                      {item.qr_scan_distance_m}m
+                      {item.qr_proximity_flagged ? " (flagged)" : ""}
+                    </span>
+                  ) : (
+                    <span className="text-[#686B78]">
+                      {item.qr_scanned_at ? "No GPS" : "—"}
+                    </span>
+                  )}
+                </td>
+                <td className="py-3 pr-3">
+                  <span
+                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${splitStatusBadge(item.restaurant_status)}`}
+                  >
+                    {statusCopy.badgeLabel}
+                  </span>
+                  <p className="mt-0.5 max-w-[240px] text-[10px] text-[#686B78]">
+                    {statusCopy.detail}
+                  </p>
+                  {splitConfirmed && item.payu_split_ref && (
+                    <p className="mt-0.5 font-mono text-[10px] text-blue-700">
+                      Split Ref: {item.payu_split_ref}
+                    </p>
+                  )}
+                  {item.settlement_utr && (
+                    <p className="mt-0.5 font-mono text-[10px] font-bold text-[#111827]">
+                      UTR: {item.settlement_utr}
+                    </p>
+                  )}
+                  {item.settled_at && (
+                    <p className="mt-0.5 text-[10px] text-[#008F4C] tabular-nums">
+                      Settled: {new Date(item.settled_at).toLocaleString()}
+                    </p>
+                  )}
+                </td>
+                <td className="py-3 text-right">
+                  {canSettle ? (
+                    <button
+                      type="button"
+                      onClick={() => onMarkSettledClick?.(item)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#00A859] px-2.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
+                    >
+                      Mark Settled (UTR)
+                    </button>
+                  ) : item.restaurant_status === "SETTLED" ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#008F4C]">
+                      <CheckCircle2 className="size-3.5" /> Done
+                    </span>
+                  ) : (
+                    <span className="text-[#686B78]">—</span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function AdminRestaurantSettlementsSection({
+  onSettled,
+}: {
+  onSettled?: () => void;
+}) {
   const [items, setItems] = useState<SettlementSplitItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>("ALL");
+  const [search, setSearch] = useState("");
   const [target, setTarget] = useState<SettlementSplitItem | null>(null);
   const [utr, setUtr] = useState("");
   const [saving, setSaving] = useState(false);
@@ -78,6 +249,18 @@ export function AdminRestaurantSettlementsSection() {
     void load();
   }, [load]);
 
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.order_code.toLowerCase().includes(q) ||
+        item.restaurant_name.toLowerCase().includes(q) ||
+        (item.settlement_utr ?? "").toLowerCase().includes(q) ||
+        (item.payout_upi_id ?? "").toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
   async function handleMarkSettled() {
     if (!target || utr.trim().length < 4) return;
     setSaving(true);
@@ -96,6 +279,7 @@ export function AdminRestaurantSettlementsSection() {
       setTarget(null);
       setUtr("");
       await load();
+      onSettled?.();
     } catch {
       setError("Network error marking settlement.");
     } finally {
@@ -108,13 +292,24 @@ export function AdminRestaurantSettlementsSection() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-base font-extrabold text-[#111827]">
-            Restaurant Settlements (QR-Released)
+            Restaurant Settlements (Pickup QR Queue)
           </h2>
           <p className="text-xs text-[#686B78]">
-            Atomic 3-way splits held until pickup QR scan (restaurant) and Delivery OTP (driver + 100% tip).
+            Manual ledger settlements are queued on pickup QR scan and completed here with UTR + settled timestamp. PayU Split phrasing appears only when settlement_mode is payu_split with a recorded payu_split_ref.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[#686B78]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search order, kitchen, UTR, UPI..."
+              aria-label="Search restaurant settlements"
+              className="h-8 w-52 rounded-lg border border-[#EAECEF] bg-white pl-8 pr-2.5 text-xs text-[#111827] placeholder:text-[#686B78]"
+            />
+          </div>
           <Link
             href="/admin#restaurant-qr-stickers"
             className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00A859]/40 bg-[#00A859]/5 px-3 text-xs font-bold text-[#008F4C] hover:bg-[#00A859]/10"
@@ -129,8 +324,8 @@ export function AdminRestaurantSettlementsSection() {
             className="h-8 rounded-lg border border-[#EAECEF] bg-white px-2 text-xs font-semibold text-[#111827]"
           >
             <option value="ALL">All Splits</option>
-            <option value="RELEASED_ON_QR_SCAN">Released (QR Scan)</option>
-            <option value="PAYU_RELEASE_REQUESTED">PayU Split Requested</option>
+            <option value="RELEASED_ON_QR_SCAN">Queued for Manual Settlement (QR Scanned)</option>
+            <option value="PAYU_RELEASE_REQUESTED">PayU Split Release Requested</option>
             <option value="HELD_PENDING_PICKUP">Held Pending Pickup</option>
             <option value="SETTLED">Settled</option>
             <option value="REFUNDED_REVERSED">Refunded / Reversed</option>
@@ -162,119 +357,18 @@ export function AdminRestaurantSettlementsSection() {
           <Loader2 className="size-4 animate-spin text-[#00A859]" />
           Loading settlement splits...
         </div>
-      ) : items.length === 0 ? (
+      ) : filteredItems.length === 0 ? (
         <p className="rounded-xl bg-[#F9FAFB] px-4 py-6 text-center text-xs text-[#686B78]">
           No settlement splits match this filter yet.
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-[#EAECEF] text-[11px] font-bold text-[#686B78]">
-                <th className="py-2 pr-3">Order</th>
-                <th className="py-2 pr-3">Restaurant</th>
-                <th className="py-2 pr-3">Restaurant Share</th>
-                <th className="py-2 pr-3">Driver + Tip</th>
-                <th className="py-2 pr-3">Platform / GST</th>
-                <th className="py-2 pr-3">Scan GPS</th>
-                <th className="py-2 pr-3">Status</th>
-                <th className="py-2 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EAECEF]">
-              {items.map((item) => {
-                const canSettle =
-                  item.restaurant_status === "RELEASED_ON_QR_SCAN" ||
-                  item.restaurant_status === "PAYU_RELEASE_REQUESTED";
-                return (
-                  <tr key={item.id}>
-                    <td className="py-3 pr-3 font-mono font-bold text-[#111827]">
-                      {item.order_code}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <p className="font-bold text-[#111827]">
-                        {item.restaurant_name}
-                      </p>
-                      <p className="text-[10px] text-[#686B78]">
-                        {item.payout_upi_id ??
-                          (item.payout_bank_last4
-                            ? `Bank XXXX${item.payout_bank_last4}`
-                            : item.settlement_mode)}
-                      </p>
-                    </td>
-                    <td className="py-3 pr-3 font-extrabold text-[#111827] tabular-nums">
-                      {formatINR(item.restaurant_amount_paise)}
-                    </td>
-                    <td className="py-3 pr-3 tabular-nums">
-                      <p className="font-bold text-[#111827]">
-                        {formatINR(item.driver_delivery_paise + item.driver_tip_paise)}
-                      </p>
-                      {item.driver_tip_paise > 0 && (
-                        <p className="text-[10px] font-bold text-[#008F4C]">
-                          incl. {formatINR(item.driver_tip_paise)} tip
-                        </p>
-                      )}
-                      <p className="text-[10px] text-[#686B78]">{item.driver_status}</p>
-                    </td>
-                    <td className="py-3 pr-3 text-[#686B78] tabular-nums">
-                      {formatINR(item.platform_fee_paise)}
-                    </td>
-                    <td className="py-3 pr-3 text-[11px]">
-                      {item.qr_scan_distance_m !== null ? (
-                        <span
-                          className={
-                            item.qr_proximity_flagged
-                              ? "font-bold text-[#D97706]"
-                              : "text-[#008F4C]"
-                          }
-                        >
-                          {item.qr_scan_distance_m}m
-                          {item.qr_proximity_flagged ? " (flagged)" : ""}
-                        </span>
-                      ) : (
-                        <span className="text-[#686B78]">
-                          {item.qr_scanned_at ? "No GPS" : "—"}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 pr-3">
-                      <span
-                        className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${splitStatusBadge(item.restaurant_status)}`}
-                      >
-                        {item.restaurant_status}
-                      </span>
-                      {item.settlement_utr && (
-                        <p className="mt-0.5 font-mono text-[10px] text-[#686B78]">
-                          UTR: {item.settlement_utr}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 text-right">
-                      {canSettle ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTarget(item);
-                            setUtr("");
-                          }}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#00A859] px-2.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
-                        >
-                          Mark Settled (UTR)
-                        </button>
-                      ) : item.restaurant_status === "SETTLED" ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#008F4C]">
-                          <CheckCircle2 className="size-3.5" /> Done
-                        </span>
-                      ) : (
-                        <span className="text-[#686B78]">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <AdminSettlementsTable
+          items={filteredItems}
+          onMarkSettledClick={(item) => {
+            setTarget(item);
+            setUtr("");
+          }}
+        />
       )}
 
       {target && (
@@ -295,6 +389,14 @@ export function AdminRestaurantSettlementsSection() {
                     {formatINR(target.restaurant_amount_paise)}
                   </strong>
                 </p>
+                <div className="mt-2 rounded-lg bg-[#F4F5F7] px-3 py-2 text-[11px] text-[#374151]">
+                  {target.payout_account_holder && (
+                    <p className="font-bold text-[#111827]">
+                      {target.payout_account_holder}
+                    </p>
+                  )}
+                  <p>{formatPayoutDestination(target)}</p>
+                </div>
               </div>
               <button
                 type="button"
@@ -317,7 +419,7 @@ export function AdminRestaurantSettlementsSection() {
                 value={utr}
                 onChange={(e) => setUtr(e.target.value)}
                 placeholder="e.g. UTR1234567890"
-                className="h-10 w-full rounded-xl border border-[#EAECEF] px-3 text-sm font-mono text-[#111827] focus:border-[#00A859] focus:outline-none"
+                className="h-10 w-full rounded-xl border border-[#EAECEF] px-3 font-mono text-sm text-[#111827] focus:border-[#00A859] focus:outline-none"
               />
             </div>
             <div className="flex justify-end gap-2">

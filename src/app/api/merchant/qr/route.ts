@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
 import { generateQrDataUrl } from "@/lib/qr";
+import { resolveEffectiveSettlementMode } from "@/lib/settlement-display";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 const uuidSchema = z.string().uuid();
@@ -14,6 +15,12 @@ interface MerchantRestaurantRow {
   is_open: boolean;
   avg_prep_mins: number;
   qr_secret_token: string;
+  settlement_mode?: string | null;
+  payu_child_merchant_key?: string | null;
+  payout_account_holder?: string | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
 }
 
 export async function GET(request: Request) {
@@ -37,7 +44,9 @@ export async function GET(request: Request) {
     const admin = createAdminClient();
     const { data, error } = await admin
       .from("restaurants")
-      .select("id, name, area, address, is_open, avg_prep_mins, qr_secret_token")
+      .select(
+        "id, name, area, address, is_open, avg_prep_mins, qr_secret_token, settlement_mode, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc"
+      )
       .eq("owner_user_id", user.id)
       .order("created_at", { ascending: true });
 
@@ -99,6 +108,15 @@ export async function GET(request: Request) {
       address: selected.address,
       is_open: selected.is_open,
       avg_prep_mins: selected.avg_prep_mins,
+      settlement_mode: resolveEffectiveSettlementMode(selected),
+      has_payu_child_merchant_key: Boolean(
+        typeof selected.payu_child_merchant_key === "string" &&
+          selected.payu_child_merchant_key.trim()
+      ),
+      payout_account_holder: selected.payout_account_holder ?? null,
+      payout_upi_id: selected.payout_upi_id ?? null,
+      payout_bank_last4: selected.payout_bank_last4 ?? null,
+      payout_ifsc: selected.payout_ifsc ?? null,
       qr_payload: selected.qr_secret_token,
       qr_data_url: qrDataUrl,
       restaurants: ownedRestaurants.map((r) => ({
@@ -106,6 +124,14 @@ export async function GET(request: Request) {
         name: r.name,
         area: r.area,
         is_open: r.is_open,
+        settlement_mode: resolveEffectiveSettlementMode(r),
+        has_payu_child_merchant_key: Boolean(
+          typeof r.payu_child_merchant_key === "string" &&
+            r.payu_child_merchant_key.trim()
+        ),
+        payout_upi_id: r.payout_upi_id ?? null,
+        payout_bank_last4: r.payout_bank_last4 ?? null,
+        payout_ifsc: r.payout_ifsc ?? null,
       })),
     });
   } catch (error) {

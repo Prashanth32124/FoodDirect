@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     template: "%s | Food Direct",
   },
   description:
-    "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
+    "Zero-commission direct food delivery at exact dine-in prices with verified counter QR pickup and transparent settlement.",
   applicationName: "Food Direct",
   manifest: "/manifest.json",
   appleWebApp: {
@@ -46,14 +46,14 @@ export const metadata: Metadata = {
     locale: "en_IN",
     title: "Food Direct",
     description:
-      "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
+      "Zero-commission direct food delivery at exact dine-in prices with verified counter QR pickup and transparent settlement.",
     images: [{ url: "/icons/og-icon.png?v=3", width: 512, height: 512, alt: "Food Direct" }],
   },
   twitter: {
     card: "summary",
     title: "Food Direct",
     description:
-      "Zero-commission direct food delivery at exact dine-in prices with instant counter QR settlement.",
+      "Zero-commission direct food delivery at exact dine-in prices with verified counter QR pickup and transparent settlement.",
     images: ["/icons/og-icon.png?v=3"],
   },
 };

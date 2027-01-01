@@ -67,11 +67,83 @@ export function computeOrderSettlementSplit(
   };
 }
 
+const PAYU_CHILD_KEY_REGEX = /^[A-Za-z0-9_-]{4,120}$/;
+
 /**
  * Defaults strictly to false until PayU activates Split Settlements on the merchant MID.
  */
 export function isPayuSplitEnabled(): boolean {
   return process.env.PAYU_SPLIT_ENABLED?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Validates that a PayU child merchant key has a sane non-empty identifier shape.
+ */
+export function isValidPayuChildMerchantKey(
+  key: string | null | undefined
+): boolean {
+  if (typeof key !== "string") return false;
+  return PAYU_CHILD_KEY_REGEX.test(key.trim());
+}
+
+/**
+ * Returns true ONLY when PayU Split Settlements are explicitly enabled AND
+ * server-side PayU merchant credentials (key + salt) are configured.
+ */
+export function isPayuSplitServerConfigured(): boolean {
+  return (
+    isPayuSplitEnabled() &&
+    Boolean(process.env.PAYU_MERCHANT_KEY?.trim()) &&
+    Boolean(process.env.PAYU_MERCHANT_SALT?.trim())
+  );
+}
+
+/**
+ * Single authoritative gate for enabling or executing `payu_split` across
+ * all routes and helpers.
+ */
+export function canExecutePayuSplit(params: {
+  settlementMode: string | null | undefined;
+  childMerchantKey: string | null | undefined;
+  mihpayid?: string | null | undefined;
+  requireMihpayid?: boolean;
+}): { allowed: boolean; reason?: string } {
+  if (params.settlementMode !== "payu_split") {
+    return {
+      allowed: false,
+      reason: "Restaurant settlement_mode is not payu_split.",
+    };
+  }
+  if (!isPayuSplitEnabled()) {
+    return {
+      allowed: false,
+      reason: "PayU Split Settlements are disabled (PAYU_SPLIT_ENABLED is not true).",
+    };
+  }
+  if (
+    !process.env.PAYU_MERCHANT_KEY?.trim() ||
+    !process.env.PAYU_MERCHANT_SALT?.trim()
+  ) {
+    return {
+      allowed: false,
+      reason:
+        "Server-side PayU credentials (PAYU_MERCHANT_KEY / PAYU_MERCHANT_SALT) are not configured.",
+    };
+  }
+  if (!isValidPayuChildMerchantKey(params.childMerchantKey)) {
+    return {
+      allowed: false,
+      reason:
+        "A valid payu_child_merchant_key (4-120 alphanumeric, hyphen, or underscore characters) is required for payu_split.",
+    };
+  }
+  if (params.requireMihpayid && !params.mihpayid?.trim()) {
+    return {
+      allowed: false,
+      reason: "Missing PayU mihpayid for split release.",
+    };
+  }
+  return { allowed: true };
 }
 
 export interface PayuPaymentSplitRequest {
@@ -99,8 +171,10 @@ export function buildPayuPaymentSplitRequest(params: {
   orderCode: string;
 }): PayuPaymentSplitRequest {
   const childKey = params.childMerchantKey.trim();
-  if (!childKey) {
-    throw new Error("childMerchantKey is required for PayU payment_split.");
+  if (!isValidPayuChildMerchantKey(childKey)) {
+    throw new Error(
+      "A valid childMerchantKey is required for PayU payment_split."
+    );
   }
   const safeSubTxnId = `${params.orderCode.replace(/[^A-Za-z0-9_-]/g, "")}_REST`.slice(
     0,
@@ -175,8 +249,9 @@ export interface PayuSplitReleaseResult {
 }
 
 /**
- * Executes PayU Split release ONLY when PAYU_SPLIT_ENABLED=true AND the restaurant
- * is configured for `settlement_mode === "payu_split"` with a child merchant key & mihpayid.
+ * Executes PayU Split release ONLY when PAYU_SPLIT_ENABLED=true, server PayU
+ * credentials are configured, settlement_mode === "payu_split", and a valid
+ * child merchant key + mihpayid are present.
  */
 export async function triggerPayuSplitReleaseIfEnabled(params: {
   orderCode: string;
@@ -185,24 +260,31 @@ export async function triggerPayuSplitReleaseIfEnabled(params: {
   mihpayid: string | null | undefined;
   restaurantAmountPaise: number;
 }): Promise<PayuSplitReleaseResult> {
-  if (!isPayuSplitEnabled()) {
+  const enabled = isPayuSplitEnabled();
+  if (!enabled) {
     return { enabled: false, triggered: false, ok: true };
   }
   if (params.settlementMode !== "payu_split") {
     return { enabled: true, triggered: false, ok: true };
   }
-  const childKey = params.childMerchantKey?.trim();
-  const mihpayid = params.mihpayid?.trim();
-  const key = process.env.PAYU_MERCHANT_KEY?.trim();
-  const salt = process.env.PAYU_MERCHANT_SALT?.trim();
-  if (!childKey || !mihpayid || !key || !salt) {
+  const gate = canExecutePayuSplit({
+    settlementMode: params.settlementMode,
+    childMerchantKey: params.childMerchantKey,
+    mihpayid: params.mihpayid,
+    requireMihpayid: true,
+  });
+  if (!gate.allowed) {
     return {
       enabled: true,
       triggered: false,
       ok: false,
-      error: "Missing PayU split credentials or mihpayid.",
+      error: gate.reason ?? "Missing PayU split credentials or mihpayid.",
     };
   }
+
+  const mihpayid = params.mihpayid!.trim();
+  const key = process.env.PAYU_MERCHANT_KEY!.trim();
+  const salt = process.env.PAYU_MERCHANT_SALT!.trim();
 
   const splitTxnid = `${params.orderCode}_REST`;
   const payload = buildPayuReleaseSettlementPayload({

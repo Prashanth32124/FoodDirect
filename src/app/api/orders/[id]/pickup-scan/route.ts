@@ -11,6 +11,7 @@ import {
   evaluatePickupProximity,
   parseAndVerifyRestaurantPickupQr,
 } from "@/lib/restaurant-qr";
+import { resolveEffectiveSettlementMode } from "@/lib/settlement-display";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/types/database";
 
@@ -137,7 +138,7 @@ export async function POST(request: Request, context: RouteContext) {
     const { data: restData, error: restErr } = await admin
       .from("restaurants")
       .select(
-        "id, name, lat, lng, qr_token_version, payu_child_merchant_key, settlement_mode"
+        "id, name, lat, lng, qr_token_version, payu_child_merchant_key, settlement_mode, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc"
       )
       .eq("id", orderData.restaurant_id)
       .maybeSingle();
@@ -148,6 +149,16 @@ export async function POST(request: Request, context: RouteContext) {
         { status: 404 }
       );
     }
+
+    const effectiveSettlementMode = resolveEffectiveSettlementMode(restData);
+    const hasChildKey = Boolean(
+      typeof restData.payu_child_merchant_key === "string" &&
+        restData.payu_child_merchant_key.trim()
+    );
+    const payoutUpiId = (restData.payout_upi_id as string | null | undefined) ?? null;
+    const payoutBankLast4 =
+      (restData.payout_bank_last4 as string | null | undefined) ?? null;
+    const payoutIfsc = (restData.payout_ifsc as string | null | undefined) ?? null;
 
     const qrCheck = parseAndVerifyRestaurantPickupQr(parsed.data.qr_token);
     const activeVersion =
@@ -191,6 +202,14 @@ export async function POST(request: Request, context: RouteContext) {
           already_released: true,
           order_code: orderData.order_code,
           restaurant_name: restData.name,
+          settlement_mode: effectiveSettlementMode,
+          has_payu_child_merchant_key: hasChildKey,
+          payout_upi_id: payoutUpiId,
+          payout_bank_last4: payoutBankLast4,
+          payout_ifsc: payoutIfsc,
+          payu_split_ref: (existingSplit.payu_split_ref as string | null | undefined) ?? null,
+          settlement_utr: (existingSplit.settlement_utr as string | null | undefined) ?? null,
+          settled_at: (existingSplit.settled_at as string | null | undefined) ?? null,
           qr_scan_distance_m: existingSplit.qr_scan_distance_m ?? null,
           qr_proximity_flagged: Boolean(existingSplit.qr_proximity_flagged),
           split: {
@@ -201,6 +220,9 @@ export async function POST(request: Request, context: RouteContext) {
             platform_fee_paise: existingSplit.platform_fee_paise,
             restaurant_status: existingSplit.restaurant_status,
             driver_status: existingSplit.driver_status,
+            payu_split_ref: (existingSplit.payu_split_ref as string | null | undefined) ?? null,
+            settlement_utr: (existingSplit.settlement_utr as string | null | undefined) ?? null,
+            settled_at: (existingSplit.settled_at as string | null | undefined) ?? null,
           },
         },
         { status: 200 }
@@ -271,24 +293,46 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     let finalRestStatus = "RELEASED_ON_QR_SCAN";
+    let confirmedPayuSplitRef: string | null = null;
     const payuRelease = await triggerPayuSplitReleaseIfEnabled({
       orderCode: orderData.order_code,
-      settlementMode: restData.settlement_mode,
+      settlementMode: effectiveSettlementMode,
       childMerchantKey: restData.payu_child_merchant_key,
       mihpayid: orderData.pg_payment_id,
       restaurantAmountPaise: computedSplit.restaurant_amount_paise,
     });
 
     if (payuRelease.triggered) {
-      finalRestStatus = "PAYU_RELEASE_REQUESTED";
+      const refCandidate = payuRelease.ref?.trim() || null;
+      if (payuRelease.ok && refCandidate) {
+        finalRestStatus = "PAYU_RELEASE_REQUESTED";
+        confirmedPayuSplitRef = refCandidate;
+        await admin
+          .from("order_settlement_splits")
+          .update({
+            restaurant_status: finalRestStatus,
+            payu_split_ref: confirmedPayuSplitRef,
+            payu_release_response: payuRelease.response ?? null,
+          })
+          .eq("order_id", orderData.id);
+      } else {
+        // Keep honestly queued for manual settlement when PayU release fails or returns no ref
+        await admin
+          .from("order_settlement_splits")
+          .update({
+            restaurant_status: "RELEASED_ON_QR_SCAN",
+            payu_split_ref: null,
+            payu_release_response:
+              payuRelease.response ??
+              (payuRelease.error ? { error: payuRelease.error } : null),
+          })
+          .eq("order_id", orderData.id);
+      }
+    } else if (!payuRelease.ok && payuRelease.error) {
       await admin
         .from("order_settlement_splits")
         .update({
-          restaurant_status: finalRestStatus,
-          payu_split_ref: payuRelease.ref ?? null,
-          payu_release_response:
-            payuRelease.response ??
-            (payuRelease.error ? { error: payuRelease.error } : null),
+          payu_release_response: { error: payuRelease.error },
         })
         .eq("order_id", orderData.id);
     }
@@ -317,14 +361,25 @@ export async function POST(request: Request, context: RouteContext) {
         already_released: false,
         order_code: orderData.order_code,
         restaurant_name: restData.name,
+        settlement_mode: effectiveSettlementMode,
+        has_payu_child_merchant_key: hasChildKey,
+        payout_upi_id: payoutUpiId,
+        payout_bank_last4: payoutBankLast4,
+        payout_ifsc: payoutIfsc,
+        payu_split_ref: confirmedPayuSplitRef,
+        settlement_utr: null,
+        settled_at: null,
         qr_scan_distance_m: proximity.distanceM,
         qr_proximity_flagged: proximity.flagged,
         payu_split_enabled: payuRelease.enabled,
-        payu_split_triggered: payuRelease.triggered,
+        payu_split_triggered: Boolean(confirmedPayuSplitRef),
         split: {
           ...computedSplit,
           restaurant_status: finalRestStatus,
           driver_status: "HELD_PENDING_DELIVERY",
+          payu_split_ref: confirmedPayuSplitRef,
+          settlement_utr: null,
+          settled_at: null,
         },
       },
       { status: 200 }

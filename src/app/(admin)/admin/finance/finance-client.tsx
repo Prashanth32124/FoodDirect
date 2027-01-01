@@ -599,7 +599,7 @@ export function FinanceClient() {
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#686B78]">
                       {t.idempotency_key.startsWith("payout_")
-                        ? "Counter QR"
+                        ? "Pickup QR"
                         : "Cancel Comp"}
                     </td>
                     <td className="px-4 py-3">
@@ -688,7 +688,7 @@ export function FinanceClient() {
                     Food Base (Settled)
                   </td>
                   <td className="px-4 py-2.5 text-[12px] text-[#686B78]">
-                    Restaurant via Counter QR
+                    Restaurant Food Base (Settled)
                   </td>
                   <td className="px-4 py-2.5 text-right font-semibold text-[#1BA672] tabular-nums">
                     {formatINR(recon.restaurant_payouts_settled_paise)}
@@ -699,7 +699,7 @@ export function FinanceClient() {
                     Food Base (Pending / Retry)
                   </td>
                   <td className="px-4 py-2.5 text-[12px] text-[#686B78]">
-                    Restaurant Manual Payout Queue
+                    Restaurant Pending Settlement Queue
                   </td>
                   <td className="px-4 py-2.5 text-right font-semibold text-[#111827] tabular-nums">
                     {formatINR(recon.restaurant_payouts_pending_paise)}
@@ -881,7 +881,7 @@ export function FinanceClient() {
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#686B78]">
                       {t.idempotency_key.startsWith("payout_")
-                        ? "Counter QR"
+                        ? "Pickup QR"
                         : "Cancel Comp"}
                     </td>
                     <td className="px-4 py-3">
@@ -1018,7 +1018,11 @@ export function FinanceClient() {
         </div>
       )}
 
-      <AdminRestaurantSettlementsSection />
+      <AdminRestaurantSettlementsSection
+        onSettled={() => {
+          void loadFinance(true);
+        }}
+      />
 
       <AdminWithdrawalsSection
         onSettled={() => {

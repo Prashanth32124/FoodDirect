@@ -12,6 +12,7 @@ import {
   type LocationSource,
 } from "@/lib/delivery-address";
 import { formatINR } from "@/lib/money";
+import { getSettlementStatusCopy } from "@/lib/settlement-display";
 
 interface AdminPayoutSummary {
   id: string;
@@ -20,6 +21,17 @@ interface AdminPayoutSummary {
   pg_transfer_ref: string | null;
   idempotency_key: string;
   retry_count: number;
+}
+
+interface AdminSettlementSplitSummary {
+  id: string;
+  restaurant_status: string;
+  driver_status: string;
+  restaurant_amount_paise: number;
+  payu_split_ref: string | null;
+  settlement_utr: string | null;
+  settled_at: string | null;
+  qr_scanned_at: string | null;
 }
 
 interface AdminOrderItem {
@@ -52,11 +64,21 @@ interface AdminOrderItem {
   merchant_ready_at?: string | null;
   created_at: string;
   item_count: number;
-  restaurant: { id: string; name: string; area: string } | null;
+  restaurant: {
+    id: string;
+    name: string;
+    area: string;
+    settlement_mode?: string | null;
+    has_payu_child_merchant_key?: boolean | null;
+    payout_upi_id?: string | null;
+    payout_bank_last4?: string | null;
+    payout_ifsc?: string | null;
+  } | null;
   customer: { id: string; full_name: string | null; phone: string } | null;
   driver: { id: string; full_name: string | null; phone: string } | null;
   payout: AdminPayoutSummary | null;
   payout_transfers?: AdminPayoutSummary[];
+  settlement_split?: AdminSettlementSplitSummary | null;
 }
 
 const FILTER_PILLS = [
@@ -66,7 +88,7 @@ const FILTER_PILLS = [
   { key: "CONFIRMED", label: "Confirmed" },
   { key: "DRIVER_ASSIGNED", label: "Driver Assigned" },
   { key: "DRIVER_AT_RESTAURANT", label: "At Restaurant" },
-  { key: "QR_SCANNED_PAID", label: "QR Paid" },
+  { key: "QR_SCANNED_PAID", label: "QR Verified" },
   { key: "OUT_FOR_DELIVERY", label: "Out for Delivery" },
   { key: "DELIVERED", label: "Delivered" },
   { key: "CANCELLED", label: "Cancelled" },
@@ -267,7 +289,7 @@ export function OrdersClient() {
           </h1>
           <p className="mt-0.5 text-[13px] text-[#686B78]">
             Inspect active deliveries, escrow splits, assigned drivers, and
-            Counter QR payouts.
+            restaurant settlements.
           </p>
         </div>
 
@@ -481,7 +503,54 @@ export function OrdersClient() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-[12px]">
-                          {order.payout ? (
+                          {order.settlement_split ? (
+                            (() => {
+                              const copy = getSettlementStatusCopy({
+                                order_status: order.status,
+                                qr_scanned_at:
+                                  order.settlement_split.qr_scanned_at,
+                                settlement_mode:
+                                  order.restaurant?.settlement_mode ??
+                                  "ledger_manual",
+                                has_payu_child_merchant_key:
+                                  order.restaurant?.has_payu_child_merchant_key ??
+                                  false,
+                                payout_upi_id:
+                                  order.restaurant?.payout_upi_id ?? null,
+                                payout_bank_last4:
+                                  order.restaurant?.payout_bank_last4 ?? null,
+                                payout_ifsc:
+                                  order.restaurant?.payout_ifsc ?? null,
+                                payu_split_ref:
+                                  order.settlement_split.payu_split_ref,
+                                restaurant_status:
+                                  order.settlement_split.restaurant_status,
+                                settlement_utr:
+                                  order.settlement_split.settlement_utr,
+                                settled_at: order.settlement_split.settled_at,
+                              });
+                              return (
+                                <span
+                                  className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    order.settlement_split.restaurant_status ===
+                                    "SETTLED"
+                                      ? "bg-[#1BA672]/10 text-[#1BA672]"
+                                      : order.settlement_split
+                                            .restaurant_status ===
+                                          "REFUNDED_REVERSED"
+                                        ? "bg-[#D32F2F]/10 text-[#D32F2F]"
+                                        : order.settlement_split
+                                              .restaurant_status ===
+                                            "HELD_PENDING_PICKUP"
+                                          ? "bg-[#F4F5F7] text-[#686B78]"
+                                          : "bg-[#FEF3C7] text-[#92400E]"
+                                  }`}
+                                >
+                                  {copy.badgeLabel}
+                                </span>
+                              );
+                            })()
+                          ) : order.payout ? (
                             <span
                               className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
                                 order.payout.status === "SUCCESS" ||
@@ -609,10 +678,63 @@ export function OrdersClient() {
                                 </div>
                               </div>
 
-                              <div className="space-y-1">
+                              <div className="space-y-2">
                                 <p className="font-bold text-[#111827]">
-                                  Payout Transfers
+                                  Settlement &amp; Payouts
                                 </p>
+                                {order.settlement_split &&
+                                  (() => {
+                                    const copy = getSettlementStatusCopy({
+                                      order_status: order.status,
+                                      qr_scanned_at:
+                                        order.settlement_split.qr_scanned_at,
+                                      settlement_mode:
+                                        order.restaurant?.settlement_mode ??
+                                        "ledger_manual",
+                                      has_payu_child_merchant_key:
+                                        order.restaurant
+                                          ?.has_payu_child_merchant_key ?? false,
+                                      payout_upi_id:
+                                        order.restaurant?.payout_upi_id ?? null,
+                                      payout_bank_last4:
+                                        order.restaurant?.payout_bank_last4 ??
+                                        null,
+                                      payout_ifsc:
+                                        order.restaurant?.payout_ifsc ?? null,
+                                      payu_split_ref:
+                                        order.settlement_split.payu_split_ref,
+                                      restaurant_status:
+                                        order.settlement_split
+                                          .restaurant_status,
+                                      settlement_utr:
+                                        order.settlement_split.settlement_utr,
+                                      settled_at:
+                                        order.settlement_split.settled_at,
+                                    });
+                                    return (
+                                      <div className="rounded-lg border border-[#EAECEF] bg-white p-2 text-[11px]">
+                                        <p className="font-bold text-[#111827]">
+                                          {copy.badgeLabel}
+                                        </p>
+                                        <p className="text-[#686B78]">
+                                          {copy.detail}
+                                        </p>
+                                        {copy.refLabel && (
+                                          <p className="mt-0.5 font-mono text-[#111827]">
+                                            {copy.refLabel}
+                                          </p>
+                                        )}
+                                        {order.settlement_split.settled_at && (
+                                          <p className="text-[#008F4C] tabular-nums">
+                                            Settled:{" "}
+                                            {new Date(
+                                              order.settlement_split.settled_at
+                                            ).toLocaleString()}
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 {(() => {
                                   const list =
                                     order.payout_transfers &&
@@ -622,7 +744,7 @@ export function OrdersClient() {
                                         ? [order.payout]
                                         : [];
                                   if (list.length === 0) {
-                                    return (
+                                    return order.settlement_split ? null : (
                                       <p className="text-[#686B78]">
                                         No restaurant payout transfer yet.
                                       </p>

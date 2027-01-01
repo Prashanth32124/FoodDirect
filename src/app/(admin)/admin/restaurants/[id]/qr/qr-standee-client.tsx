@@ -7,12 +7,18 @@ import { ArrowLeft, Download, Loader2, Printer, RefreshCw, ShieldCheck } from "l
 import { BrandLogo } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { getPreScanSettlementCopy } from "@/lib/settlement-display";
 
 interface QrResponse {
   restaurant_id: string;
   short_id?: string;
   restaurant_name: string;
   area: string;
+  settlement_mode?: string | null;
+  has_payu_child_merchant_key?: boolean | null;
+  payout_upi_id?: string | null;
+  payout_bank_last4?: string | null;
+  payout_ifsc?: string | null;
   qr_payload: string;
   qr_data_url: string;
   pickup_qr_token?: string;
@@ -152,7 +158,7 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
               </span>
             </div>
             <Badge className="bg-[#00A859] px-3 py-1 text-xs font-bold text-white hover:bg-[#00A859]">
-              0% Commission &bull; Instant Counter Payout
+              {getPreScanSettlementCopy(qr).standeeBadge}
             </Badge>
           </div>
 
@@ -190,12 +196,12 @@ export function QrStandeeClient({ restaurantId }: { restaurantId: string }) {
           <div className="mx-6 mb-5 rounded-xl border border-[#EAECEF] bg-[#F4F5F7] px-4 py-3.5 text-left">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#111827] uppercase">
               <ShieldCheck className="size-4 text-[#00A859]" />
-              <span>How Instant Settlement Works</span>
+              <span>{getPreScanSettlementCopy(qr).standeeHeading}</span>
             </div>
             <ol className="space-y-1 text-xs leading-relaxed text-[#374151]">
               <li>1. Assigned Food Direct rider scans this QR at the counter.</li>
               <li>2. Server verifies HMAC signature &amp; 80m GPS proximity.</li>
-              <li>3. Exact dine-in food subtotal settles instantly to your account.</li>
+              <li>3. {getPreScanSettlementCopy(qr).standeeStep3}</li>
             </ol>
           </div>
 

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  canExecutePayuSplit,
+  isPayuSplitServerConfigured,
+} from "@/lib/payments/payu-split";
 import { generateQrNonce, generateSignedQrPayload } from "@/lib/qr";
 import { openingHoursIstSchema } from "@/lib/restaurant-hours";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -87,6 +91,7 @@ export async function GET(request: Request, context: RouteContext) {
         ...restaurant,
         menu_item_count: count ?? 0,
       },
+      payu_split_server_enabled: isPayuSplitServerConfigured(),
     });
   } catch (error) {
     return authErrorResponse(error);
@@ -176,16 +181,70 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     const admin = createAdminClient();
+    const needsCurrentState =
+      parsed.data.rotate_pickup_qr ||
+      parsed.data.settlement_mode !== undefined ||
+      parsed.data.payu_child_merchant_key !== undefined;
+
+    type CurrentRestaurantState = {
+      qr_token_version?: number | null;
+      settlement_mode?: string | null;
+      payu_child_merchant_key?: string | null;
+    };
+    const currentRest: CurrentRestaurantState | null = needsCurrentState
+      ? ((
+          await admin
+            .from("restaurants")
+            .select("qr_token_version, settlement_mode, payu_child_merchant_key")
+            .eq("id", validId.data)
+            .maybeSingle()
+        ).data as CurrentRestaurantState | null)
+      : null;
+
     if (parsed.data.rotate_pickup_qr) {
-      const { data: curr } = await admin
-        .from("restaurants")
-        .select("qr_token_version")
-        .eq("id", validId.data)
-        .maybeSingle();
       const nextVer =
-        (typeof curr?.qr_token_version === "number" ? curr.qr_token_version : 1) +
-        1;
+        (typeof currentRest?.qr_token_version === "number"
+          ? currentRest.qr_token_version
+          : 1) + 1;
       updates.qr_token_version = nextVer;
+    }
+
+    if (
+      parsed.data.settlement_mode !== undefined ||
+      parsed.data.payu_child_merchant_key !== undefined
+    ) {
+      const nextChildKey =
+        parsed.data.payu_child_merchant_key !== undefined
+          ? parsed.data.payu_child_merchant_key?.trim() || null
+          : currentRest?.payu_child_merchant_key?.trim() || null;
+
+      if (parsed.data.settlement_mode === "payu_split") {
+        const gate = canExecutePayuSplit({
+          settlementMode: "payu_split",
+          childMerchantKey: nextChildKey,
+          requireMihpayid: false,
+        });
+        if (!gate.allowed) {
+          return NextResponse.json(
+            {
+              error:
+                gate.reason ??
+                "PayU Split cannot be enabled without server-side configuration and a verified payu_child_merchant_key.",
+              code: "PAYU_SPLIT_NOT_READY",
+            },
+            { status: 400 }
+          );
+        }
+        updates.settlement_mode = "payu_split";
+      } else if (
+        parsed.data.payu_child_merchant_key !== undefined &&
+        !nextChildKey &&
+        parsed.data.settlement_mode === undefined &&
+        currentRest?.settlement_mode === "payu_split"
+      ) {
+        // Clearing child key automatically falls back to ledger_manual
+        updates.settlement_mode = "ledger_manual";
+      }
     }
 
     if (Object.keys(updates).length === 0) {

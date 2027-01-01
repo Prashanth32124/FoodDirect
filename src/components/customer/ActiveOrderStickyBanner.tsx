@@ -53,7 +53,7 @@ function getStageMeta(status: string): { label: string; progressPct: number } {
     case "DRIVER_AT_RESTAURANT":
       return { label: "Rider arrived at restaurant", progressPct: 68 };
     case "QR_SCANNED_PAID":
-      return { label: "Bill settled at counter — picking up", progressPct: 78 };
+      return { label: "Pickup QR verified — packing order", progressPct: 78 };
     case "OUT_FOR_DELIVERY":
       return { label: "Out for delivery", progressPct: 88 };
     default:

@@ -184,7 +184,7 @@ export function computeCancelPolicy(
         driver_travel_comp_paise: 0,
         restaurant_food_retained_paise: 0,
         delay_90m_unlocked: false,
-        summary: "Order cannot be cancelled after counter payment or pickup.",
+        summary: "Order cannot be cancelled after counter QR pickup verification.",
       };
 
     case "CANCELLED_FREE":
