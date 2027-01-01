@@ -27,12 +27,15 @@ interface AdminWithdrawalItem extends SanitizedWithdrawalRow {
     upi_paid_paise: number;
     pg_payment_id: string | null;
   } | null;
-  admin_payout_details: {
-    upi_id: string | null;
-    account_holder_name: string | null;
-    bank_account_number: string | null;
-    ifsc_code: string | null;
-  };
+  has_bank_details?: boolean;
+}
+
+interface RevealedPayoutDetails {
+  payout_method?: string;
+  upi_id: string | null;
+  account_holder_name: string | null;
+  bank_account_number: string | null;
+  ifsc_code: string | null;
 }
 
 export function AdminWithdrawalsSection({
@@ -49,6 +52,9 @@ export function AdminWithdrawalsSection({
   const [manualUtrExpanded, setManualUtrExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshingPayuId, setRefreshingPayuId] = useState<string | null>(null);
+  const [revealedPayout, setRevealedPayout] =
+    useState<RevealedPayoutDetails | null>(null);
+  const [revealingPayout, setRevealingPayout] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(
     null
   );
@@ -129,6 +135,7 @@ export function AdminWithdrawalsSection({
               : "Request settled and marked PAID."),
       });
       setSelected(null);
+      setRevealedPayout(null);
       setUtr("");
       setNote("");
       setPartialAmountRupees("");
@@ -181,6 +188,35 @@ export function AdminWithdrawalsSection({
       onSettled?.();
     } finally {
       setRefreshingPayuId(null);
+    }
+  }
+
+  async function revealBankDetails(id: string) {
+    if (revealedPayout) {
+      setRevealedPayout(null);
+      return;
+    }
+    setRevealingPayout(true);
+    setMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/withdrawals/${encodeURIComponent(id)}/payout-details`,
+        { cache: "no-store" }
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        payout_details?: RevealedPayoutDetails;
+        error?: string;
+      };
+      if (!res.ok || !json.payout_details) {
+        setMsg({
+          type: "err",
+          text: json.error ?? "Could not load bank details.",
+        });
+        return;
+      }
+      setRevealedPayout(json.payout_details);
+    } finally {
+      setRevealingPayout(false);
     }
   }
 
@@ -329,6 +365,7 @@ export function AdminWithdrawalsSection({
                           type="button"
                           onClick={() => {
                             setSelected(row);
+                            setRevealedPayout(null);
                             setUtr("");
                             setNote("");
                             setPartialAmountRupees("");
@@ -373,7 +410,10 @@ export function AdminWithdrawalsSection({
               </h3>
               <button
                 type="button"
-                onClick={() => setSelected(null)}
+                onClick={() => {
+                  setSelected(null);
+                  setRevealedPayout(null);
+                }}
                 className="rounded-full p-1 text-[#686B78] hover:bg-[#F4F5F7]"
               >
                 <X className="size-4" />
@@ -411,30 +451,46 @@ export function AdminWithdrawalsSection({
                   )}
                 </>
               )}
-              {selected.admin_payout_details.upi_id && (
+              {selected.upi_id && (
                 <p>
                   UPI ID:{" "}
-                  <span className="font-mono font-bold">
-                    {selected.admin_payout_details.upi_id}
-                  </span>
+                  <span className="font-mono font-bold">{selected.upi_id}</span>
                 </p>
               )}
-              {selected.admin_payout_details.bank_account_number && (
-                <>
-                  <p>Holder: {selected.admin_payout_details.account_holder_name}</p>
+              {(selected.has_bank_details || selected.bank_account_masked) && (
+                <div className="space-y-1 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p>Holder: {selected.account_holder_name ?? "—"}</p>
+                    <button
+                      type="button"
+                      disabled={revealingPayout}
+                      onClick={() => void revealBankDetails(selected.id)}
+                      className="rounded-md border border-[#EAECEF] bg-white px-2 py-0.5 text-[11px] font-bold text-[#111827] hover:bg-[#EAECEF]/60 disabled:opacity-50"
+                    >
+                      {revealingPayout
+                        ? "Loading..."
+                        : revealedPayout
+                          ? "Hide"
+                          : "Reveal Bank Details"}
+                    </button>
+                  </div>
                   <p>
                     Account:{" "}
                     <span className="font-mono font-bold">
-                      {selected.admin_payout_details.bank_account_number}
+                      {revealedPayout?.bank_account_number ??
+                        selected.bank_account_masked ??
+                        "—"}
                     </span>
                   </p>
                   <p>
                     IFSC:{" "}
                     <span className="font-mono font-bold">
-                      {selected.admin_payout_details.ifsc_code}
+                      {revealedPayout?.ifsc_code ??
+                        selected.ifsc_code_masked ??
+                        "—"}
                     </span>
                   </p>
-                </>
+                </div>
               )}
             </div>
 

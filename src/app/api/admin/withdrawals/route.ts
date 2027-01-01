@@ -117,13 +117,9 @@ export async function GET(request: Request) {
           : true,
         user: userMap.get(row.user_id) ?? null,
         source_order: sourceOrder,
-        // Admin modal receives full payout details for manual transfer execution only
-        admin_payout_details: {
-          upi_id: row.upi_id,
-          account_holder_name: row.account_holder_name,
-          bank_account_number: row.bank_account_number,
-          ifsc_code: row.ifsc_code,
-        },
+        has_bank_details: Boolean(
+          row.bank_account_number || row.bank_account_number_last4
+        ),
       };
     });
 

@@ -117,7 +117,7 @@ export interface SanitizedWithdrawalRow {
 export function maskBankAccount(last4: string | null | undefined): string | null {
   const clean = (last4 ?? "").trim();
   if (!clean) return null;
-  return `XXXX${clean.slice(-4)}`;
+  return `••••${clean.slice(-4)}`;
 }
 
 export function maskIfscCode(ifsc: string | null | undefined): string | null {

@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as adminListWithdrawals } from "@/app/api/admin/withdrawals/route";
 import { POST as adminWithdrawalAction } from "@/app/api/admin/withdrawals/[id]/action/route";
+import { GET as adminRevealPayoutDetails } from "@/app/api/admin/withdrawals/[id]/payout-details/route";
 import { POST as cancelWithdrawal } from "@/app/api/wallet/withdrawals/[id]/cancel/route";
 import {
   GET as listWithdrawals,
@@ -342,7 +344,7 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
     const createdJson = (await createRes.json()) as {
       withdrawal: { id: string; bank_account_masked: string; bank_account_number?: string };
     };
-    expect(createdJson.withdrawal.bank_account_masked).toBe("XXXX1234");
+    expect(createdJson.withdrawal.bank_account_masked).toBe("••••1234");
     expect(createdJson.withdrawal.bank_account_number).toBeUndefined();
     expect(db.wallet_accounts.get(DRIVER.id)?.cached_balance_paise).toBe(10000);
     expect(db.wallet_accounts.get(DRIVER.id)?.held_balance_paise).toBe(10000);
@@ -1087,5 +1089,124 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
       "Confirmed refunded to your original payment source."
     );
     expect(payuConfirmed.steps[3]?.badgeRefLabel).toBe("Bank ARN / RRN / UTR");
+  });
+
+  it("masks bank account numbers in admin list API and reveals full details only via admin payout-details endpoint", async () => {
+    const createRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Pilot Rider",
+          bank_account_number: "98765432101234",
+          ifsc_code: "HDFC0001234",
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { withdrawal: { id: string } };
+    const wdId = created.withdrawal.id;
+
+    // Admin list MUST NOT include raw bank_account_number anywhere
+    const listRes = await adminListWithdrawals(
+      new Request("https://food-direct-rosy.vercel.app/api/admin/withdrawals", {
+        headers: await authHeaders(ADMIN),
+      })
+    );
+    expect(listRes.status).toBe(200);
+    const rawListText = await listRes.text();
+    expect(rawListText).not.toContain("98765432101234");
+    const listJson = JSON.parse(rawListText) as {
+      withdrawals: Array<{
+        id: string;
+        bank_account_masked: string | null;
+        has_bank_details?: boolean;
+      }>;
+    };
+    const item = listJson.withdrawals.find((w) => w.id === wdId);
+    expect(item?.bank_account_masked).toBe("••••1234");
+    expect(item?.has_bank_details).toBe(true);
+
+    // Non-admins blocked from reveal endpoint
+    const driverRevealRes = await adminRevealPayoutDetails(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdId}/payout-details`,
+        { headers: await authHeaders(DRIVER) }
+      ),
+      { params: Promise.resolve({ id: wdId }) }
+    );
+    expect(driverRevealRes.status).toBe(403);
+
+    const customerRevealRes = await adminRevealPayoutDetails(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdId}/payout-details`,
+        { headers: await authHeaders(CUSTOMER) }
+      ),
+      { params: Promise.resolve({ id: wdId }) }
+    );
+    expect(customerRevealRes.status).toBe(403);
+
+    // Authorized admin receives full bank details with no-store
+    const adminRevealRes = await adminRevealPayoutDetails(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdId}/payout-details`,
+        { headers: await authHeaders(ADMIN) }
+      ),
+      { params: Promise.resolve({ id: wdId }) }
+    );
+    expect(adminRevealRes.status).toBe(200);
+    expect(adminRevealRes.headers.get("cache-control")).toContain("no-store");
+    const revealJson = (await adminRevealRes.json()) as {
+      payout_details: {
+        bank_account_number: string;
+        bank_account_masked: string;
+        ifsc_code: string;
+        account_holder_name: string;
+      };
+    };
+    expect(revealJson.payout_details.bank_account_number).toBe("98765432101234");
+    expect(revealJson.payout_details.bank_account_masked).toBe("••••1234");
+    expect(revealJson.payout_details.ifsc_code).toBe("HDFC0001234");
+    expect(revealJson.payout_details.account_holder_name).toBe("Pilot Rider");
+  });
+
+  it("rejects invalid bank account numbers and IFSC codes on POST /api/wallet/withdrawals", async () => {
+    const badAcctRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Pilot Rider",
+          bank_account_number: "1234AB",
+          ifsc_code: "HDFC0001234",
+        }),
+      })
+    );
+    expect(badAcctRes.status).toBe(400);
+
+    const badIfscRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(DRIVER),
+        body: JSON.stringify({
+          role_context: "driver",
+          request_type: "driver_payout",
+          amount_paise: 10000,
+          payout_method: "bank_transfer",
+          account_holder_name: "Pilot Rider",
+          bank_account_number: "12345678901234",
+          ifsc_code: "INVALID",
+        }),
+      })
+    );
+    expect(badIfscRes.status).toBe(400);
   });
 });

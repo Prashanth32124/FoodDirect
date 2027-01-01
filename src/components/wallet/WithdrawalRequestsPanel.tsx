@@ -5,9 +5,12 @@ import { ArrowDownLeft, CheckCircle2, ChevronDown, ChevronUp, Loader2, RefreshCw
 import { RefundProgressStepper } from "@/components/wallet/RefundProgressStepper";
 import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
+  BANK_ACCOUNT_REGEX,
   formatWithdrawalStatusLabel,
   formatWithdrawalTypeLabel,
+  IFSC_REGEX,
   isManualPaidSourceRefund,
+  UPI_VPA_REGEX,
   type SanitizedWithdrawalRow,
 } from "@/lib/withdrawals";
 
@@ -76,11 +79,12 @@ export function WithdrawalRequestsPanel({
   const [err, setErr] = useState<string | null>(null);
 
   // Driver payout form
-  const [payoutMethod, setPayoutMethod] = useState<"upi" | "bank_transfer">("upi");
+  const [payoutMethod, setPayoutMethod] = useState<"upi" | "bank_transfer">("bank_transfer");
   const [amountRupees, setAmountRupees] = useState("");
   const [upiId, setUpiId] = useState("");
   const [holderName, setHolderName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
+  const [confirmBankAccount, setConfirmBankAccount] = useState("");
   const [ifscCode, setIfscCode] = useState("");
 
   // Customer per-order refund choices (allows concurrent refunds across different orders)
@@ -123,6 +127,39 @@ export function WithdrawalRequestsPanel({
       return;
     }
 
+    if (amountPaise < minPayout) {
+      setErr(`Minimum driver withdrawal is ${formatINR(minPayout)}.`);
+      return;
+    }
+
+    const cleanUpi = upiId.trim();
+    const cleanHolder = holderName.trim();
+    const cleanAcct = bankAccount.replace(/\D/g, "");
+    const cleanConfirmAcct = confirmBankAccount.replace(/\D/g, "");
+    const cleanIfsc = ifscCode.trim().toUpperCase();
+
+    if (payoutMethod === "bank_transfer") {
+      if (cleanHolder.length < 2) {
+        setErr("Account holder name is required.");
+        return;
+      }
+      if (!BANK_ACCOUNT_REGEX.test(cleanAcct)) {
+        setErr("Bank account number must be 9 to 18 digits.");
+        return;
+      }
+      if (cleanAcct !== cleanConfirmAcct) {
+        setErr("Bank account numbers do not match.");
+        return;
+      }
+      if (!IFSC_REGEX.test(cleanIfsc)) {
+        setErr("Enter a valid 11-character Indian IFSC code (e.g. HDFC0001234).");
+        return;
+      }
+    } else if (!UPI_VPA_REGEX.test(cleanUpi)) {
+      setErr("Please enter a valid UPI ID (e.g. name@okaxis).");
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch("/api/wallet/withdrawals", {
@@ -133,15 +170,13 @@ export function WithdrawalRequestsPanel({
           request_type: "driver_payout",
           amount_paise: amountPaise,
           payout_method: payoutMethod,
-          upi_id: payoutMethod === "upi" ? upiId.trim() : null,
+          upi_id: payoutMethod === "upi" ? cleanUpi : null,
           account_holder_name:
-            payoutMethod === "bank_transfer" ? holderName.trim() : null,
+            payoutMethod === "bank_transfer" ? cleanHolder : null,
           bank_account_number:
-            payoutMethod === "bank_transfer" ? bankAccount.trim() : null,
+            payoutMethod === "bank_transfer" ? cleanAcct : null,
           ifsc_code:
-            payoutMethod === "bank_transfer"
-              ? ifscCode.trim().toUpperCase()
-              : null,
+            payoutMethod === "bank_transfer" ? cleanIfsc : null,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
@@ -151,6 +186,11 @@ export function WithdrawalRequestsPanel({
       }
       setMsg("Withdrawal request submitted. Amount is held until paid.");
       setAmountRupees("");
+      setUpiId("");
+      setHolderName("");
+      setBankAccount("");
+      setConfirmBankAccount("");
+      setIfscCode("");
       await load();
       onMutated?.();
     } finally {
@@ -320,17 +360,6 @@ export function WithdrawalRequestsPanel({
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => setPayoutMethod("upi")}
-              className={`h-9 flex-1 rounded-lg text-[12px] font-bold ${
-                payoutMethod === "upi"
-                  ? "bg-[#00A859] text-white"
-                  : "border border-[#EAECEF] bg-white text-[#111827]"
-              }`}
-            >
-              UPI ID
-            </button>
-            <button
-              type="button"
               onClick={() => setPayoutMethod("bank_transfer")}
               className={`h-9 flex-1 rounded-lg text-[12px] font-bold ${
                 payoutMethod === "bank_transfer"
@@ -339,6 +368,17 @@ export function WithdrawalRequestsPanel({
               }`}
             >
               Bank Transfer
+            </button>
+            <button
+              type="button"
+              onClick={() => setPayoutMethod("upi")}
+              className={`h-9 flex-1 rounded-lg text-[12px] font-bold ${
+                payoutMethod === "upi"
+                  ? "bg-[#00A859] text-white"
+                  : "border border-[#EAECEF] bg-white text-[#111827]"
+              }`}
+            >
+              UPI ID
             </button>
           </div>
 
@@ -363,6 +403,7 @@ export function WithdrawalRequestsPanel({
             <div className="space-y-2">
               <input
                 type="text"
+                autoComplete="off"
                 placeholder="Account Holder Name"
                 value={holderName}
                 onChange={(e) => setHolderName(e.target.value)}
@@ -371,13 +412,31 @@ export function WithdrawalRequestsPanel({
               <input
                 type="text"
                 inputMode="numeric"
+                autoComplete="off"
+                maxLength={18}
                 placeholder="Bank Account Number (9–18 digits)"
                 value={bankAccount}
-                onChange={(e) => setBankAccount(e.target.value)}
+                onChange={(e) =>
+                  setBankAccount(e.target.value.replace(/\D/g, ""))
+                }
                 className="h-10 w-full rounded-lg border border-[#EAECEF] bg-white px-3 text-[13px] font-medium text-[#111827]"
               />
               <input
                 type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={18}
+                placeholder="Confirm Bank Account Number"
+                value={confirmBankAccount}
+                onChange={(e) =>
+                  setConfirmBankAccount(e.target.value.replace(/\D/g, ""))
+                }
+                className="h-10 w-full rounded-lg border border-[#EAECEF] bg-white px-3 text-[13px] font-medium text-[#111827]"
+              />
+              <input
+                type="text"
+                autoComplete="off"
+                maxLength={11}
                 placeholder="IFSC Code (e.g. HDFC0001234)"
                 value={ifscCode}
                 onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
