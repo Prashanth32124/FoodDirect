@@ -29,6 +29,7 @@ export function RefundProgressStepper({
   payuRequestId,
   utrOrRef,
   adminNote,
+  hasPayuPaymentId = true,
 }: {
   status: WithdrawalStatus;
   creditIssuedAt?: string | null;
@@ -37,6 +38,7 @@ export function RefundProgressStepper({
   payuRequestId?: string | null;
   utrOrRef?: string | null;
   adminNote?: string | null;
+  hasPayuPaymentId?: boolean;
 }) {
   const { steps } = resolveRefundStepperState({
     status,
@@ -46,6 +48,7 @@ export function RefundProgressStepper({
     payuRequestId,
     utrOrRef,
     adminNote,
+    hasPayuPaymentId,
   });
 
   return (

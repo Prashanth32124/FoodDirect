@@ -6,6 +6,43 @@
 export const MIN_DRIVER_PAYOUT_PAISE = 5000; // ₹50.00
 export const MIN_SOURCE_REFUND_PAISE = 100; // ₹1.00
 
+export const UNPAID_CANCEL_STAGES = new Set([
+  "CUSTOMER_STAGE_1_PRE_PAY",
+  "PAYMENT_FAILED",
+  "PAYMENT_EXPIRED",
+  "PAYMENT_INIT_FAILED",
+  "WALLET_HOLD_FAILED",
+  "OTP_INSERT_FAILED",
+  "ITEMS_INSERT_FAILED",
+  "WALLET_CAPTURE_FAILED",
+  "POST_CAPTURE_ROLLBACK",
+]);
+
+export function isOrderEligibleForSourceRefund(order: {
+  status: string;
+  cancel_stage?: string | null;
+  upi_paid_paise?: number | null;
+  pg_payment_id?: string | null;
+}): boolean {
+  if (
+    order.status !== "CANCELLED_FREE" &&
+    order.status !== "CANCELLED_POST_ACCEPT"
+  ) {
+    return false;
+  }
+  if (Number(order.upi_paid_paise ?? 0) <= 0) {
+    return false;
+  }
+  if (!order.pg_payment_id?.trim()) {
+    return false;
+  }
+  const stage = String(order.cancel_stage ?? "").trim().toUpperCase();
+  if (stage && UNPAID_CANCEL_STAGES.has(stage)) {
+    return false;
+  }
+  return true;
+}
+
 export const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 export const UPI_VPA_REGEX = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/;
 export const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
@@ -71,6 +108,7 @@ export interface SanitizedWithdrawalRow {
   hold_already_captured?: boolean;
   credit_issued_at?: string | null;
   source_order_code?: string | null;
+  has_payu_payment_id?: boolean;
   created_at: string;
   updated_at: string;
   processed_at: string | null;
@@ -182,9 +220,18 @@ export function resolveRefundStepperState(params: {
   payuRequestId?: string | null;
   utrOrRef?: string | null;
   adminNote?: string | null;
+  hasPayuPaymentId?: boolean;
 }): RefundStepperState {
-  const { status, creditIssuedAt, requestedAt, processedAt, payuRequestId, utrOrRef, adminNote } =
-    params;
+  const {
+    status,
+    creditIssuedAt,
+    requestedAt,
+    processedAt,
+    payuRequestId,
+    utrOrRef,
+    adminNote,
+    hasPayuPaymentId = true,
+  } = params;
 
   const isFailed = status === "FAILED";
   const isCancelledOrRejected = status === "CANCELLED" || status === "REJECTED";
@@ -238,7 +285,10 @@ export function resolveRefundStepperState(params: {
               step: 3,
               title: "Processing at PayU / Bank",
               state: "active",
-              subtitle: "Queued for review before initiating refund with PayU.",
+              subtitle:
+                hasPayuPaymentId === false
+                  ? "No PayU payment ID is linked to this order — awaiting manual admin review."
+                  : "Queued for review before initiating refund with PayU.",
             };
 
   const finalRef =
@@ -271,7 +321,10 @@ export function resolveRefundStepperState(params: {
         step: 1,
         title: "Refund Credit Issued",
         state: "done",
-        subtitle: "Cancellation credit added to your Food Direct Wallet.",
+        subtitle:
+          !creditIssuedAt && hasPayuPaymentId === false
+            ? "No cancellation credit ledger entry found for this order ID."
+            : "Cancellation credit added to your Food Direct Wallet.",
         timestamp: creditIssuedAt ?? null,
       },
       {

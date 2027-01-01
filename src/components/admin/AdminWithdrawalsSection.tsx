@@ -22,6 +22,7 @@ interface AdminWithdrawalItem extends SanitizedWithdrawalRow {
     id: string;
     order_code: string;
     status: string;
+    cancel_stage?: string | null;
     upi_paid_paise: number;
     pg_payment_id: string | null;
   } | null;
@@ -350,6 +351,7 @@ export function AdminWithdrawalsSection({
                 payuRequestId={selected.payu_request_id}
                 utrOrRef={selected.utr_or_ref}
                 adminNote={selected.admin_note}
+                hasPayuPaymentId={Boolean(selected.source_order?.pg_payment_id?.trim())}
               />
             )}
 
@@ -358,10 +360,18 @@ export function AdminWithdrawalsSection({
                 Amount: {formatINR(selected.amount_paise)}
               </p>
               {selected.source_order && (
-                <p>
-                  Order: <span className="font-mono">{selected.source_order.order_code}</span>{" "}
-                  (PayU ID: {selected.source_order.pg_payment_id ?? "none"})
-                </p>
+                <>
+                  <p>
+                    Order: <span className="font-mono">{selected.source_order.order_code}</span>{" "}
+                    (PayU ID: {selected.source_order.pg_payment_id ?? "none"})
+                  </p>
+                  {selected.source_order.cancel_stage && (
+                    <p className="text-[11px] text-[#686B78]">
+                      Cancel stage:{" "}
+                      <span className="font-mono">{selected.source_order.cancel_stage}</span>
+                    </p>
+                  )}
+                </>
               )}
               {selected.admin_payout_details.upi_id && (
                 <p>
@@ -392,6 +402,24 @@ export function AdminWithdrawalsSection({
 
             {selected.request_type === "order_source_refund" ? (
               <div className="space-y-2.5">
+                {selected.status !== "PAID" &&
+                  !selected.source_order?.pg_payment_id?.trim() && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] leading-snug text-amber-900"
+                    >
+                      <p className="font-bold">
+                        Automated PayU refund unavailable
+                      </p>
+                      <p className="mt-0.5 text-[11px]">
+                        No PayU payment ID is linked to this order (likely paid
+                        with Wallet Credits or an older gateway). Automated PayU
+                        refund is unavailable — verify the order before rejecting
+                        or recording a manual refund.
+                      </p>
+                    </div>
+                  )}
+
                 {(selected.status === "PROCESSING_PAYU" ||
                   selected.status === "FAILED") && (
                   <button

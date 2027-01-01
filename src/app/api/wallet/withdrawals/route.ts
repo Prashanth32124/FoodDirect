@@ -8,6 +8,7 @@ import { holdWalletAtomic, WalletError } from "@/lib/wallet";
 import {
   BANK_ACCOUNT_REGEX,
   IFSC_REGEX,
+  isOrderEligibleForSourceRefund,
   MIN_DRIVER_PAYOUT_PAISE,
   MIN_SOURCE_REFUND_PAISE,
   sanitizeWithdrawalForUser,
@@ -53,7 +54,7 @@ export async function GET(request: Request) {
         .maybeSingle(),
       admin
         .from("orders")
-        .select("id, order_code, status, upi_paid_paise, pg_payment_id, created_at")
+        .select("id, order_code, status, cancel_stage, upi_paid_paise, pg_payment_id, created_at")
         .eq("customer_id", user.id)
         .in("status", ["CANCELLED_FREE", "CANCELLED_POST_ACCEPT"])
         .gt("upi_paid_paise", 0)
@@ -83,23 +84,24 @@ export async function GET(request: Request) {
         .map((r) => r.source_order_id as string)
     );
 
-    const eligibleRefundOrders = (
-      (cancelledOrdersRes.data ?? []) as Array<{
-        id: string;
-        order_code: string;
-        status: string;
-        upi_paid_paise: number;
-        pg_payment_id: string | null;
-        created_at: string;
-      }>
-    )
-      .filter((o) => !usedOrderIds.has(o.id))
+    const cancelledOrders = (cancelledOrdersRes.data ?? []) as Array<{
+      id: string;
+      order_code: string;
+      status: string;
+      cancel_stage: string | null;
+      upi_paid_paise: number;
+      pg_payment_id: string | null;
+      created_at: string;
+    }>;
+
+    const eligibleRefundOrders = cancelledOrders
+      .filter((o) => !usedOrderIds.has(o.id) && isOrderEligibleForSourceRefund(o))
       .map((o) => ({
         order_id: o.id,
         order_code: o.order_code,
         status: o.status,
         max_refund_paise: o.upi_paid_paise,
-        has_online_payment_ref: Boolean(o.pg_payment_id),
+        has_online_payment_ref: Boolean(o.pg_payment_id?.trim()),
         created_at: o.created_at,
       }));
 
@@ -110,29 +112,51 @@ export async function GET(request: Request) {
           .filter((id): id is string => Boolean(id))
       ),
     ];
-    const orderCodeMap = new Map<string, string>();
-    for (const o of (cancelledOrdersRes.data ?? []) as Array<{
-      id: string;
-      order_code: string;
-    }>) {
-      orderCodeMap.set(o.id, o.order_code);
+    const orderMetaMap = new Map<
+      string,
+      { order_code: string; has_payu_payment_id: boolean }
+    >();
+    for (const o of cancelledOrders) {
+      orderMetaMap.set(o.id, {
+        order_code: o.order_code,
+        has_payu_payment_id: Boolean(o.pg_payment_id?.trim()),
+      });
     }
 
+    const missingOrderIds = sourceOrderIds.filter((id) => !orderMetaMap.has(id));
     const creditIssuedMap = new Map<string, string>();
     if (sourceOrderIds.length > 0) {
-      const { data: creditRows } = await admin
-        .from("wallet_ledger")
-        .select("order_id, created_at")
-        .eq("entry_type", "CREDIT")
-        .in("order_id", sourceOrderIds)
-        .order("created_at", { ascending: true });
-      for (const c of (creditRows ?? []) as Array<{
+      const [creditRes, missingOrdersRes] = await Promise.all([
+        admin
+          .from("wallet_ledger")
+          .select("order_id, created_at")
+          .eq("entry_type", "CREDIT")
+          .in("order_id", sourceOrderIds)
+          .order("created_at", { ascending: true }),
+        missingOrderIds.length > 0
+          ? admin
+              .from("orders")
+              .select("id, order_code, pg_payment_id")
+              .in("id", missingOrderIds)
+          : Promise.resolve({ data: [] }),
+      ]);
+      for (const c of (creditRes.data ?? []) as Array<{
         order_id: string | null;
         created_at: string;
       }>) {
         if (c.order_id && !creditIssuedMap.has(c.order_id)) {
           creditIssuedMap.set(c.order_id, c.created_at);
         }
+      }
+      for (const o of (missingOrdersRes.data ?? []) as Array<{
+        id: string;
+        order_code: string;
+        pg_payment_id: string | null;
+      }>) {
+        orderMetaMap.set(o.id, {
+          order_code: o.order_code,
+          has_payu_payment_id: Boolean(o.pg_payment_id?.trim()),
+        });
       }
     }
 
@@ -143,8 +167,11 @@ export async function GET(request: Request) {
           ? creditIssuedMap.get(row.source_order_id) ?? null
           : null,
         source_order_code: row.source_order_id
-          ? orderCodeMap.get(row.source_order_id) ?? null
+          ? orderMetaMap.get(row.source_order_id)?.order_code ?? null
           : null,
+        has_payu_payment_id: row.source_order_id
+          ? orderMetaMap.get(row.source_order_id)?.has_payu_payment_id ?? false
+          : true,
       })),
       min_driver_payout_paise: MIN_DRIVER_PAYOUT_PAISE,
       min_source_refund_paise: MIN_SOURCE_REFUND_PAISE,
@@ -278,7 +305,7 @@ export async function POST(request: Request) {
 
       const { data: sourceOrder, error: orderErr } = await admin
         .from("orders")
-        .select("id, customer_id, status, upi_paid_paise, pg_payment_id")
+        .select("id, customer_id, status, cancel_stage, upi_paid_paise, pg_payment_id")
         .eq("id", input.source_order_id)
         .maybeSingle();
 
@@ -296,6 +323,16 @@ export async function POST(request: Request) {
           {
             error: "Source refunds can only be requested for cancelled orders.",
             code: "ORDER_NOT_ELIGIBLE",
+          },
+          { status: 400 }
+        );
+      }
+      if (!isOrderEligibleForSourceRefund(sourceOrder)) {
+        return NextResponse.json(
+          {
+            error:
+              "This order has no confirmed online payment (it may have been paid with Wallet Credits or cancelled before payment). Select a cancelled order paid online via PayU.",
+            code: "ORDER_NOT_PAID_ONLINE",
           },
           { status: 400 }
         );

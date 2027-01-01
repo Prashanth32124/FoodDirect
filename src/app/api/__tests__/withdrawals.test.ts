@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as adminWithdrawalAction } from "@/app/api/admin/withdrawals/[id]/action/route";
 import { POST as cancelWithdrawal } from "@/app/api/wallet/withdrawals/[id]/cancel/route";
-import { POST as createWithdrawal } from "@/app/api/wallet/withdrawals/route";
+import {
+  GET as listWithdrawals,
+  POST as createWithdrawal,
+} from "@/app/api/wallet/withdrawals/route";
 import { POST as payuWebhook } from "@/app/api/webhooks/payu/route";
 import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
 import { formatLedgerEntryPresentation } from "@/lib/order-display-helpers";
@@ -731,5 +734,91 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
       payuRequestId: "24285949262",
     });
     expect(paidPres.label).toBe("Refunded");
+  });
+
+  it("blocks unpaid/pre-pay cancelled orders from source refund eligibility and updates stepper wording when PayU ID is missing", async () => {
+    const unpaidPrePayOrderId = "f1111111-1111-4111-8111-111111110002";
+    const walletOnlyOrderId = "f1111111-1111-4111-8111-111111110003";
+
+    db.orders.set(unpaidPrePayOrderId, {
+      id: unpaidPrePayOrderId,
+      order_code: "FD-PREPAY",
+      customer_id: CUSTOMER.id,
+      status: "CANCELLED_FREE",
+      cancel_stage: "CUSTOMER_STAGE_1_PRE_PAY",
+      upi_paid_paise: 6195,
+      pg_payment_id: null,
+    });
+    db.orders.set(walletOnlyOrderId, {
+      id: walletOnlyOrderId,
+      order_code: "FD-WALLET",
+      customer_id: CUSTOMER.id,
+      status: "CANCELLED_FREE",
+      cancel_stage: "CUSTOMER_STAGE_1_FREE",
+      upi_paid_paise: 0,
+      pg_payment_id: null,
+    });
+
+    const prePayRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 6195,
+          source_order_id: unpaidPrePayOrderId,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(prePayRes.status).toBe(400);
+    const prePayJson = (await prePayRes.json()) as { code?: string };
+    expect(prePayJson.code).toBe("ORDER_NOT_PAID_ONLINE");
+
+    const walletOnlyRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 6195,
+          source_order_id: walletOnlyOrderId,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(walletOnlyRes.status).toBe(400);
+    const walletOnlyJson = (await walletOnlyRes.json()) as { code?: string };
+    expect(walletOnlyJson.code).toBe("ORDER_NOT_PAID_ONLINE");
+
+    const getRes = await listWithdrawals(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "GET",
+        headers: await authHeaders(CUSTOMER),
+      })
+    );
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as {
+      eligible_refund_orders: Array<{ order_id: string; order_code: string }>;
+    };
+    const eligibleIds = getJson.eligible_refund_orders.map((o) => o.order_id);
+    expect(eligibleIds).toContain(CANCELLED_ORDER_ID);
+    expect(eligibleIds).not.toContain(unpaidPrePayOrderId);
+    expect(eligibleIds).not.toContain(walletOnlyOrderId);
+
+    const noPayuStepper = resolveRefundStepperState({
+      status: "PENDING",
+      creditIssuedAt: null,
+      hasPayuPaymentId: false,
+    });
+    expect(noPayuStepper.steps[0]?.subtitle).toMatch(
+      /no cancellation credit ledger entry/i
+    );
+    expect(noPayuStepper.steps[2]?.subtitle).not.toMatch(
+      /initiating refund with PayU/i
+    );
+    expect(noPayuStepper.steps[2]?.subtitle).toMatch(/manual admin review/i);
   });
 });

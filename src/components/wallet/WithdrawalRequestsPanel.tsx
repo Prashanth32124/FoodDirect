@@ -484,6 +484,7 @@ export function WithdrawalRequestsPanel({
                     payuRequestId={w.payu_request_id}
                     utrOrRef={w.utr_or_ref}
                     adminNote={w.admin_note}
+                    hasPayuPaymentId={w.has_payu_payment_id ?? true}
                   />
                 )}
               </div>

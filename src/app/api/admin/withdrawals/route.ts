@@ -44,7 +44,7 @@ export async function GET(request: Request) {
       orderIds.length > 0
         ? admin
             .from("orders")
-            .select("id, order_code, status, upi_paid_paise, pg_payment_id")
+            .select("id, order_code, status, cancel_stage, upi_paid_paise, pg_payment_id")
             .in("id", orderIds)
         : Promise.resolve({ data: [] }),
       orderIds.length > 0
@@ -87,6 +87,7 @@ export async function GET(request: Request) {
         id: string;
         order_code: string;
         status: string;
+        cancel_stage: string | null;
         upi_paid_paise: number;
         pg_payment_id: string | null;
       }
@@ -95,29 +96,36 @@ export async function GET(request: Request) {
       id: string;
       order_code: string;
       status: string;
+      cancel_stage: string | null;
       upi_paid_paise: number;
       pg_payment_id: string | null;
     }>) {
       orderMap.set(o.id, o);
     }
 
-    const withdrawals = rawList.map((row) => ({
-      ...sanitizeWithdrawalForUser(row),
-      credit_issued_at: row.source_order_id
-        ? creditIssuedMap.get(row.source_order_id) ?? null
-        : null,
-      user: userMap.get(row.user_id) ?? null,
-      source_order: row.source_order_id
+    const withdrawals = rawList.map((row) => {
+      const sourceOrder = row.source_order_id
         ? orderMap.get(row.source_order_id) ?? null
-        : null,
-      // Admin modal receives full payout details for manual transfer execution only
-      admin_payout_details: {
-        upi_id: row.upi_id,
-        account_holder_name: row.account_holder_name,
-        bank_account_number: row.bank_account_number,
-        ifsc_code: row.ifsc_code,
-      },
-    }));
+        : null;
+      return {
+        ...sanitizeWithdrawalForUser(row),
+        credit_issued_at: row.source_order_id
+          ? creditIssuedMap.get(row.source_order_id) ?? null
+          : null,
+        has_payu_payment_id: sourceOrder
+          ? Boolean(sourceOrder.pg_payment_id?.trim())
+          : true,
+        user: userMap.get(row.user_id) ?? null,
+        source_order: sourceOrder,
+        // Admin modal receives full payout details for manual transfer execution only
+        admin_payout_details: {
+          upi_id: row.upi_id,
+          account_holder_name: row.account_holder_name,
+          bank_account_number: row.bank_account_number,
+          ifsc_code: row.ifsc_code,
+        },
+      };
+    });
 
     return NextResponse.json({ withdrawals });
   } catch (error) {
