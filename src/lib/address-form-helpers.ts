@@ -1,7 +1,11 @@
 import { isNullIsland, type LocationSource } from "@/lib/delivery-address";
+import {
+  DEFAULT_SERVICE_CENTER_LAT,
+  DEFAULT_SERVICE_CENTER_LNG,
+} from "@/lib/service-zone";
 
-export const DEFAULT_PILOT_CENTER_LAT = 16.4971;
-export const DEFAULT_PILOT_CENTER_LNG = 80.656;
+export const DEFAULT_PILOT_CENTER_LAT = DEFAULT_SERVICE_CENTER_LAT;
+export const DEFAULT_PILOT_CENTER_LNG = DEFAULT_SERVICE_CENTER_LNG;
 
 export interface StructuredAddressDraft {
   house_flat_no: string;

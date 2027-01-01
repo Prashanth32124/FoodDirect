@@ -9,9 +9,12 @@ import { buildTaxInvoice } from "@/lib/orders/tax-invoice";
 import {
   calculateDeliveryFeePaise,
   computeRoadDistanceMeters,
+  getPilotConfig,
   getPlatformFeePaise,
   PLATFORM_FEE_PAISE,
 } from "@/lib/pricing";
+import { evaluatePickupProximity } from "@/lib/restaurant-qr";
+import { isInsideServiceZone } from "@/lib/service-zone";
 
 describe("pricing helpers", () => {
   beforeEach(() => {
@@ -161,5 +164,65 @@ describe("pricing helpers", () => {
     expect(invoice.cgst_paise).toBe(250);
     expect(invoice.sgst_paise).toBe(250);
     expect(invoice.issued_at).toBe("2026-12-25T10:25:00.000Z");
+  });
+
+  it("defaults service zone to whole Vijayawada (16.5062, 80.6480, 15 km) and honors env overrides", () => {
+    delete process.env.SERVICE_CENTER_LAT;
+    delete process.env.SERVICE_CENTER_LNG;
+    delete process.env.SERVICE_RADIUS_KM;
+    delete process.env.PILOT_CENTER_LAT;
+    delete process.env.PILOT_CENTER_LNG;
+    delete process.env.PILOT_RADIUS_KM;
+
+    const defaults = getPilotConfig();
+    expect(defaults).toEqual({
+      centerLat: 16.5062,
+      centerLng: 80.648,
+      radiusKm: 15,
+      maxRadiusMeters: 15000,
+    });
+
+    // Inside Vijayawada passes
+    expect(isInsideServiceZone(16.5003, 80.6481, defaults)).toBe(true); // Benz Circle
+    expect(isInsideServiceZone(16.5269, 80.588, defaults)).toBe(true); // Bhavanipuram
+    expect(isInsideServiceZone(16.475, 80.706, defaults)).toBe(true); // Poranki
+
+    // Outside Vijayawada blocked
+    expect(isInsideServiceZone(17.385, 78.4867, defaults)).toBe(false); // Hyderabad
+    expect(isInsideServiceZone(17.6868, 83.2185, defaults)).toBe(false); // Visakhapatnam
+
+    // Configurable via env
+    vi.stubEnv("SERVICE_RADIUS_KM", "20");
+    expect(getPilotConfig().radiusKm).toBe(20);
+    expect(getPilotConfig().maxRadiusMeters).toBe(20000);
+  });
+
+  it("preserves FDQR1 200 m pickup QR proximity check and delivery fee math unchanged", () => {
+    // 200 m FDQR1 check unchanged
+    const inside = evaluatePickupProximity({
+      driverLat: 16.5062,
+      driverLng: 80.648,
+      driverAccuracyM: 15,
+      restaurantLat: 16.507,
+      restaurantLng: 80.648,
+    });
+    expect(inside.maxMeters).toBe(200);
+    expect(inside.blocked).toBe(false);
+
+    const outside = evaluatePickupProximity({
+      driverLat: 16.5062,
+      driverLng: 80.648,
+      driverAccuracyM: 15,
+      restaurantLat: 16.5095,
+      restaurantLng: 80.648,
+    });
+    expect(outside.maxMeters).toBe(200);
+    expect(outside.blocked).toBe(true);
+
+    // Fee formula unchanged: ₹25.00 up to 2.0 km + ₹4.00 per started 500 m + 5% GST
+    expect(calculateDeliveryFeePaise(2000)).toBe(2500);
+    expect(calculateDeliveryFeePaise(2500)).toBe(2900);
+    expect(calculateDeliveryFeePaise(5000)).toBe(4900);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(5000))).toBe(245);
   });
 });

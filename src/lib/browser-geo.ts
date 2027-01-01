@@ -1,5 +1,10 @@
 import { isIndianDoorNumber } from "@/lib/address-form-helpers";
 import type { LocationSource } from "@/lib/delivery-address";
+import {
+  DEFAULT_SERVICE_CENTER_LAT,
+  DEFAULT_SERVICE_CENTER_LNG,
+  DEFAULT_SERVICE_RADIUS_METERS,
+} from "@/lib/service-zone";
 
 export interface CustomerLocation {
   area: string;
@@ -20,9 +25,9 @@ export interface CustomerLocation {
   geocodeFailed?: boolean;
 }
 
-export const PILOT_CENTER_LAT = 16.4971;
-export const PILOT_CENTER_LNG = 80.656;
-export const PILOT_RADIUS_METERS = 2500;
+export const PILOT_CENTER_LAT = DEFAULT_SERVICE_CENTER_LAT;
+export const PILOT_CENTER_LNG = DEFAULT_SERVICE_CENTER_LNG;
+export const PILOT_RADIUS_METERS = DEFAULT_SERVICE_RADIUS_METERS;
 export const LOCATION_STORAGE_KEY = "fd_customer_location_v1";
 export const LOCATION_STORAGE_PREFIX = "fd_customer_location_v2:";
 export const SAVED_ADDRESSES_PREFIX = "fd_saved_addresses_v1:";

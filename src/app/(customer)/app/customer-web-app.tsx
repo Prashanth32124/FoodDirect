@@ -160,6 +160,18 @@ const PILOT_PRESETS: LocationPreset[] = [
     lat: 16.4932,
     lng: 80.6625,
   },
+  {
+    label: "Bhavanipuram",
+    address: "Bhavanipuram Main Road, Vijayawada",
+    lat: 16.5269,
+    lng: 80.588,
+  },
+  {
+    label: "Poranki",
+    address: "Bandar Road, Poranki, Vijayawada",
+    lat: 16.475,
+    lng: 80.706,
+  },
 ];
 
 interface MeState {
@@ -773,6 +785,12 @@ export function CustomerWebApp({
     }
   }, []);
 
+  const [serviceZone, setServiceZone] = useState({
+    centerLat: PILOT_CENTER_LAT,
+    centerLng: PILOT_CENTER_LNG,
+    maxRadiusMeters: PILOT_RADIUS_METERS,
+  });
+
   const loadRestaurants = useCallback(async (lat: number, lng: number) => {
     setRestLoading(true);
     setRestError(null);
@@ -784,6 +802,19 @@ export function CustomerWebApp({
       if (!res.ok)
         throw new Error(json.error ?? "Failed to load restaurants.");
       setRestaurants((json.restaurants ?? []) as RestaurantCardData[]);
+      if (
+        json.pilot_center &&
+        typeof json.pilot_center.lat === "number" &&
+        typeof json.pilot_center.lng === "number" &&
+        typeof json.pilot_center.radius_km === "number" &&
+        json.pilot_center.radius_km > 0
+      ) {
+        setServiceZone({
+          centerLat: json.pilot_center.lat,
+          centerLng: json.pilot_center.lng,
+          maxRadiusMeters: Math.round(json.pilot_center.radius_km * 1000),
+        });
+      }
     } catch (err) {
       setRestError(
         err instanceof Error ? err.message : "Failed to load restaurants."
@@ -1209,23 +1240,30 @@ export function CustomerWebApp({
     })();
   }, [me, loadMe, loadWallet, loadOrders, loadOrderDetail]);
 
-  const isOutsidePilotZone = useCallback((lat: number, lng: number) => {
-    return (
-      haversineDistanceMeters(lat, lng, PILOT_CENTER_LAT, PILOT_CENTER_LNG) >
-      PILOT_RADIUS_METERS
-    );
-  }, []);
+  const isOutsidePilotZone = useCallback(
+    (lat: number, lng: number) => {
+      return (
+        haversineDistanceMeters(
+          lat,
+          lng,
+          serviceZone.centerLat,
+          serviceZone.centerLng
+        ) > serviceZone.maxRadiusMeters
+      );
+    },
+    [serviceZone.centerLat, serviceZone.centerLng, serviceZone.maxRadiusMeters]
+  );
 
   const activeBrowseLat =
     detectedLocation &&
     !isOutsidePilotZone(detectedLocation.lat, detectedLocation.lng)
       ? detectedLocation.lat
-      : PILOT_CENTER_LAT;
+      : serviceZone.centerLat;
   const activeBrowseLng =
     detectedLocation &&
     !isOutsidePilotZone(detectedLocation.lat, detectedLocation.lng)
       ? detectedLocation.lng
-      : PILOT_CENTER_LNG;
+      : serviceZone.centerLng;
 
   const activeDeliveryLat =
     addressDraft.lat ?? detectedLocation?.lat ?? null;
@@ -3462,8 +3500,8 @@ export function CustomerWebApp({
                   <span className="flex items-center gap-2 font-medium">
                     <AlertTriangle className="size-4 shrink-0 text-amber-700" />
                     <span>
-                      Your pinned location is outside the Vijayawada pilot zone
-                      — showing kitchens near Benz Circle.
+                      Your pinned location is outside the Vijayawada delivery
+                      zone — showing kitchens near central Vijayawada.
                     </span>
                   </span>
                   <button
@@ -4377,8 +4415,8 @@ export function CustomerWebApp({
                   <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
                     <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-700" />
                     <span>
-                      Your pinned location is outside the Vijayawada pilot zone.
-                      You can still browse kitchens near Benz Circle.
+                      Your pinned location is outside the Vijayawada delivery
+                      zone. You can still browse kitchens in Vijayawada.
                     </span>
                   </div>
                 )}
@@ -4417,9 +4455,9 @@ export function CustomerWebApp({
 
               {/* Quick Pilot Zone Pin Shortcuts */}
               <div className="space-y-2 border-t border-[#EAECEF] pt-3">
-                <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
-                  Jump Map Pin to Pilot Area (Vijayawada)
-                </p>
+                  <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
+                    Jump Map Pin to Vijayawada Area
+                  </p>
                 <div className="flex flex-wrap gap-2">
                   {PILOT_PRESETS.map((preset) => (
                     <button
@@ -4603,7 +4641,7 @@ export function CustomerWebApp({
                     !isNullIsland(activeDeliveryLat, activeDeliveryLng) &&
                     isOutsidePilotZone(activeDeliveryLat, activeDeliveryLng) && (
                       <div className="rounded-xl border border-[#D32F2F]/20 bg-[#D32F2F]/5 px-3 py-2 text-[11px] font-medium text-[#D32F2F]">
-                        Your pinned location is outside the Vijayawada pilot
+                        Your pinned location is outside the Vijayawada delivery
                         zone.
                       </div>
                     )}

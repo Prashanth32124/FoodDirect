@@ -3,6 +3,7 @@ import { haversineDistanceMeters } from "@/lib/geo";
 import { computeGstInclusivePaise } from "@/lib/gst";
 import { getPilotConfig } from "@/lib/pricing";
 import { sortRestaurantsOpenFirst } from "@/lib/restaurant-discovery";
+import { resolveRestaurantDeliveryRadiusMeters } from "@/lib/service-zone";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface PublicRestaurantDbRow {
@@ -14,6 +15,7 @@ interface PublicRestaurantDbRow {
   lng: number;
   is_open: boolean;
   avg_prep_mins: number;
+  delivery_radius_km?: number | string | null;
   created_at: string;
 }
 
@@ -57,7 +59,9 @@ export async function GET(request: Request) {
   // NEVER return qr_secret_token or pg_beneficiary_id.
   const { data: rows, error: restError } = await admin
     .from("restaurants")
-    .select("id, name, area, address, lat, lng, is_open, avg_prep_mins, created_at");
+    .select(
+      "id, name, area, address, lat, lng, is_open, avg_prep_mins, delivery_radius_km, created_at"
+    );
 
   if (restError) {
     return NextResponse.json(
@@ -118,31 +122,51 @@ export async function GET(request: Request) {
     menuAgg.set(row.restaurant_id, current);
   }
 
-  const restaurants = ((rows ?? []) as PublicRestaurantDbRow[])
-    .map((r) => {
-      const distanceMeters = Math.round(
-        haversineDistanceMeters(userLat, userLng, r.lat, r.lng)
-      );
-      const agg = menuAgg.get(r.id);
-      return {
-        id: r.id,
-        name: r.name,
-        area: r.area,
-        address: r.address,
-        lat: r.lat,
-        lng: r.lng,
-        is_open: r.is_open,
-        avg_prep_mins: r.avg_prep_mins,
-        distance_meters: distanceMeters,
-        verified_dine_in: true as const,
-        menu_item_count: agg?.availCount ?? 0,
-        min_price_paise: agg?.minPricePaise ?? null,
-        is_pure_veg: agg ? agg.totalCount > 0 && agg.allVeg : false,
-        categories: agg ? [...agg.categories].sort() : [],
-        dish_names: agg ? agg.dishNames : [],
-      };
-    })
-    .filter((r) => r.distance_meters <= pilot.maxRadiusMeters);
+  const userInsideServiceZone =
+    haversineDistanceMeters(
+      userLat,
+      userLng,
+      pilot.centerLat,
+      pilot.centerLng
+    ) <= pilot.maxRadiusMeters;
+
+  const restaurants = userInsideServiceZone
+    ? ((rows ?? []) as PublicRestaurantDbRow[])
+        .map((r) => {
+          const distanceMeters = Math.round(
+            haversineDistanceMeters(userLat, userLng, r.lat, r.lng)
+          );
+          const deliveryRadiusMeters = resolveRestaurantDeliveryRadiusMeters(
+            r.delivery_radius_km,
+            pilot.maxRadiusMeters
+          );
+          const agg = menuAgg.get(r.id);
+          return {
+            id: r.id,
+            name: r.name,
+            area: r.area,
+            address: r.address,
+            lat: r.lat,
+            lng: r.lng,
+            is_open: r.is_open,
+            avg_prep_mins: r.avg_prep_mins,
+            delivery_radius_km: Number((deliveryRadiusMeters / 1000).toFixed(2)),
+            distance_meters: distanceMeters,
+            _delivery_radius_meters: deliveryRadiusMeters,
+            verified_dine_in: true as const,
+            menu_item_count: agg?.availCount ?? 0,
+            min_price_paise: agg?.minPricePaise ?? null,
+            is_pure_veg: agg ? agg.totalCount > 0 && agg.allVeg : false,
+            categories: agg ? [...agg.categories].sort() : [],
+            dish_names: agg ? agg.dishNames : [],
+          };
+        })
+        .filter((r) => r.distance_meters <= r._delivery_radius_meters)
+        .map(({ _delivery_radius_meters: _ignored, ...rest }) => {
+          void _ignored;
+          return rest;
+        })
+    : [];
 
   const sortedRestaurants = sortRestaurantsOpenFirst(restaurants, "nearest");
 

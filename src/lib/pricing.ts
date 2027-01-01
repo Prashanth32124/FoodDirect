@@ -4,6 +4,14 @@ import { haversineDistanceMeters } from "@/lib/geo";
 import { computeGst5Paise } from "@/lib/gst";
 import { assertPositiveInt } from "@/lib/money";
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  DEFAULT_SERVICE_CENTER_LAT,
+  DEFAULT_SERVICE_CENTER_LNG,
+  DEFAULT_SERVICE_RADIUS_KM,
+  resolveRestaurantDeliveryRadiusMeters,
+  SERVICE_ZONE_CITY,
+  type ServiceZoneConfig,
+} from "@/lib/service-zone";
 import type { MenuItemRow, RestaurantRow } from "@/types/database";
 
 export const BASE_DELIVERY_FEE_PAISE = 2500; // ₹25.00 up to 2000m
@@ -86,28 +94,35 @@ export class PricingError extends Error {
   }
 }
 
-export interface PilotConfig {
-  centerLat: number;
-  centerLng: number;
-  radiusKm: number;
-  maxRadiusMeters: number;
-}
+export type PilotConfig = ServiceZoneConfig;
 
 export function getPilotConfig(): PilotConfig {
-  const centerLat = Number(process.env.PILOT_CENTER_LAT ?? "16.4971");
-  const centerLng = Number(process.env.PILOT_CENTER_LNG ?? "80.6560");
-  const radiusKm = Number(process.env.PILOT_RADIUS_KM ?? "2.5");
+  const rawLat =
+    process.env.SERVICE_CENTER_LAT?.trim() ||
+    process.env.PILOT_CENTER_LAT?.trim();
+  const rawLng =
+    process.env.SERVICE_CENTER_LNG?.trim() ||
+    process.env.PILOT_CENTER_LNG?.trim();
+  const rawRadius =
+    process.env.SERVICE_RADIUS_KM?.trim() ||
+    process.env.PILOT_RADIUS_KM?.trim();
+
+  const centerLat = rawLat ? Number(rawLat) : DEFAULT_SERVICE_CENTER_LAT;
+  const centerLng = rawLng ? Number(rawLng) : DEFAULT_SERVICE_CENTER_LNG;
+  const radiusKm = rawRadius ? Number(rawRadius) : DEFAULT_SERVICE_RADIUS_KM;
 
   const safeLat =
     Number.isFinite(centerLat) && centerLat >= -90 && centerLat <= 90
       ? centerLat
-      : 16.4971;
+      : DEFAULT_SERVICE_CENTER_LAT;
   const safeLng =
     Number.isFinite(centerLng) && centerLng >= -180 && centerLng <= 180
       ? centerLng
-      : 80.656;
+      : DEFAULT_SERVICE_CENTER_LNG;
   const safeRadiusKm =
-    Number.isFinite(radiusKm) && radiusKm > 0 ? radiusKm : 2.5;
+    Number.isFinite(radiusKm) && radiusKm > 0
+      ? radiusKm
+      : DEFAULT_SERVICE_RADIUS_KM;
 
   return {
     centerLat: safeLat,
@@ -286,7 +301,7 @@ export async function buildAuthoritativeQuote(
 
   const { data: restaurantData, error: restError } = await admin
     .from("restaurants")
-    .select("id, name, area, lat, lng, is_open, avg_prep_mins")
+    .select("id, name, area, lat, lng, is_open, avg_prep_mins, delivery_radius_km")
     .eq("id", input.restaurantId)
     .maybeSingle();
 
@@ -296,7 +311,7 @@ export async function buildAuthoritativeQuote(
 
   const restaurant = restaurantData as Pick<
     RestaurantRow,
-    "id" | "name" | "area" | "lat" | "lng" | "is_open" | "avg_prep_mins"
+    "id" | "name" | "area" | "lat" | "lng" | "is_open" | "avg_prep_mins" | "delivery_radius_km"
   > | null;
 
   if (!restaurant) {
@@ -315,7 +330,7 @@ export async function buildAuthoritativeQuote(
     );
   }
 
-  // Straight-line Haversine geofence check (Tweak #1)
+  // Straight-line Haversine geofence check against city service zone
   const distanceFromPilotCenter = haversineDistanceMeters(
     pilot.centerLat,
     pilot.centerLng,
@@ -326,21 +341,26 @@ export async function buildAuthoritativeQuote(
     throw new PricingError(
       400,
       "OUT_OF_PILOT_ZONE",
-      `Delivery location is outside the ${pilot.radiusKm} km Vijayawada pilot zone.`
+      `Delivery location is outside the ${pilot.radiusKm} km ${SERVICE_ZONE_CITY} service zone.`
     );
   }
 
+  const restaurantMaxMeters = resolveRestaurantDeliveryRadiusMeters(
+    restaurant.delivery_radius_km,
+    pilot.maxRadiusMeters
+  );
+  const restaurantRadiusKm = Number((restaurantMaxMeters / 1000).toFixed(2));
   const straightDistanceFromRestaurant = haversineDistanceMeters(
     restaurant.lat,
     restaurant.lng,
     input.deliveryLat,
     input.deliveryLng
   );
-  if (straightDistanceFromRestaurant > pilot.maxRadiusMeters) {
+  if (straightDistanceFromRestaurant > restaurantMaxMeters) {
     throw new PricingError(
       400,
       "OUT_OF_DELIVERY_RANGE",
-      `Delivery address is beyond ${pilot.radiusKm} km from ${restaurant.name}.`
+      `Delivery address is beyond ${restaurantRadiusKm} km from ${restaurant.name}.`
     );
   }
 

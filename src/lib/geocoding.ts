@@ -46,9 +46,9 @@ const NOMINATIM_HEADERS = {
 };
 
 const MAX_SUGGESTIONS = 6;
-// ~2.5 km viewbox bias around user's pin
-const VIEWBOX_LAT_DELTA = 0.025;
-const VIEWBOX_LNG_DELTA = 0.025;
+// ~15 km viewbox bias covering all of Vijayawada around user's pin
+const VIEWBOX_LAT_DELTA = 0.135;
+const VIEWBOX_LNG_DELTA = 0.135;
 
 const GENERIC_ROAD_NAMES = new Set([
   "road",
@@ -569,7 +569,7 @@ class GoogleMapsGeocodingProvider implements GeocodingProvider {
         locationBias: {
           circle: {
             center: { latitude: input.lat, longitude: input.lng },
-            radius: 5000,
+            radius: 15000,
           },
         },
       }),

@@ -202,6 +202,7 @@ export interface RestaurantRow {
   pg_beneficiary_id: string | null;
   is_open: boolean;
   avg_prep_mins: number;
+  delivery_radius_km?: number | string | null;
   created_at: string;
 }
 
