@@ -4700,11 +4700,16 @@ export function CustomerWebApp({
                               {formatINR(quote.food_subtotal_paise)}
                             </span>
                           </div>
-                          <div className="flex justify-between">
-                            <span className="text-[#686B78]">Delivery Fee</span>
-                            <span className="font-bold text-[#111827] tabular-nums">
-                              {formatINR(quote.delivery_fee_paise)}
-                            </span>
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between">
+                              <span className="text-[#686B78]">Delivery Fee</span>
+                              <span className="font-bold text-[#111827] tabular-nums">
+                                {formatINR(quote.delivery_fee_paise)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-medium text-[#686B78]">
+                              ₹30 up to 7 km &bull; ₹70 beyond 7 km (+5% GST)
+                            </p>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-[#686B78]">Platform Fee</span>

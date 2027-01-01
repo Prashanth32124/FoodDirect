@@ -14,10 +14,9 @@ import {
 } from "@/lib/service-zone";
 import type { MenuItemRow, RestaurantRow } from "@/types/database";
 
-export const BASE_DELIVERY_FEE_PAISE = 2500; // ₹25.00 up to 2000m
-export const BASE_DELIVERY_DISTANCE_METERS = 2000;
-export const EXTRA_DISTANCE_STEP_METERS = 500;
-export const EXTRA_DISTANCE_STEP_FEE_PAISE = 600; // +₹6.00 per started 500m (₹12/km)
+export const DELIVERY_TIER_1_MAX_METERS = 7000; // Up to 7.0 km road distance
+export const DELIVERY_TIER_1_FEE_PAISE = 3000; // ₹30.00 flat base (excl. 5% GST)
+export const DELIVERY_TIER_2_FEE_PAISE = 7000; // ₹70.00 flat base beyond 7.0 km (excl. 5% GST)
 export const PLATFORM_FEE_PAISE = 0; // Default ₹0.00 handling fee (configurable via PLATFORM_FEE_PAISE env var)
 
 /**
@@ -133,9 +132,9 @@ export function getPilotConfig(): PilotConfig {
 }
 
 /**
- * Pure integer-paise delivery fee calculation:
- * - Up to 2,000m: ₹25.00 (2500 paise)
- * - Above 2,000m: +₹6.00 (600 paise) per additional 500m started (₹12.00/km)
+ * Pure integer-paise Ownly-style two-tier flat delivery fee calculation (excl. 5% GST):
+ * - Tier 1 (up to 7,000m road distance): ₹30.00 (3000 paise)
+ * - Tier 2 (above 7,000m road distance): ₹70.00 (7000 paise)
  */
 export function calculateDeliveryFeePaise(distanceMeters: number): number {
   if (
@@ -148,16 +147,9 @@ export function calculateDeliveryFeePaise(distanceMeters: number): number {
     );
   }
 
-  if (distanceMeters <= BASE_DELIVERY_DISTANCE_METERS) {
-    return BASE_DELIVERY_FEE_PAISE;
-  }
-
-  const extraMeters = distanceMeters - BASE_DELIVERY_DISTANCE_METERS;
-  const extraSteps = Math.floor(
-    (extraMeters + EXTRA_DISTANCE_STEP_METERS - 1) / EXTRA_DISTANCE_STEP_METERS
-  );
-
-  return BASE_DELIVERY_FEE_PAISE + extraSteps * EXTRA_DISTANCE_STEP_FEE_PAISE;
+  return distanceMeters <= DELIVERY_TIER_1_MAX_METERS
+    ? DELIVERY_TIER_1_FEE_PAISE
+    : DELIVERY_TIER_2_FEE_PAISE;
 }
 
 /**

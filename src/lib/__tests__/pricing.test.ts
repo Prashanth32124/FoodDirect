@@ -6,9 +6,13 @@ import {
   splitCgstSgstPaise,
 } from "@/lib/gst";
 import { buildTaxInvoice } from "@/lib/orders/tax-invoice";
+import { computeOrderSettlementSplit } from "@/lib/payments/payu-split";
 import {
   calculateDeliveryFeePaise,
   computeRoadDistanceMeters,
+  DELIVERY_TIER_1_FEE_PAISE,
+  DELIVERY_TIER_1_MAX_METERS,
+  DELIVERY_TIER_2_FEE_PAISE,
   getPilotConfig,
   getPlatformFeePaise,
   PLATFORM_FEE_PAISE,
@@ -40,22 +44,20 @@ describe("pricing helpers", () => {
     expect(getPlatformFeePaise()).toBe(0);
   });
 
-  it("calculates exact integer-paise delivery fee tiers", () => {
-    expect(calculateDeliveryFeePaise(0)).toBe(2500);
-    expect(calculateDeliveryFeePaise(1500)).toBe(2500);
-    expect(calculateDeliveryFeePaise(2000)).toBe(2500);
-    expect(calculateDeliveryFeePaise(2001)).toBe(3100);
-    expect(calculateDeliveryFeePaise(2500)).toBe(3100);
-    expect(calculateDeliveryFeePaise(2501)).toBe(3700);
-    expect(calculateDeliveryFeePaise(3200)).toBe(4300);
+  it("calculates exact Ownly-style two-tier flat delivery fees + 5% GST", () => {
+    expect(DELIVERY_TIER_1_MAX_METERS).toBe(7000);
+    expect(DELIVERY_TIER_1_FEE_PAISE).toBe(3000);
+    expect(DELIVERY_TIER_2_FEE_PAISE).toBe(7000);
 
-    // Explicit tiers: ₹25.00 up to 2.0 km + ₹6.00 per started 500 m (₹12/km) + 5% GST
     const tiers = [
-      { meters: 2000, base: 2500, gst: 125, total: 2625 },
-      { meters: 3000, base: 3700, gst: 185, total: 3885 },
-      { meters: 5000, base: 6100, gst: 305, total: 6405 },
-      { meters: 10000, base: 12100, gst: 605, total: 12705 },
-      { meters: 15000, base: 18100, gst: 905, total: 19005 },
+      { meters: 0, base: 3000, gst: 150, total: 3150 },
+      { meters: 1000, base: 3000, gst: 150, total: 3150 },
+      { meters: 2000, base: 3000, gst: 150, total: 3150 },
+      { meters: 5000, base: 3000, gst: 150, total: 3150 },
+      { meters: 7000, base: 3000, gst: 150, total: 3150 },
+      { meters: 7001, base: 7000, gst: 350, total: 7350 },
+      { meters: 10000, base: 7000, gst: 350, total: 7350 },
+      { meters: 15000, base: 7000, gst: 350, total: 7350 },
     ];
     for (const tier of tiers) {
       const base = calculateDeliveryFeePaise(tier.meters);
@@ -64,6 +66,33 @@ describe("pricing helpers", () => {
       expect(gst).toBe(tier.gst);
       expect(base + gst).toBe(tier.total);
     }
+
+    // Driver earnings = 100% of delivery base (excl. GST) + 100% of tip_paise
+    const tier1Split = computeOrderSettlementSplit({
+      food_base_paise: 10000,
+      food_subtotal_paise: 10500,
+      delivery_base_paise: calculateDeliveryFeePaise(5000),
+      delivery_fee_paise: computeGstInclusivePaise(calculateDeliveryFeePaise(5000)),
+      platform_fee_paise: 0,
+      tip_paise: 2000,
+      total_paise: 10500 + 3150 + 2000,
+    });
+    expect(tier1Split.driver_delivery_paise).toBe(3000);
+    expect(tier1Split.driver_tip_paise).toBe(2000);
+    expect(tier1Split.driver_delivery_paise + tier1Split.driver_tip_paise).toBe(5000);
+
+    const tier2Split = computeOrderSettlementSplit({
+      food_base_paise: 10000,
+      food_subtotal_paise: 10500,
+      delivery_base_paise: calculateDeliveryFeePaise(10000),
+      delivery_fee_paise: computeGstInclusivePaise(calculateDeliveryFeePaise(10000)),
+      platform_fee_paise: 0,
+      tip_paise: 3000,
+      total_paise: 10500 + 7350 + 3000,
+    });
+    expect(tier2Split.driver_delivery_paise).toBe(7000);
+    expect(tier2Split.driver_tip_paise).toBe(3000);
+    expect(tier2Split.driver_delivery_paise + tier2Split.driver_tip_paise).toBe(10000);
   });
 
   it("rejects negative and floating-point distances", () => {
@@ -235,11 +264,13 @@ describe("pricing helpers", () => {
     expect(outside.maxMeters).toBe(200);
     expect(outside.blocked).toBe(true);
 
-    // Fee formula: ₹25.00 up to 2.0 km + ₹6.00 per started 500 m (₹12/km) + 5% GST
-    expect(calculateDeliveryFeePaise(2000)).toBe(2500);
-    expect(calculateDeliveryFeePaise(2500)).toBe(3100);
-    expect(calculateDeliveryFeePaise(5000)).toBe(6100);
-    expect(computeGst5Paise(calculateDeliveryFeePaise(5000))).toBe(305);
-    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(5000))).toBe(6405);
+    // Two-tier flat fee formula: ₹30.00 up to 7.0 km, ₹70.00 beyond 7.0 km (+5% GST)
+    expect(calculateDeliveryFeePaise(2000)).toBe(3000);
+    expect(calculateDeliveryFeePaise(7000)).toBe(3000);
+    expect(calculateDeliveryFeePaise(7001)).toBe(7000);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(7000))).toBe(150);
+    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(7000))).toBe(3150);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(10000))).toBe(350);
+    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(10000))).toBe(7350);
   });
 });
