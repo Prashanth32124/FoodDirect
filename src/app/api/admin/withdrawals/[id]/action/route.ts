@@ -4,7 +4,11 @@ import { authErrorResponse, requireRole } from "@/lib/auth";
 import { initiatePayuRefund } from "@/lib/payments/payu";
 import { syncWithdrawalWithPayuStatus } from "@/lib/payments/payu-refund-sync";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { captureWalletHoldAtomic, releaseWalletHoldAtomic } from "@/lib/wallet";
+import {
+  captureWalletHoldAtomic,
+  creditWalletAtomic,
+  releaseWalletHoldAtomic,
+} from "@/lib/wallet";
 import {
   sanitizeWithdrawalForUser,
   type RawWithdrawalRow,
@@ -271,25 +275,34 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
-      const debitRow = await captureWalletHoldAtomic({
-        userId: existing.user_id,
-        amountPaise: existing.amount_paise,
-        orderId: existing.source_order_id ?? null,
-        note: `Withdrawal paid (UTR: ${utr})`,
-        idempotencyKey: `wd_debit_${existing.id}`,
-      });
+      const alreadyCaptured = Boolean(
+        existing.hold_already_captured || existing.settlement_ledger_entry_id
+      );
 
-      const { data: finalRow } = await admin
-        .from("withdrawal_requests")
-        .update({ settlement_ledger_entry_id: debitRow.id })
-        .eq("id", existing.id)
-        .select("*")
-        .single();
+      let finalRow = locked;
+      if (!alreadyCaptured) {
+        const debitRow = await captureWalletHoldAtomic({
+          userId: existing.user_id,
+          amountPaise: existing.amount_paise,
+          orderId: existing.source_order_id ?? null,
+          note: `Withdrawal paid (UTR: ${utr})`,
+          idempotencyKey: `wd_debit_${existing.id}`,
+        });
+
+        const { data: updatedRow } = await admin
+          .from("withdrawal_requests")
+          .update({
+            settlement_ledger_entry_id: debitRow.id,
+            hold_already_captured: true,
+          })
+          .eq("id", existing.id)
+          .select("*")
+          .single();
+        if (updatedRow) finalRow = updatedRow;
+      }
 
       return NextResponse.json({
-        withdrawal: sanitizeWithdrawalForUser(
-          (finalRow ?? locked) as RawWithdrawalRow
-        ),
+        withdrawal: sanitizeWithdrawalForUser(finalRow as RawWithdrawalRow),
       });
     }
 
@@ -339,17 +352,29 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    const releaseRow = await releaseWalletHoldAtomic({
-      userId: existing.user_id,
-      amountPaise: existing.amount_paise,
-      orderId: existing.source_order_id ?? null,
-      note: `Withdrawal rejected: ${note}`,
-      idempotencyKey: `wd_release_${existing.id}`,
-    });
+    const alreadyCaptured = Boolean(
+      existing.hold_already_captured || existing.settlement_ledger_entry_id
+    );
+    const settlementRow = alreadyCaptured
+      ? await creditWalletAtomic({
+          userId: existing.user_id,
+          amountPaise: existing.amount_paise,
+          entryType: "CREDIT",
+          orderId: existing.source_order_id ?? null,
+          note: `Refund credits returned after failed PayU refund: ${note}`,
+          idempotencyKey: `wd_refund_back_${existing.id}`,
+        })
+      : await releaseWalletHoldAtomic({
+          userId: existing.user_id,
+          amountPaise: existing.amount_paise,
+          orderId: existing.source_order_id ?? null,
+          note: `Withdrawal rejected: ${note}`,
+          idempotencyKey: `wd_release_${existing.id}`,
+        });
 
     const { data: finalRow } = await admin
       .from("withdrawal_requests")
-      .update({ settlement_ledger_entry_id: releaseRow.id })
+      .update({ settlement_ledger_entry_id: settlementRow.id })
       .eq("id", existing.id)
       .select("*")
       .single();

@@ -5,8 +5,10 @@ import { POST as cancelWithdrawal } from "@/app/api/wallet/withdrawals/[id]/canc
 import { POST as createWithdrawal } from "@/app/api/wallet/withdrawals/route";
 import { POST as payuWebhook } from "@/app/api/webhooks/payu/route";
 import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
+import { formatLedgerEntryPresentation } from "@/lib/order-display-helpers";
 import { generatePayuCommandHash, initiatePayuRefund } from "@/lib/payments/payu";
 import { resetRateLimitStore } from "@/lib/rate-limit";
+import { resolveRefundStepperState } from "@/lib/withdrawals";
 
 const TEST_KEY = "TESTMERCHKEY";
 const TEST_SALT = "TESTMERCHSALT123456";
@@ -649,5 +651,85 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
     expect(db.withdrawal_requests.get(wdFailId)?.status).toBe("PAID");
     expect(db.withdrawal_requests.get(wdFailId)?.utr_or_ref).toBe("UTR777888999");
     expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
+  });
+
+  it("never double-debits when hold_already_captured is true and resolves stepper/ledger states accurately", async () => {
+    const wdCapturedId = "99999999-9999-4999-8999-999999990002";
+    db.wallet_accounts.get(CUSTOMER.id)!.cached_balance_paise = 0;
+    db.wallet_accounts.get(CUSTOMER.id)!.held_balance_paise = 0;
+    const ledgerCountBefore = db.wallet_ledger.size;
+    db.withdrawal_requests.set(wdCapturedId, {
+      id: wdCapturedId,
+      user_id: CUSTOMER.id,
+      role_context: "customer",
+      request_type: "order_source_refund",
+      amount_paise: 6195,
+      source_order_id: CANCELLED_ORDER_ID,
+      payout_method: "original_source",
+      status: "PROCESSING_PAYU",
+      payu_request_id: "24285949262",
+      utr_or_ref: "24285949262",
+      hold_already_captured: true,
+      idempotency_key: `wd_${wdCapturedId}`,
+    });
+
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          transaction_details: {
+            "24285949262": { status: "success", bank_arn: "ARN24285949262" },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const res = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdCapturedId}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "refresh_payu_status" }),
+        }
+      ),
+      { params: Promise.resolve({ id: wdCapturedId }) }
+    );
+    expect(res.status).toBe(200);
+    expect(db.withdrawal_requests.get(wdCapturedId)?.status).toBe("PAID");
+    expect(db.withdrawal_requests.get(wdCapturedId)?.utr_or_ref).toBe("ARN24285949262");
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
+    expect(db.wallet_ledger.size).toBe(ledgerCountBefore);
+
+    // Stepper state coverage
+    expect(resolveRefundStepperState({ status: "PENDING" }).activeStep).toBe(3);
+    expect(resolveRefundStepperState({ status: "PROCESSING_PAYU", payuRequestId: "24285949262" }).steps[2]?.state).toBe("active");
+    expect(resolveRefundStepperState({ status: "PAID", utrOrRef: "ARN1" }).activeStep).toBe(4);
+    expect(resolveRefundStepperState({ status: "PAID", utrOrRef: "ARN1" }).steps[3]?.state).toBe("done");
+    expect(resolveRefundStepperState({ status: "FAILED" }).branch).toBe("failed");
+    expect(resolveRefundStepperState({ status: "CANCELLED" }).branch).toBe("cancelled");
+    expect(resolveRefundStepperState({ status: "REJECTED" }).branch).toBe("cancelled");
+
+    // Ledger presentation coverage
+    const procPres = formatLedgerEntryPresentation({
+      entryType: "DEBIT",
+      note: "PayU source refund completed (24285949262)",
+      idempotencyKey: `wd_debit_${wdCapturedId}`,
+      withdrawalStatus: "PROCESSING_PAYU",
+      payuRequestId: "24285949262",
+    });
+    expect(procPres.label).toBe("Sent to PayU");
+    expect(procPres.displayNote).toBe("PayU source refund initiated (Ref: 24285949262)");
+
+    const paidPres = formatLedgerEntryPresentation({
+      entryType: "DEBIT",
+      note: "PayU source refund confirmed (ARN24285949262)",
+      idempotencyKey: `wd_debit_${wdCapturedId}`,
+      withdrawalStatus: "PAID",
+      payuRequestId: "24285949262",
+    });
+    expect(paidPres.label).toBe("Refunded");
   });
 });

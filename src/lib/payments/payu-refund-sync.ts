@@ -166,27 +166,61 @@ export async function syncWithdrawalWithPayuStatus(params: {
       };
     }
 
-    const debitRow = await captureWalletHoldAtomic({
-      userId: existing.user_id,
-      amountPaise: existing.amount_paise,
-      orderId: existing.source_order_id ?? null,
-      note: `PayU source refund confirmed (${finalRef})`,
-      idempotencyKey: `wd_debit_${existing.id}`,
-    });
+    // Belt-and-suspenders double-debit guard: NEVER call captureWalletHoldAtomic if the
+    // hold was already captured by an earlier flow (e.g. FD-FPGKRU / 24285949262).
+    const debitKey = `wd_debit_${existing.id}`;
+    let alreadyCaptured = Boolean(
+      existing.hold_already_captured || existing.settlement_ledger_entry_id
+    );
+    if (!alreadyCaptured) {
+      try {
+        const { data: existingDebit } = await admin
+          .from("wallet_ledger")
+          .select("id")
+          .eq("idempotency_key", debitKey)
+          .maybeSingle();
+        if (existingDebit?.id) {
+          alreadyCaptured = true;
+        }
+      } catch {
+        // Proceed cleanly to atomic RPC which is also idempotent by key
+      }
+    }
 
-    const { data: finalRow } = await admin
-      .from("withdrawal_requests")
-      .update({ settlement_ledger_entry_id: debitRow.id })
-      .eq("id", existing.id)
-      .select("*")
-      .single();
+    let finalRow = locked;
+    if (!alreadyCaptured) {
+      const debitRow = await captureWalletHoldAtomic({
+        userId: existing.user_id,
+        amountPaise: existing.amount_paise,
+        orderId: existing.source_order_id ?? null,
+        note: `PayU source refund confirmed (${finalRef})`,
+        idempotencyKey: debitKey,
+      });
+
+      const { data: updatedRow } = await admin
+        .from("withdrawal_requests")
+        .update({
+          settlement_ledger_entry_id: debitRow.id,
+          hold_already_captured: true,
+        })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      if (updatedRow) finalRow = updatedRow;
+    } else if (!existing.hold_already_captured) {
+      const { data: markedRow } = await admin
+        .from("withdrawal_requests")
+        .update({ hold_already_captured: true })
+        .eq("id", existing.id)
+        .select("*")
+        .maybeSingle();
+      if (markedRow) finalRow = markedRow;
+    }
 
     return {
       ok: true,
       status: 200,
-      withdrawal: sanitizeWithdrawalForUser(
-        (finalRow ?? locked) as RawWithdrawalRow
-      ),
+      withdrawal: sanitizeWithdrawalForUser(finalRow as RawWithdrawalRow),
       payu_status: payuStatus,
       message: `Refund confirmed by PayU (Ref: ${finalRef}).`,
     };

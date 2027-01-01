@@ -90,6 +90,9 @@ export async function POST(request: Request) {
         kind: "refund_webhook",
         request_id: refundRequestId,
         withdrawal_status: syncRes.withdrawal?.status ?? null,
+        payu_raw_status: syncRes.payu_status?.raw_status ?? null,
+        payu_refund_status: syncRes.payu_status?.refund_status ?? null,
+        best_ref: syncRes.payu_status?.best_ref ?? null,
         idempotent: Boolean(syncRes.idempotent),
       },
       { status: 200 }

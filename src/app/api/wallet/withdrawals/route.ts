@@ -103,8 +103,49 @@ export async function GET(request: Request) {
         created_at: o.created_at,
       }));
 
+    const sourceOrderIds = [
+      ...new Set(
+        rawRows
+          .map((r) => r.source_order_id)
+          .filter((id): id is string => Boolean(id))
+      ),
+    ];
+    const orderCodeMap = new Map<string, string>();
+    for (const o of (cancelledOrdersRes.data ?? []) as Array<{
+      id: string;
+      order_code: string;
+    }>) {
+      orderCodeMap.set(o.id, o.order_code);
+    }
+
+    const creditIssuedMap = new Map<string, string>();
+    if (sourceOrderIds.length > 0) {
+      const { data: creditRows } = await admin
+        .from("wallet_ledger")
+        .select("order_id, created_at")
+        .eq("entry_type", "CREDIT")
+        .in("order_id", sourceOrderIds)
+        .order("created_at", { ascending: true });
+      for (const c of (creditRows ?? []) as Array<{
+        order_id: string | null;
+        created_at: string;
+      }>) {
+        if (c.order_id && !creditIssuedMap.has(c.order_id)) {
+          creditIssuedMap.set(c.order_id, c.created_at);
+        }
+      }
+    }
+
     return NextResponse.json({
-      withdrawals: rawRows.map(sanitizeWithdrawalForUser),
+      withdrawals: rawRows.map((row) => ({
+        ...sanitizeWithdrawalForUser(row),
+        credit_issued_at: row.source_order_id
+          ? creditIssuedMap.get(row.source_order_id) ?? null
+          : null,
+        source_order_code: row.source_order_id
+          ? orderCodeMap.get(row.source_order_id) ?? null
+          : null,
+      })),
       min_driver_payout_paise: MIN_DRIVER_PAYOUT_PAISE,
       min_source_refund_paise: MIN_SOURCE_REFUND_PAISE,
       can_withdraw_driver_earnings: canWithdrawDriverEarnings,

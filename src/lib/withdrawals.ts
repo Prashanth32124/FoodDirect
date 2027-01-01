@@ -45,6 +45,7 @@ export interface RawWithdrawalRow {
   idempotency_key: string;
   hold_ledger_entry_id: string | null;
   settlement_ledger_entry_id: string | null;
+  hold_already_captured?: boolean;
   created_at: string;
   updated_at: string;
   processed_at: string | null;
@@ -67,6 +68,9 @@ export interface SanitizedWithdrawalRow {
   utr_or_ref: string | null;
   payu_request_id: string | null;
   admin_note: string | null;
+  hold_already_captured?: boolean;
+  credit_issued_at?: string | null;
+  source_order_code?: string | null;
   created_at: string;
   updated_at: string;
   processed_at: string | null;
@@ -107,6 +111,7 @@ export function sanitizeWithdrawalForUser(
     utr_or_ref: row.utr_or_ref,
     payu_request_id: row.payu_request_id ?? null,
     admin_note: row.admin_note,
+    hold_already_captured: Boolean(row.hold_already_captured),
     created_at: row.created_at,
     updated_at: row.updated_at,
     processed_at: row.processed_at,
@@ -148,4 +153,136 @@ export function formatWithdrawalTypeLabel(type: WithdrawalRequestType): string {
     default:
       return type;
   }
+}
+
+export type RefundStepState = "done" | "active" | "failed" | "cancelled" | "pending";
+
+export interface RefundStepperStep {
+  step: 1 | 2 | 3 | 4;
+  title: string;
+  state: RefundStepState;
+  subtitle?: string | null;
+  timestamp?: string | null;
+  badgeRefLabel?: string | null;
+  badgeRefValue?: string | null;
+  payuNote?: string | null;
+}
+
+export interface RefundStepperState {
+  branch: "normal" | "failed" | "cancelled";
+  activeStep: 1 | 2 | 3 | 4;
+  steps: RefundStepperStep[];
+}
+
+export function resolveRefundStepperState(params: {
+  status: WithdrawalStatus;
+  creditIssuedAt?: string | null;
+  requestedAt?: string | null;
+  processedAt?: string | null;
+  payuRequestId?: string | null;
+  utrOrRef?: string | null;
+  adminNote?: string | null;
+}): RefundStepperState {
+  const { status, creditIssuedAt, requestedAt, processedAt, payuRequestId, utrOrRef, adminNote } =
+    params;
+
+  const isFailed = status === "FAILED";
+  const isCancelledOrRejected = status === "CANCELLED" || status === "REJECTED";
+  const isPaid = status === "PAID";
+  const isProcessingPayu = status === "PROCESSING_PAYU";
+
+  const step3: RefundStepperStep = isPaid
+    ? {
+        step: 3,
+        title: "Processing at PayU / Bank",
+        state: "done",
+        subtitle: "Processed and confirmed by PayU.",
+        badgeRefLabel: payuRequestId ? "PayU Request ID" : null,
+        badgeRefValue: payuRequestId ?? null,
+      }
+    : isProcessingPayu
+      ? {
+          step: 3,
+          title: "Processing at PayU / Bank",
+          state: "active",
+          subtitle: "Usually takes 5–7 business days (Mon–Fri) to reach your bank/UPI.",
+          badgeRefLabel: payuRequestId ? "PayU Request ID" : null,
+          badgeRefValue: payuRequestId ?? null,
+          payuNote: adminNote ?? null,
+          timestamp: processedAt ?? null,
+        }
+      : isFailed
+        ? {
+            step: 3,
+            title: "Processing at PayU / Bank",
+            state: "failed",
+            subtitle: "Retry PayU Refund or Credits will be returned.",
+            badgeRefLabel: payuRequestId ? "PayU Request ID" : null,
+            badgeRefValue: payuRequestId ?? null,
+            payuNote: adminNote ?? null,
+            timestamp: processedAt ?? null,
+          }
+        : isCancelledOrRejected
+          ? {
+              step: 3,
+              title: "Processing at PayU / Bank",
+              state: "cancelled",
+              subtitle:
+                status === "CANCELLED"
+                  ? "Request cancelled — credits returned to Food Direct Wallet."
+                  : "Request rejected — credits returned to Food Direct Wallet.",
+              payuNote: adminNote ?? null,
+              timestamp: processedAt ?? null,
+            }
+          : {
+              step: 3,
+              title: "Processing at PayU / Bank",
+              state: "active",
+              subtitle: "Queued for review before initiating refund with PayU.",
+            };
+
+  const finalRef =
+    utrOrRef && utrOrRef !== payuRequestId
+      ? utrOrRef
+      : utrOrRef || payuRequestId || null;
+
+  const step4: RefundStepperStep = isPaid
+    ? {
+        step: 4,
+        title: "Credited to Bank / UPI",
+        state: "done",
+        subtitle: "Confirmed refunded to your original payment source.",
+        timestamp: processedAt ?? null,
+        badgeRefLabel: finalRef ? "Bank ARN / RRN / UTR" : null,
+        badgeRefValue: finalRef,
+      }
+    : {
+        step: 4,
+        title: "Credited to Bank / UPI",
+        state: "pending",
+        subtitle: "Waiting for bank confirmation.",
+      };
+
+  return {
+    branch: isFailed ? "failed" : isCancelledOrRejected ? "cancelled" : "normal",
+    activeStep: isPaid ? 4 : 3,
+    steps: [
+      {
+        step: 1,
+        title: "Refund Credit Issued",
+        state: "done",
+        subtitle: "Cancellation credit added to your Food Direct Wallet.",
+        timestamp: creditIssuedAt ?? null,
+      },
+      {
+        step: 2,
+        title: "Source Refund Requested",
+        state: "done",
+        subtitle: "Submitted to return funds to your original payment source.",
+        timestamp: requestedAt ?? null,
+      },
+      step3,
+      step4,
+    ],
+  };
 }

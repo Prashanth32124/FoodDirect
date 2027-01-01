@@ -100,7 +100,7 @@ import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
   buildReorderCartItems,
   formatCancelStageLabel,
-  formatLedgerEntryLabel,
+  formatLedgerEntryPresentation,
   formatLedgerSignedAmount,
   formatOrderStatusLabel,
   isActiveOrderStatus,
@@ -350,6 +350,10 @@ interface WalletPayload {
     amount_paise: number;
     balance_after_paise: number;
     note: string | null;
+    idempotency_key?: string | null;
+    withdrawal_status?: string | null;
+    withdrawal_type?: string | null;
+    payu_request_id?: string | null;
     created_at: string;
   }>;
 }
@@ -4135,8 +4139,10 @@ export function CustomerWebApp({
                     <p className="mt-1 text-[12px] leading-relaxed text-[#686B78]">
                       Orders are paid directly per order via UPI, card, or net
                       banking. Whenever an order is cancelled or an item is out
-                      of stock, eligible refunds appear here automatically
-                      (non-withdrawable) and apply toward your next order.
+                      of stock, eligible refunds appear here automatically. Spend
+                      them immediately on your next order, or request a refund
+                      back to your original payment source for eligible online
+                      orders (usually 5–7 business days via PayU).
                     </p>
                   </div>
                 )}
@@ -4173,6 +4179,13 @@ export function CustomerWebApp({
                           entry.amount_paise,
                           formatINR
                         );
+                        const presentation = formatLedgerEntryPresentation({
+                          entryType: entry.entry_type,
+                          note: entry.note,
+                          idempotencyKey: entry.idempotency_key,
+                          withdrawalStatus: entry.withdrawal_status,
+                          payuRequestId: entry.payu_request_id,
+                        });
                         return (
                           <div
                             key={entry.id}
@@ -4182,15 +4195,17 @@ export function CustomerWebApp({
                               <div className="flex flex-wrap items-center gap-2">
                                 <span
                                   className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                                    signed.isDebit
-                                      ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
-                                      : ledgerPillClass(entry.entry_type)
+                                    presentation.tone === "amber"
+                                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                                      : presentation.tone === "muted"
+                                        ? "border-[#EAECEF] bg-[#F4F5F7] text-[#686B78]"
+                                        : ledgerPillClass(entry.entry_type)
                                   }`}
                                 >
-                                  {formatLedgerEntryLabel(entry.entry_type)}
+                                  {presentation.label}
                                 </span>
                                 <span className="truncate font-semibold text-[#111827]">
-                                  {entry.note ?? "Credit transaction"}
+                                  {presentation.displayNote}
                                 </span>
                               </div>
                               <p className="text-[11px] text-[#686B78]">

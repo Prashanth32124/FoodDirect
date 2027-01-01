@@ -34,7 +34,7 @@ export async function GET(request: Request) {
       ),
     ];
 
-    const [usersRes, ordersRes] = await Promise.all([
+    const [usersRes, ordersRes, creditRowsRes] = await Promise.all([
       userIds.length > 0
         ? admin
             .from("users")
@@ -47,7 +47,25 @@ export async function GET(request: Request) {
             .select("id, order_code, status, upi_paid_paise, pg_payment_id")
             .in("id", orderIds)
         : Promise.resolve({ data: [] }),
+      orderIds.length > 0
+        ? admin
+            .from("wallet_ledger")
+            .select("order_id, created_at")
+            .eq("entry_type", "CREDIT")
+            .in("order_id", orderIds)
+            .order("created_at", { ascending: true })
+        : Promise.resolve({ data: [] }),
     ]);
+
+    const creditIssuedMap = new Map<string, string>();
+    for (const c of (creditRowsRes.data ?? []) as Array<{
+      order_id: string | null;
+      created_at: string;
+    }>) {
+      if (c.order_id && !creditIssuedMap.has(c.order_id)) {
+        creditIssuedMap.set(c.order_id, c.created_at);
+      }
+    }
 
     const userMap = new Map<
       string,
@@ -85,6 +103,9 @@ export async function GET(request: Request) {
 
     const withdrawals = rawList.map((row) => ({
       ...sanitizeWithdrawalForUser(row),
+      credit_issued_at: row.source_order_id
+        ? creditIssuedMap.get(row.source_order_id) ?? null
+        : null,
       user: userMap.get(row.user_id) ?? null,
       source_order: row.source_order_id
         ? orderMap.get(row.source_order_id) ?? null

@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
+import { RefundProgressStepper } from "@/components/wallet/RefundProgressStepper";
 import { formatINR } from "@/lib/money";
 import {
   formatWithdrawalStatusLabel,
@@ -42,6 +43,7 @@ export function AdminWithdrawalsSection({
   const [selected, setSelected] = useState<AdminWithdrawalItem | null>(null);
   const [utr, setUtr] = useState("");
   const [note, setNote] = useState("");
+  const [manualUtrExpanded, setManualUtrExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshingPayuId, setRefreshingPayuId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(
@@ -141,6 +143,16 @@ export function AdminWithdrawalsSection({
         text: json.message ?? "PayU refund status refreshed.",
       });
       await load();
+      if (selected && selected.id === id) {
+        const latestRes = await fetch("/api/admin/withdrawals", { cache: "no-store" });
+        if (latestRes.ok) {
+          const latestJson = (await latestRes.json()) as {
+            withdrawals?: AdminWithdrawalItem[];
+          };
+          const updated = latestJson.withdrawals?.find((w) => w.id === id);
+          if (updated) setSelected(updated);
+        }
+      }
       onSettled?.();
     } finally {
       setRefreshingPayuId(null);
@@ -271,18 +283,32 @@ export function AdminWithdrawalsSection({
                       )}
                       {(row.status === "PENDING" ||
                         row.status === "APPROVED_PROCESSING" ||
-                        row.status === "FAILED") && (
+                        row.status === "PROCESSING_PAYU" ||
+                        row.status === "FAILED" ||
+                        (row.status === "PAID" &&
+                          row.request_type === "order_source_refund")) && (
                         <button
                           type="button"
                           onClick={() => {
                             setSelected(row);
                             setUtr("");
                             setNote("");
+                            setManualUtrExpanded(false);
                             setMsg(null);
                           }}
-                          className="rounded-lg bg-[#00A859] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
+                          className={`rounded-lg px-3 py-1.5 text-[11px] font-bold ${
+                            row.status === "PAID" || row.status === "PROCESSING_PAYU"
+                              ? "border border-[#EAECEF] bg-white text-[#111827] hover:bg-[#F4F5F7]"
+                              : "bg-[#00A859] text-white hover:bg-[#008F4C]"
+                          }`}
                         >
-                          {row.status === "FAILED" ? "Retry / Release" : "Process"}
+                          {row.status === "FAILED"
+                            ? "Retry / Release"
+                            : row.status === "PROCESSING_PAYU"
+                              ? "View / Refresh"
+                              : row.status === "PAID"
+                                ? "View"
+                                : "Process"}
                         </button>
                       )}
                     </div>
@@ -300,10 +326,11 @@ export function AdminWithdrawalsSection({
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
         >
-          <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5">
+          <div className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-5">
             <div className="flex items-center justify-between border-b border-[#EAECEF] pb-2">
               <h3 className="text-[15px] font-extrabold text-[#111827]">
-                Process {formatWithdrawalTypeLabel(selected.request_type)}
+                {selected.status === "PAID" ? "Refund Details — " : "Process "}
+                {formatWithdrawalTypeLabel(selected.request_type)}
               </h3>
               <button
                 type="button"
@@ -313,6 +340,18 @@ export function AdminWithdrawalsSection({
                 <X className="size-4" />
               </button>
             </div>
+
+            {selected.request_type === "order_source_refund" && (
+              <RefundProgressStepper
+                status={selected.status}
+                creditIssuedAt={selected.credit_issued_at}
+                requestedAt={selected.created_at}
+                processedAt={selected.processed_at}
+                payuRequestId={selected.payu_request_id}
+                utrOrRef={selected.utr_or_ref}
+                adminNote={selected.admin_note}
+              />
+            )}
 
             <div className="space-y-1.5 rounded-xl bg-[#F4F5F7] p-3 text-[12px]">
               <p className="font-extrabold text-[#111827]">
@@ -351,51 +390,144 @@ export function AdminWithdrawalsSection({
               )}
             </div>
 
-            <input
-              type="text"
-              placeholder="UTR / Reference Number (required for Mark Paid)"
-              value={utr}
-              onChange={(e) => setUtr(e.target.value)}
-              className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
-            />
-            <input
-              type="text"
-              placeholder="Admin note / rejection reason"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
-            />
+            {selected.request_type === "order_source_refund" ? (
+              <div className="space-y-2.5">
+                {(selected.status === "PROCESSING_PAYU" ||
+                  selected.status === "FAILED") && (
+                  <button
+                    type="button"
+                    disabled={refreshingPayuId === selected.id}
+                    onClick={() => void refreshPayuStatus(selected.id)}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-amber-400 bg-amber-50 text-[12px] font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`size-4 ${
+                        refreshingPayuId === selected.id ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>Refresh PayU Status</span>
+                  </button>
+                )}
 
-            <div className="space-y-2">
-              {selected.request_type === "order_source_refund" &&
-                selected.source_order?.pg_payment_id && (
+                {selected.status !== "PAID" &&
+                  selected.status !== "PROCESSING_PAYU" &&
+                  selected.source_order?.pg_payment_id && (
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runAction("approve_payu_refund")}
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[12px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                      >
+                        {busy && <Loader2 className="size-4 animate-spin" />}
+                        <span>
+                          {selected.status === "FAILED"
+                            ? "Retry PayU Source Refund"
+                            : "Trigger PayU Source Refund"}
+                        </span>
+                      </button>
+                      <p className="text-center text-[11px] text-[#686B78]">
+                        No UTR needed — PayU assigns a Request ID automatically.
+                      </p>
+                    </div>
+                  )}
+
+                {selected.status !== "PAID" && (
+                  <>
+                    <div className="rounded-xl border border-[#EAECEF] p-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setManualUtrExpanded((v) => !v)}
+                        className="flex w-full items-center justify-between text-left text-[11px] font-bold text-[#686B78] hover:text-[#111827]"
+                      >
+                        <span>
+                          Already refunded manually in PayU Dashboard? Record UTR
+                        </span>
+                        {manualUtrExpanded ? (
+                          <ChevronUp className="size-4 shrink-0" />
+                        ) : (
+                          <ChevronDown className="size-4 shrink-0" />
+                        )}
+                      </button>
+                      {manualUtrExpanded && (
+                        <div className="mt-2.5 space-y-2">
+                          <input
+                            type="text"
+                            placeholder="PayU / Bank Reference / UTR"
+                            value={utr}
+                            onChange={(e) => setUtr(e.target.value)}
+                            className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void runAction("mark_paid")}
+                            className="flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] text-[12px] font-extrabold text-white disabled:opacity-50"
+                          >
+                            <span>Mark Paid (Manual UTR)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {selected.status !== "PROCESSING_PAYU" && (
+                      <div className="space-y-2 border-t border-[#EAECEF] pt-2">
+                        <input
+                          type="text"
+                          placeholder="Rejection reason (required to reject)"
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runAction("reject")}
+                          className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+                        >
+                          <span>Reject &amp; Release Credits</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  placeholder="UTR / Reference Number (required for Mark Paid)"
+                  value={utr}
+                  onChange={(e) => setUtr(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+                />
+                <input
+                  type="text"
+                  placeholder="Admin note / rejection reason"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+                />
+                <div className="space-y-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void runAction("approve_payu_refund")}
-                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[12px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                    onClick={() => void runAction("mark_paid")}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] text-[12px] font-extrabold text-white disabled:opacity-50"
                   >
-                    {busy && <Loader2 className="size-4 animate-spin" />}
-                    <span>Trigger PayU Source Refund</span>
+                    <span>Mark Paid (Enter UTR)</span>
                   </button>
-                )}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void runAction("mark_paid")}
-                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] text-[12px] font-extrabold text-white disabled:opacity-50"
-              >
-                <span>Mark Paid (Enter UTR)</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void runAction("reject")}
-                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
-              >
-                <span>Reject &amp; Release Hold</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void runAction("reject")}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+                  >
+                    <span>Reject &amp; Release Hold</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

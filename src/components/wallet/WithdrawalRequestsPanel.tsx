@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowDownLeft, CheckCircle2, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { ArrowDownLeft, CheckCircle2, ChevronDown, ChevronUp, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { RefundProgressStepper } from "@/components/wallet/RefundProgressStepper";
 import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
   formatWithdrawalStatusLabel,
@@ -46,6 +47,7 @@ export function WithdrawalRequestsPanel({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [expandedSteppers, setExpandedSteppers] = useState<Record<string, boolean>>({});
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -385,58 +387,108 @@ export function WithdrawalRequestsPanel({
           <p className="text-[11px] font-bold tracking-wide text-[#686B78] uppercase">
             Request History
           </p>
-          {(data?.withdrawals ?? []).map((w) => (
-            <div
-              key={w.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-white p-3 text-[12px]"
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-extrabold text-[#111827] tabular-nums">
-                    {formatINR(w.amount_paise)}
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
-                      w.status
-                    )}`}
-                  >
-                    {formatWithdrawalStatusLabel(w.status, w.request_type)}
-                  </span>
+          {(data?.withdrawals ?? []).map((w, idx) => {
+            const isSourceRefund = w.request_type === "order_source_refund";
+            const isActiveOrRecent =
+              idx === 0 ||
+              w.status === "PENDING" ||
+              w.status === "APPROVED_PROCESSING" ||
+              w.status === "PROCESSING_PAYU" ||
+              w.status === "FAILED";
+            const stepperOpen =
+              expandedSteppers[w.id] !== undefined
+                ? expandedSteppers[w.id]
+                : isActiveOrRecent;
+
+            return (
+              <div
+                key={w.id}
+                className="space-y-3 rounded-xl border border-[#EAECEF] bg-white p-3 text-[12px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-extrabold text-[#111827] tabular-nums">
+                        {formatINR(w.amount_paise)}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
+                          w.status
+                        )}`}
+                      >
+                        {formatWithdrawalStatusLabel(w.status, w.request_type)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#686B78]">
+                      {formatWithdrawalTypeLabel(w.request_type)}
+                      {w.source_order_code ? ` • ${w.source_order_code}` : ""}
+                      {w.bank_account_masked
+                        ? ` • ${w.bank_account_masked}`
+                        : w.upi_id
+                          ? ` • ${w.upi_id}`
+                          : ""}
+                    </p>
+                    {w.payu_request_id && (
+                      <p className="font-mono text-[11px] font-semibold text-amber-800">
+                        PayU Request ID: {w.payu_request_id}
+                      </p>
+                    )}
+                    {w.utr_or_ref && w.utr_or_ref !== w.payu_request_id && (
+                      <p className="font-mono text-[11px] font-semibold text-[#008F4C]">
+                        Ref/ARN/UTR: {w.utr_or_ref}
+                      </p>
+                    )}
+                    {w.admin_note && !isSourceRefund && (
+                      <p className="text-[11px] text-[#686B78]">Note: {w.admin_note}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isSourceRefund && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSteppers((prev) => ({
+                            ...prev,
+                            [w.id]: !stepperOpen,
+                          }))
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#EAECEF] px-2.5 text-[11px] font-bold text-[#111827] hover:bg-[#F4F5F7]"
+                      >
+                        <span>{stepperOpen ? "Hide Status" : "Track Status"}</span>
+                        {stepperOpen ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                      </button>
+                    )}
+                    {w.status === "PENDING" && (
+                      <button
+                        type="button"
+                        disabled={cancellingId === w.id}
+                        onClick={() => void handleCancel(w.id)}
+                        className="h-8 rounded-lg border border-[#D32F2F]/30 px-3 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+                      >
+                        {cancellingId === w.id ? "Cancelling..." : "Cancel"}
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="text-[11px] text-[#686B78]">
-                  {formatWithdrawalTypeLabel(w.request_type)}
-                  {w.bank_account_masked
-                    ? ` • ${w.bank_account_masked}`
-                    : w.upi_id
-                      ? ` • ${w.upi_id}`
-                      : ""}
-                </p>
-                {w.payu_request_id && (
-                  <p className="font-mono text-[11px] font-semibold text-amber-800">
-                    PayU Request ID: {w.payu_request_id}
-                  </p>
-                )}
-                {w.utr_or_ref && w.utr_or_ref !== w.payu_request_id && (
-                  <p className="font-mono text-[11px] font-semibold text-[#008F4C]">
-                    Ref/UTR: {w.utr_or_ref}
-                  </p>
-                )}
-                {w.admin_note && (
-                  <p className="text-[11px] text-[#686B78]">Note: {w.admin_note}</p>
+
+                {isSourceRefund && stepperOpen && (
+                  <RefundProgressStepper
+                    status={w.status}
+                    creditIssuedAt={w.credit_issued_at}
+                    requestedAt={w.created_at}
+                    processedAt={w.processed_at}
+                    payuRequestId={w.payu_request_id}
+                    utrOrRef={w.utr_or_ref}
+                    adminNote={w.admin_note}
+                  />
                 )}
               </div>
-              {w.status === "PENDING" && (
-                <button
-                  type="button"
-                  disabled={cancellingId === w.id}
-                  onClick={() => void handleCancel(w.id)}
-                  className="h-8 rounded-lg border border-[#D32F2F]/30 px-3 text-[11px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
-                >
-                  {cancellingId === w.id ? "Cancelling..." : "Cancel"}
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

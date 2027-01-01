@@ -68,6 +68,63 @@ export async function GET(request: Request) {
       );
     }
 
+    let withdrawalRows: Array<{
+      id: string;
+      status: string;
+      request_type: string;
+      payu_request_id?: string | null;
+    }> = [];
+    try {
+      const { data } = await admin
+        .from("withdrawal_requests")
+        .select("id, status, request_type, payu_request_id, utr_or_ref")
+        .eq("user_id", user.id)
+        .limit(50);
+      withdrawalRows = (data ?? []) as typeof withdrawalRows;
+    } catch {
+      withdrawalRows = [];
+    }
+
+    const wdMap = new Map<
+      string,
+      {
+        status: string;
+        request_type: string;
+        payu_request_id: string | null;
+      }
+    >();
+    for (const w of (withdrawalRows ?? []) as Array<{
+      id: string;
+      status: string;
+      request_type: string;
+      payu_request_id?: string | null;
+    }>) {
+      wdMap.set(w.id, {
+        status: w.status,
+        request_type: w.request_type,
+        payu_request_id: w.payu_request_id ?? null,
+      });
+    }
+
+    const enrichedLedger = ((ledgerRows ?? []) as WalletLedgerRow[]).map(
+      (entry) => {
+        const key = entry.idempotency_key ?? "";
+        const wdMatch =
+          /^wd_(?:debit|hold|release|refund_back)_(.+)$/.exec(key)?.[1] ?? null;
+        const wd = wdMatch ? wdMap.get(wdMatch) : undefined;
+        return {
+          ...entry,
+          ...(wd
+            ? {
+                withdrawal_status: wd.status,
+                withdrawal_type: wd.request_type,
+                payu_request_id: wd.payu_request_id,
+              }
+            : {}),
+        };
+      }
+    );
+
     return NextResponse.json({
       cached_balance_paise: wallet.cached_balance_paise as number,
       held_balance_paise: wallet.held_balance_paise as number,
@@ -75,7 +132,7 @@ export async function GET(request: Request) {
       payment_mode: getPaymentMode(),
       payment_provider: getPaymentProvider(),
       wallet_topup_enabled: isWalletTopupEnabled(),
-      ledger: (ledgerRows ?? []) as WalletLedgerRow[],
+      ledger: enrichedLedger,
     });
   } catch (error) {
     return authErrorResponse(error);

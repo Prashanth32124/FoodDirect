@@ -73,6 +73,68 @@ export function formatLedgerEntryLabel(entryType: string): string {
   }
 }
 
+export function formatLedgerEntryPresentation(params: {
+  entryType: string;
+  note?: string | null;
+  idempotencyKey?: string | null;
+  withdrawalStatus?: string | null;
+  payuRequestId?: string | null;
+}): {
+  label: string;
+  tone: "amber" | "green" | "muted";
+  displayNote: string;
+} {
+  const rawNote = params.note ?? "Credit transaction";
+  const key = params.idempotencyKey ?? "";
+  const isSourceRefundDebit =
+    params.entryType === "DEBIT" &&
+    (key.startsWith("wd_debit_") ||
+      /payu source refund|withdrawal/i.test(rawNote));
+
+  if (isSourceRefundDebit) {
+    const matchRef = /\(([^)]+)\)/.exec(rawNote)?.[1] ?? null;
+    const refText = params.payuRequestId || matchRef;
+    if (params.withdrawalStatus === "PROCESSING_PAYU") {
+      return {
+        label: "Sent to PayU",
+        tone: "amber",
+        displayNote: /^payu source refund completed/i.test(rawNote)
+          ? `PayU source refund initiated${refText ? ` (Ref: ${refText})` : ""}`
+          : rawNote,
+      };
+    }
+    if (params.withdrawalStatus === "PAID") {
+      return {
+        label: "Refunded",
+        tone: "green",
+        displayNote: rawNote,
+      };
+    }
+    return {
+      label: "Refund to Source",
+      tone: "amber",
+      displayNote: rawNote,
+    };
+  }
+
+  if (params.entryType === "HOLD" && key.startsWith("wd_hold_")) {
+    return {
+      label: "Refund Hold",
+      tone: "amber",
+      displayNote: rawNote,
+    };
+  }
+
+  return {
+    label: formatLedgerEntryLabel(params.entryType),
+    tone:
+      params.entryType === "DEBIT" || params.entryType === "HOLD"
+        ? "muted"
+        : "green",
+    displayNote: rawNote,
+  };
+}
+
 export function formatLedgerSignedAmount(
   entryType: string,
   amountPaise: number,
