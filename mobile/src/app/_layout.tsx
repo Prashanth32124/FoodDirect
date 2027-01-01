@@ -4,6 +4,7 @@ import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { NativeUpdateGate } from "@/components/NativeUpdateGate";
 import { AuthProvider } from "@/context/AuthContext";
 
 function NotificationNavigationBridge() {
@@ -36,6 +37,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <NotificationNavigationBridge />
+        <NativeUpdateGate />
         <StatusBar style="dark" />
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="index" />

@@ -3,6 +3,14 @@
     "name": "Food Direct",
     "slug": "food-direct",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/3e3f83c4-92b3-46bb-9b16-5c787305dc20",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "fooddirect",

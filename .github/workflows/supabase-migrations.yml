@@ -1,0 +1,81 @@
+# Prerequisite BEFORE relying on CI auto-push:
+# Repair supabase_migrations.schema_migrations on obhbyzuncvruxljrqrkq so it matches
+# local supabase/migrations/ filenames (currently 26 local 001..024 files including
+# duplicate 006_* and 007_* prefixes vs 24 remote 14-digit timestamp entries, with
+# 017_perf_indexes.sql and 018_withdrawal_requests.sql absent from schema_migrations).
+# Test first with workflow_dispatch + dry_run=true before enabling real pushes.
+
+name: Supabase Migrations
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "supabase/migrations/**"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run supabase db push --dry-run instead of applying migrations"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-migrations
+  cancel-in-progress: false
+
+jobs:
+  push-migrations:
+    name: Push Database Migrations
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify Supabase secrets are configured
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          MISSING=0
+          for VAR in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF; do
+            if [ -z "${!VAR}" ]; then
+              echo "::error::Missing $VAR repository secret. Add it under Settings -> Secrets and variables -> Actions."
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -eq 1 ]; then
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link Supabase project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Dry-run migrations (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: supabase db push --dry-run
+
+      - name: Apply migrations
+        if: github.event_name == 'push' || inputs.dry_run == false
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: supabase db push
