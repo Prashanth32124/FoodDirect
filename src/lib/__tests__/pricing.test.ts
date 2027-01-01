@@ -44,10 +44,26 @@ describe("pricing helpers", () => {
     expect(calculateDeliveryFeePaise(0)).toBe(2500);
     expect(calculateDeliveryFeePaise(1500)).toBe(2500);
     expect(calculateDeliveryFeePaise(2000)).toBe(2500);
-    expect(calculateDeliveryFeePaise(2001)).toBe(2900);
-    expect(calculateDeliveryFeePaise(2500)).toBe(2900);
-    expect(calculateDeliveryFeePaise(2501)).toBe(3300);
-    expect(calculateDeliveryFeePaise(3200)).toBe(3700);
+    expect(calculateDeliveryFeePaise(2001)).toBe(3100);
+    expect(calculateDeliveryFeePaise(2500)).toBe(3100);
+    expect(calculateDeliveryFeePaise(2501)).toBe(3700);
+    expect(calculateDeliveryFeePaise(3200)).toBe(4300);
+
+    // Explicit tiers: ₹25.00 up to 2.0 km + ₹6.00 per started 500 m (₹12/km) + 5% GST
+    const tiers = [
+      { meters: 2000, base: 2500, gst: 125, total: 2625 },
+      { meters: 3000, base: 3700, gst: 185, total: 3885 },
+      { meters: 5000, base: 6100, gst: 305, total: 6405 },
+      { meters: 10000, base: 12100, gst: 605, total: 12705 },
+      { meters: 15000, base: 18100, gst: 905, total: 19005 },
+    ];
+    for (const tier of tiers) {
+      const base = calculateDeliveryFeePaise(tier.meters);
+      const gst = computeGst5Paise(base);
+      expect(base).toBe(tier.base);
+      expect(gst).toBe(tier.gst);
+      expect(base + gst).toBe(tier.total);
+    }
   });
 
   it("rejects negative and floating-point distances", () => {
@@ -219,10 +235,11 @@ describe("pricing helpers", () => {
     expect(outside.maxMeters).toBe(200);
     expect(outside.blocked).toBe(true);
 
-    // Fee formula unchanged: ₹25.00 up to 2.0 km + ₹4.00 per started 500 m + 5% GST
+    // Fee formula: ₹25.00 up to 2.0 km + ₹6.00 per started 500 m (₹12/km) + 5% GST
     expect(calculateDeliveryFeePaise(2000)).toBe(2500);
-    expect(calculateDeliveryFeePaise(2500)).toBe(2900);
-    expect(calculateDeliveryFeePaise(5000)).toBe(4900);
-    expect(computeGst5Paise(calculateDeliveryFeePaise(5000))).toBe(245);
+    expect(calculateDeliveryFeePaise(2500)).toBe(3100);
+    expect(calculateDeliveryFeePaise(5000)).toBe(6100);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(5000))).toBe(305);
+    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(5000))).toBe(6405);
   });
 });

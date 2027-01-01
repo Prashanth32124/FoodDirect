@@ -17,7 +17,7 @@ import type { MenuItemRow, RestaurantRow } from "@/types/database";
 export const BASE_DELIVERY_FEE_PAISE = 2500; // ₹25.00 up to 2000m
 export const BASE_DELIVERY_DISTANCE_METERS = 2000;
 export const EXTRA_DISTANCE_STEP_METERS = 500;
-export const EXTRA_DISTANCE_STEP_FEE_PAISE = 400; // +₹4.00 per started 500m (₹8/km)
+export const EXTRA_DISTANCE_STEP_FEE_PAISE = 600; // +₹6.00 per started 500m (₹12/km)
 export const PLATFORM_FEE_PAISE = 0; // Default ₹0.00 handling fee (configurable via PLATFORM_FEE_PAISE env var)
 
 /**
@@ -135,7 +135,7 @@ export function getPilotConfig(): PilotConfig {
 /**
  * Pure integer-paise delivery fee calculation:
  * - Up to 2,000m: ₹25.00 (2500 paise)
- * - Above 2,000m: +₹4.00 (400 paise) per additional 500m started
+ * - Above 2,000m: +₹6.00 (600 paise) per additional 500m started (₹12.00/km)
  */
 export function calculateDeliveryFeePaise(distanceMeters: number): number {
   if (
