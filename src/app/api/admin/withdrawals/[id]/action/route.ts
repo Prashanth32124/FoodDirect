@@ -25,6 +25,7 @@ const actionSchema = z.object({
   ]),
   utr_or_ref: z.string().trim().max(120).optional(),
   admin_note: z.string().trim().max(500).optional(),
+  amount_paise: z.number().int().positive().optional(),
 });
 
 interface RouteContext {
@@ -249,10 +250,36 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
+      const settledAmountPaise = parsed.data.amount_paise ?? existing.amount_paise;
+      if (settledAmountPaise > existing.amount_paise) {
+        return NextResponse.json(
+          {
+            error: "Settled refund amount cannot exceed the requested hold amount.",
+            code: "AMOUNT_EXCEEDS_REQUESTED",
+          },
+          { status: 400 }
+        );
+      }
+
+      const alreadyCaptured = Boolean(
+        existing.hold_already_captured || existing.settlement_ledger_entry_id
+      );
+      if (settledAmountPaise < existing.amount_paise && alreadyCaptured) {
+        return NextResponse.json(
+          {
+            error:
+              "Cannot record a partial amount because the full hold was already captured.",
+            code: "HOLD_ALREADY_CAPTURED",
+          },
+          { status: 409 }
+        );
+      }
+
       const { data: locked } = await admin
         .from("withdrawal_requests")
         .update({
           status: "PAID",
+          amount_paise: settledAmountPaise,
           utr_or_ref: utr,
           admin_note: parsed.data.admin_note?.trim() || null,
           processed_at: nowIso,
@@ -275,19 +302,29 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
-      const alreadyCaptured = Boolean(
-        existing.hold_already_captured || existing.settlement_ledger_entry_id
-      );
-
       let finalRow = locked;
       if (!alreadyCaptured) {
         const debitRow = await captureWalletHoldAtomic({
           userId: existing.user_id,
-          amountPaise: existing.amount_paise,
+          amountPaise: settledAmountPaise,
           orderId: existing.source_order_id ?? null,
-          note: `Withdrawal paid (UTR: ${utr})`,
+          note:
+            settledAmountPaise < existing.amount_paise
+              ? `Partial withdrawal paid (UTR: ${utr})`
+              : `Withdrawal paid (UTR: ${utr})`,
           idempotencyKey: `wd_debit_${existing.id}`,
         });
+
+        const remainderPaise = existing.amount_paise - settledAmountPaise;
+        if (remainderPaise > 0) {
+          await releaseWalletHoldAtomic({
+            userId: existing.user_id,
+            amountPaise: remainderPaise,
+            orderId: existing.source_order_id ?? null,
+            note: `Unused hold released after partial manual refund (UTR: ${utr})`,
+            idempotencyKey: `wd_partial_release_${existing.id}`,
+          });
+        }
 
         const { data: updatedRow } = await admin
           .from("withdrawal_requests")

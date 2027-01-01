@@ -821,4 +821,197 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
     );
     expect(noPayuStepper.steps[2]?.subtitle).toMatch(/manual admin review/i);
   });
+
+  it("allows 2 concurrent source refunds across different orders, blocks duplicate per order (409) & over-cap (400), isolates holds on settle/reject/partial UTR, and labels wallet-only orders ineligible", async () => {
+    const orderA = "f1111111-1111-4111-8111-111111110011";
+    const orderB = "f1111111-1111-4111-8111-111111110012";
+    const walletOnlyOrder = "f1111111-1111-4111-8111-111111110013";
+
+    db.wallet_accounts.get(CUSTOMER.id)!.cached_balance_paise = 11550;
+    db.wallet_accounts.get(CUSTOMER.id)!.held_balance_paise = 0;
+
+    db.orders.set(orderA, {
+      id: orderA,
+      order_code: "FD-ORDA01",
+      customer_id: CUSTOMER.id,
+      status: "CANCELLED_FREE",
+      cancel_stage: "CUSTOMER_STAGE_1_FREE",
+      total_paise: 5775,
+      wallet_used_paise: 0,
+      upi_paid_paise: 5775,
+      pg_payment_id: "403993715500000001",
+    });
+    db.orders.set(orderB, {
+      id: orderB,
+      order_code: "FD-ORDB02",
+      customer_id: CUSTOMER.id,
+      status: "CANCELLED_FREE",
+      cancel_stage: "CUSTOMER_STAGE_1_FREE",
+      total_paise: 5775,
+      wallet_used_paise: 0,
+      upi_paid_paise: 5775,
+      pg_payment_id: "403993715500000002",
+    });
+    db.orders.set(walletOnlyOrder, {
+      id: walletOnlyOrder,
+      order_code: "FD-WLTONLY",
+      customer_id: CUSTOMER.id,
+      status: "CANCELLED_FREE",
+      cancel_stage: "CUSTOMER_STAGE_1_FREE",
+      total_paise: 6195,
+      wallet_used_paise: 6195,
+      upi_paid_paise: 0,
+      pg_payment_id: null,
+    });
+
+    // (a) Create 2 concurrent source refunds on Order A and Order B (5775 + 5775 = 11550 held)
+    const resA = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 5775,
+          source_order_id: orderA,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(resA.status).toBe(201);
+    const wdA = ((await resA.json()) as { withdrawal: { id: string } }).withdrawal;
+
+    const resB = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 5775,
+          source_order_id: orderB,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(resB.status).toBe(201);
+    const wdB = ((await resB.json()) as { withdrawal: { id: string } }).withdrawal;
+
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(11550);
+
+    // (b) Duplicate active refund on the SAME order (Order A) is blocked with 409
+    const dupA = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 100,
+          source_order_id: orderA,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(dupA.status).toBe(409);
+    const dupAJson = (await dupA.json()) as { code?: string };
+    expect(dupAJson.code).toBe("ACTIVE_ORDER_REFUND_EXISTS");
+
+    // (d) Wallet-only order is rejected (400 ORDER_NOT_PAID_ONLINE) and labelled ineligible in GET
+    const walletRes = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 100,
+          source_order_id: walletOnlyOrder,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(walletRes.status).toBe(400);
+    const getRes = await listWithdrawals(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "GET",
+        headers: await authHeaders(CUSTOMER),
+      })
+    );
+    const getJson = (await getRes.json()) as {
+      cancelled_orders_refund_options: Array<{
+        order_id: string;
+        eligible: boolean;
+        ineligible_reason: string | null;
+        active_withdrawal_id: string | null;
+      }>;
+    };
+    const walletOpt = getJson.cancelled_orders_refund_options.find(
+      (o) => o.order_id === walletOnlyOrder
+    );
+    expect(walletOpt?.eligible).toBe(false);
+    expect(walletOpt?.ineligible_reason).toMatch(/Paid with Refund Credits/i);
+    const optA = getJson.cancelled_orders_refund_options.find(
+      (o) => o.order_id === orderA
+    );
+    expect(optA?.active_withdrawal_id).toBe(wdA.id);
+
+    // (c1) Reject Order A -> ONLY Order A's 5775 hold released; Order B's 5775 hold stays intact!
+    const rejA = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdA.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({
+            action: "reject",
+            admin_note: "Customer requested to keep Order A credits",
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: wdA.id }) }
+    );
+    expect(rejA.status).toBe(200);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(5775);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(5775);
+
+    // (c2) Settle Order B partially via manual UTR (3000 paid, 2775 remainder released)
+    const partialB = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdB.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({
+            action: "mark_paid",
+            utr_or_ref: "UTRPARTIAL01",
+            amount_paise: 3000,
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: wdB.id }) }
+    );
+    expect(partialB.status).toBe(200);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(8550);
+
+    // Now requesting > remaining refundable (5775 - 3000 = 2775) on Order B returns 400 AMOUNT_EXCEEDS_ORDER_PAID
+    const overCapB = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 3000,
+          source_order_id: orderB,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(overCapB.status).toBe(400);
+    const overCapJson = (await overCapB.json()) as { code?: string };
+    expect(overCapJson.code).toBe("AMOUNT_EXCEEDS_ORDER_PAID");
+  });
 });

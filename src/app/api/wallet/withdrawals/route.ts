@@ -54,10 +54,11 @@ export async function GET(request: Request) {
         .maybeSingle(),
       admin
         .from("orders")
-        .select("id, order_code, status, cancel_stage, upi_paid_paise, pg_payment_id, created_at")
+        .select(
+          "id, order_code, status, cancel_stage, total_paise, wallet_used_paise, upi_paid_paise, pg_payment_id, created_at"
+        )
         .eq("customer_id", user.id)
         .in("status", ["CANCELLED_FREE", "CANCELLED_POST_ACCEPT"])
-        .gt("upi_paid_paise", 0)
         .order("created_at", { ascending: false })
         .limit(30),
     ]);
@@ -70,38 +71,106 @@ export async function GET(request: Request) {
     }
 
     const rawRows = (withdrawalsRes.data ?? []) as RawWithdrawalRow[];
-    const usedOrderIds = new Set(
-      rawRows
-        .filter(
-          (r) =>
-            r.source_order_id &&
-            (r.status === "PENDING" ||
-              r.status === "APPROVED_PROCESSING" ||
-              r.status === "PROCESSING_PAYU" ||
-              r.status === "FAILED" ||
-              r.status === "PAID")
-        )
-        .map((r) => r.source_order_id as string)
-    );
+    const ACTIVE_STATUSES = new Set([
+      "PENDING",
+      "APPROVED_PROCESSING",
+      "PROCESSING_PAYU",
+    ]);
+    const COMMITTED_STATUSES = new Set([
+      "PENDING",
+      "APPROVED_PROCESSING",
+      "PROCESSING_PAYU",
+      "PAID",
+    ]);
+
+    const committedByOrder = new Map<string, number>();
+    const activeByOrder = new Map<string, RawWithdrawalRow>();
+    const latestByOrder = new Map<string, RawWithdrawalRow>();
+
+    for (const r of rawRows) {
+      if (r.request_type !== "order_source_refund" || !r.source_order_id) {
+        continue;
+      }
+      if (!latestByOrder.has(r.source_order_id)) {
+        latestByOrder.set(r.source_order_id, r);
+      }
+      if (ACTIVE_STATUSES.has(r.status) && !activeByOrder.has(r.source_order_id)) {
+        activeByOrder.set(r.source_order_id, r);
+      }
+      if (COMMITTED_STATUSES.has(r.status)) {
+        committedByOrder.set(
+          r.source_order_id,
+          (committedByOrder.get(r.source_order_id) ?? 0) + Number(r.amount_paise ?? 0)
+        );
+      }
+    }
 
     const cancelledOrders = (cancelledOrdersRes.data ?? []) as Array<{
       id: string;
       order_code: string;
       status: string;
       cancel_stage: string | null;
+      total_paise?: number;
+      wallet_used_paise?: number;
       upi_paid_paise: number;
       pg_payment_id: string | null;
       created_at: string;
     }>;
 
-    const eligibleRefundOrders = cancelledOrders
-      .filter((o) => !usedOrderIds.has(o.id) && isOrderEligibleForSourceRefund(o))
-      .map((o) => ({
+    const cancelledOrdersRefundOptions = cancelledOrders.map((o) => {
+      const paidOnlinePaise = Number(o.upi_paid_paise ?? 0);
+      const walletUsedPaise = Number(o.wallet_used_paise ?? 0);
+      const totalPaise = Number(o.total_paise ?? paidOnlinePaise + walletUsedPaise);
+      const committedPaise = committedByOrder.get(o.id) ?? 0;
+      const eligible = isOrderEligibleForSourceRefund(o);
+      const remainingRefundablePaise = eligible
+        ? Math.max(0, paidOnlinePaise - committedPaise)
+        : 0;
+      const activeReq = activeByOrder.get(o.id) ?? null;
+      const latestReq = latestByOrder.get(o.id) ?? null;
+
+      let ineligibleReason: string | null = null;
+      if (!eligible) {
+        if (paidOnlinePaise <= 0 && walletUsedPaise > 0) {
+          ineligibleReason = "Paid with Refund Credits — cannot refund to bank";
+        } else {
+          ineligibleReason =
+            "Cancelled before online payment — no bank refund applicable";
+        }
+      }
+
+      return {
         order_id: o.id,
         order_code: o.order_code,
         status: o.status,
-        max_refund_paise: o.upi_paid_paise,
-        has_online_payment_ref: Boolean(o.pg_payment_id?.trim()),
+        cancel_stage: o.cancel_stage ?? null,
+        created_at: o.created_at,
+        total_paise: totalPaise,
+        wallet_used_paise: walletUsedPaise,
+        paid_online_paise: paidOnlinePaise,
+        already_committed_paise: committedPaise,
+        remaining_refundable_paise: remainingRefundablePaise,
+        eligible,
+        ineligible_reason: ineligibleReason,
+        active_withdrawal_id: activeReq?.id ?? null,
+        latest_withdrawal_status: latestReq?.status ?? null,
+        latest_payu_request_id: latestReq?.payu_request_id ?? null,
+      };
+    });
+
+    const eligibleRefundOrders = cancelledOrdersRefundOptions
+      .filter(
+        (o) =>
+          o.eligible &&
+          !o.active_withdrawal_id &&
+          o.remaining_refundable_paise > 0
+      )
+      .map((o) => ({
+        order_id: o.order_id,
+        order_code: o.order_code,
+        status: o.status,
+        max_refund_paise: o.remaining_refundable_paise,
+        has_online_payment_ref: true,
         created_at: o.created_at,
       }));
 
@@ -185,6 +254,7 @@ export async function GET(request: Request) {
           ? walletRes.data.held_balance_paise
           : 0,
       eligible_refund_orders: eligibleRefundOrders,
+      cancelled_orders_refund_options: cancelledOrdersRefundOptions,
     });
   } catch (error) {
     return authErrorResponse(error);
@@ -337,10 +407,59 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      if (input.amount_paise > Number(sourceOrder.upi_paid_paise ?? 0)) {
+      // Per-order guard: allow simultaneous source refunds on DIFFERENT orders,
+      // but block duplicate active request on the SAME order and enforce paid-online cap.
+      const { data: orderRefundRows } = await admin
+        .from("withdrawal_requests")
+        .select("id, request_type, status, amount_paise")
+        .eq("source_order_id", input.source_order_id);
+
+      const sameOrderSourceRefunds = (
+        (orderRefundRows ?? []) as Array<{
+          id: string;
+          request_type?: string;
+          status: string;
+          amount_paise: number;
+        }>
+      ).filter((r) => !r.request_type || r.request_type === "order_source_refund");
+
+      const activeForOrder = sameOrderSourceRefunds.find(
+        (r) =>
+          r.status === "PENDING" ||
+          r.status === "APPROVED_PROCESSING" ||
+          r.status === "PROCESSING_PAYU"
+      );
+      if (activeForOrder) {
         return NextResponse.json(
           {
-            error: "Refund amount cannot exceed the online payment made on that order.",
+            error: "An active source refund request already exists for this order.",
+            code: "ACTIVE_ORDER_REFUND_EXISTS",
+          },
+          { status: 409 }
+        );
+      }
+
+      const alreadyCommittedPaise = sameOrderSourceRefunds
+        .filter(
+          (r) =>
+            r.status === "PENDING" ||
+            r.status === "APPROVED_PROCESSING" ||
+            r.status === "PROCESSING_PAYU" ||
+            r.status === "PAID"
+        )
+        .reduce((sum, r) => sum + Number(r.amount_paise ?? 0), 0);
+
+      const remainingPaise = Math.max(
+        0,
+        Number(sourceOrder.upi_paid_paise ?? 0) - alreadyCommittedPaise
+      );
+      if (input.amount_paise > remainingPaise) {
+        return NextResponse.json(
+          {
+            error:
+              remainingPaise <= 0
+                ? "This order's online payment has already been fully refunded."
+                : "Refund amount exceeds the remaining refundable online payment on this order.",
             code: "AMOUNT_EXCEEDS_ORDER_PAID",
           },
           { status: 400 }
@@ -383,23 +502,34 @@ export async function POST(request: Request) {
       }
     }
 
-    // Enforce max 1 active PENDING / APPROVED_PROCESSING / PROCESSING_PAYU request per user
-    const { data: activeExisting } = await admin
-      .from("withdrawal_requests")
-      .select("id, status")
-      .eq("user_id", user.id)
-      .in("status", ["PENDING", "APPROVED_PROCESSING", "PROCESSING_PAYU"])
-      .maybeSingle();
+    // Single-active-per-user guard applies strictly to non-source-refund payouts
+    // (driver payouts & manual bank withdrawals). Customers may hold concurrent
+    // order_source_refund requests across DIFFERENT cancelled online orders.
+    if (input.request_type !== "order_source_refund") {
+      const { data: activeRows } = await admin
+        .from("withdrawal_requests")
+        .select("id, request_type, status")
+        .eq("user_id", user.id)
+        .in("status", ["PENDING", "APPROVED_PROCESSING", "PROCESSING_PAYU"]);
 
-    if (activeExisting) {
-      return NextResponse.json(
-        {
-          error:
-            "You already have an active withdrawal/refund request pending review.",
-          code: "ACTIVE_WITHDRAWAL_EXISTS",
-        },
-        { status: 409 }
-      );
+      const activeNonRefund = (
+        (activeRows ?? []) as Array<{
+          id: string;
+          request_type?: string;
+          status: string;
+        }>
+      ).find((r) => r.request_type !== "order_source_refund");
+
+      if (activeNonRefund) {
+        return NextResponse.json(
+          {
+            error:
+              "You already have an active withdrawal request pending review.",
+            code: "ACTIVE_WITHDRAWAL_EXISTS",
+          },
+          { status: 409 }
+        );
+      }
     }
 
     const requestId = crypto.randomUUID();
@@ -439,6 +569,25 @@ export async function POST(request: Request) {
 
     if (insertErr || !inserted) {
       const msg = insertErr?.message ?? "Failed to create withdrawal request.";
+      if (msg.includes("idx_withdrawal_requests_one_active_per_order")) {
+        return NextResponse.json(
+          {
+            error: "An active source refund request already exists for this order.",
+            code: "ACTIVE_ORDER_REFUND_EXISTS",
+          },
+          { status: 409 }
+        );
+      }
+      if (msg.includes("AMOUNT_EXCEEDS_ORDER_PAID")) {
+        return NextResponse.json(
+          {
+            error:
+              "Refund amount exceeds the remaining refundable online payment on this order.",
+            code: "AMOUNT_EXCEEDS_ORDER_PAID",
+          },
+          { status: 400 }
+        );
+      }
       if (
         insertErr?.code === "23505" ||
         msg.includes("idx_withdrawal_requests_one_active_per_user")
@@ -446,7 +595,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error:
-              "You already have an active withdrawal/refund request pending review.",
+              "You already have an active withdrawal request pending review.",
             code: "ACTIVE_WITHDRAWAL_EXISTS",
           },
           { status: 409 }

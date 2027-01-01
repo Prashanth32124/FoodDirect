@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
 import { RefundProgressStepper } from "@/components/wallet/RefundProgressStepper";
-import { formatINR } from "@/lib/money";
+import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
   formatWithdrawalStatusLabel,
   formatWithdrawalTypeLabel,
@@ -44,6 +44,7 @@ export function AdminWithdrawalsSection({
   const [selected, setSelected] = useState<AdminWithdrawalItem | null>(null);
   const [utr, setUtr] = useState("");
   const [note, setNote] = useState("");
+  const [partialAmountRupees, setPartialAmountRupees] = useState("");
   const [manualUtrExpanded, setManualUtrExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshingPayuId, setRefreshingPayuId] = useState<string | null>(null);
@@ -71,6 +72,26 @@ export function AdminWithdrawalsSection({
     action: "approve_payu_refund" | "mark_paid" | "reject"
   ) {
     if (!selected) return;
+    let amountPaiseOverride: number | undefined;
+    if (action === "mark_paid" && partialAmountRupees.trim()) {
+      try {
+        amountPaiseOverride = rupeesToPaise(partialAmountRupees.trim());
+      } catch {
+        setMsg({
+          type: "err",
+          text: "Enter a valid partial refund amount in ₹ (or leave blank for full amount).",
+        });
+        return;
+      }
+      if (amountPaiseOverride <= 0 || amountPaiseOverride > selected.amount_paise) {
+        setMsg({
+          type: "err",
+          text: `Partial amount must be between ₹0.01 and ${formatINR(selected.amount_paise)}.`,
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     setMsg(null);
     try {
@@ -83,6 +104,7 @@ export function AdminWithdrawalsSection({
             action,
             utr_or_ref: utr.trim() || undefined,
             admin_note: note.trim() || undefined,
+            amount_paise: amountPaiseOverride,
           }),
         }
       );
@@ -108,6 +130,7 @@ export function AdminWithdrawalsSection({
       setSelected(null);
       setUtr("");
       setNote("");
+      setPartialAmountRupees("");
       await load();
       onSettled?.();
     } finally {
@@ -294,6 +317,7 @@ export function AdminWithdrawalsSection({
                             setSelected(row);
                             setUtr("");
                             setNote("");
+                            setPartialAmountRupees("");
                             setManualUtrExpanded(false);
                             setMsg(null);
                           }}
@@ -437,15 +461,19 @@ export function AdminWithdrawalsSection({
                   </button>
                 )}
 
-                {selected.status !== "PAID" &&
-                  selected.status !== "PROCESSING_PAYU" &&
-                  selected.source_order?.pg_payment_id && (
+                {selected.status !== "PAID" && (
+                  <>
+                    {/* Option 1: Trigger PayU Source Refund (always visible) */}
                     <div className="space-y-1">
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={
+                          busy ||
+                          selected.status === "PROCESSING_PAYU" ||
+                          !selected.source_order?.pg_payment_id?.trim()
+                        }
                         onClick={() => void runAction("approve_payu_refund")}
-                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[12px] font-extrabold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00A859] text-[12px] font-extrabold text-white hover:bg-[#008F4C] disabled:cursor-not-allowed disabled:bg-[#9CA3AF] disabled:text-white"
                       >
                         {busy && <Loader2 className="size-4 animate-spin" />}
                         <span>
@@ -454,22 +482,30 @@ export function AdminWithdrawalsSection({
                             : "Trigger PayU Source Refund"}
                         </span>
                       </button>
-                      <p className="text-center text-[11px] text-[#686B78]">
-                        No UTR needed — PayU assigns a Request ID automatically.
+                      <p
+                        className={`text-center text-[11px] ${
+                          !selected.source_order?.pg_payment_id?.trim()
+                            ? "font-semibold text-amber-800"
+                            : "text-[#686B78]"
+                        }`}
+                      >
+                        {!selected.source_order?.pg_payment_id?.trim()
+                          ? "No PayU payment ID linked — automated PayU refund unavailable."
+                          : selected.status === "PROCESSING_PAYU"
+                            ? "Already submitted to PayU — use Refresh PayU Status above."
+                            : "No UTR needed — PayU assigns a Request ID automatically."}
                       </p>
                     </div>
-                  )}
 
-                {selected.status !== "PAID" && (
-                  <>
+                    {/* Option 2: Record Manual PayU Refund (UTR) */}
                     <div className="rounded-xl border border-[#EAECEF] p-2.5">
                       <button
                         type="button"
                         onClick={() => setManualUtrExpanded((v) => !v)}
-                        className="flex w-full items-center justify-between text-left text-[11px] font-bold text-[#686B78] hover:text-[#111827]"
+                        className="flex w-full items-center justify-between text-left text-[11px] font-bold text-[#111827] hover:text-[#008F4C]"
                       >
                         <span>
-                          Already refunded manually in PayU Dashboard? Record UTR
+                          Record Manual PayU Refund (UTR) — already issued in PayU Dashboard
                         </span>
                         {manualUtrExpanded ? (
                           <ChevronUp className="size-4 shrink-0" />
@@ -486,6 +522,14 @@ export function AdminWithdrawalsSection({
                             onChange={(e) => setUtr(e.target.value)}
                             className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
                           />
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder={`Optional partial ₹ (default full ${formatINR(selected.amount_paise)})`}
+                            value={partialAmountRupees}
+                            onChange={(e) => setPartialAmountRupees(e.target.value)}
+                            className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
+                          />
                           <button
                             type="button"
                             disabled={busy}
@@ -498,25 +542,30 @@ export function AdminWithdrawalsSection({
                       )}
                     </div>
 
-                    {selected.status !== "PROCESSING_PAYU" && (
-                      <div className="space-y-2 border-t border-[#EAECEF] pt-2">
-                        <input
-                          type="text"
-                          placeholder="Rejection reason (required to reject)"
-                          value={note}
-                          onChange={(e) => setNote(e.target.value)}
-                          className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px]"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void runAction("reject")}
-                          className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
-                        >
-                          <span>Reject &amp; Release Credits</span>
-                        </button>
-                      </div>
-                    )}
+                    {/* Option 3: Reject & Return to Wallet Credits */}
+                    <div className="space-y-2 border-t border-[#EAECEF] pt-2">
+                      <input
+                        type="text"
+                        disabled={selected.status === "PROCESSING_PAYU"}
+                        placeholder="Rejection reason (required to reject)"
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        className="h-10 w-full rounded-lg border border-[#EAECEF] px-3 text-[13px] disabled:bg-[#F4F5F7]"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || selected.status === "PROCESSING_PAYU"}
+                        onClick={() => void runAction("reject")}
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#D32F2F]/40 text-[12px] font-extrabold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <span>Reject &amp; Return to Wallet Credits</span>
+                      </button>
+                      {selected.status === "PROCESSING_PAYU" && (
+                        <p className="text-center text-[11px] text-[#686B78]">
+                          Wait for PayU status check before rejecting an in-flight refund.
+                        </p>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
