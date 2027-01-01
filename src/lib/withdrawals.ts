@@ -156,9 +156,22 @@ export function sanitizeWithdrawalForUser(
   };
 }
 
+export function isManualPaidSourceRefund(params: {
+  status: WithdrawalStatus;
+  requestType?: WithdrawalRequestType;
+  payuRequestId?: string | null;
+}): boolean {
+  return (
+    params.requestType === "order_source_refund" &&
+    params.status === "PAID" &&
+    !params.payuRequestId?.trim()
+  );
+}
+
 export function formatWithdrawalStatusLabel(
   status: WithdrawalStatus,
-  requestType?: WithdrawalRequestType
+  requestType?: WithdrawalRequestType,
+  options?: { payuRequestId?: string | null }
 ): string {
   switch (status) {
     case "PENDING":
@@ -168,7 +181,13 @@ export function formatWithdrawalStatusLabel(
     case "PROCESSING_PAYU":
       return "Processing at PayU (5–7 biz days)";
     case "PAID":
-      return requestType === "order_source_refund" ? "Refunded" : "Paid";
+      if (requestType === "order_source_refund") {
+        if (options !== undefined && !options.payuRequestId?.trim()) {
+          return "Marked Paid (Manual)";
+        }
+        return "Refunded";
+      }
+      return "Paid";
     case "FAILED":
       return "Failed";
     case "REJECTED":

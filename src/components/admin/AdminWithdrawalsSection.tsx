@@ -7,6 +7,7 @@ import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
   formatWithdrawalStatusLabel,
   formatWithdrawalTypeLabel,
+  isManualPaidSourceRefund,
   type SanitizedWithdrawalRow,
 } from "@/lib/withdrawals";
 
@@ -261,21 +262,34 @@ export function AdminWithdrawalsSection({
                     {row.bank_account_masked ?? row.upi_id ?? "Original Source"}
                   </td>
                   <td className="py-2.5 pr-3 font-bold">
-                    <span
-                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        row.status === "PAID"
-                          ? "bg-[#00A859]/10 text-[#008F4C]"
-                          : row.status === "PROCESSING_PAYU"
-                            ? "bg-amber-100 text-amber-800"
-                            : row.status === "FAILED" ||
-                                row.status === "REJECTED" ||
-                                row.status === "CANCELLED"
-                              ? "bg-[#D32F2F]/10 text-[#D32F2F]"
-                              : "bg-[#F4F5F7] text-[#111827]"
-                      }`}
-                    >
-                      {formatWithdrawalStatusLabel(row.status, row.request_type)}
-                    </span>
+                    {(() => {
+                      const isManualPaid = isManualPaidSourceRefund({
+                        status: row.status,
+                        requestType: row.request_type,
+                        payuRequestId: row.payu_request_id,
+                      });
+                      return (
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isManualPaid
+                              ? "border border-sky-200 bg-sky-50 text-sky-800"
+                              : row.status === "PAID"
+                                ? "bg-[#00A859]/10 text-[#008F4C]"
+                                : row.status === "PROCESSING_PAYU"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : row.status === "FAILED" ||
+                                      row.status === "REJECTED" ||
+                                      row.status === "CANCELLED"
+                                    ? "bg-[#D32F2F]/10 text-[#D32F2F]"
+                                    : "bg-[#F4F5F7] text-[#111827]"
+                          }`}
+                        >
+                          {formatWithdrawalStatusLabel(row.status, row.request_type, {
+                            payuRequestId: row.payu_request_id,
+                          })}
+                        </span>
+                      );
+                    })()}
                     {row.payu_request_id && (
                       <div className="mt-0.5 font-mono text-[10px] font-normal text-amber-800">
                         PayU Req: {row.payu_request_id}

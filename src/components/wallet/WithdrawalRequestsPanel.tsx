@@ -7,6 +7,7 @@ import { formatINR, rupeesToPaise } from "@/lib/money";
 import {
   formatWithdrawalStatusLabel,
   formatWithdrawalTypeLabel,
+  isManualPaidSourceRefund,
   type SanitizedWithdrawalRow,
 } from "@/lib/withdrawals";
 
@@ -47,7 +48,11 @@ interface WithdrawalsApiResponse {
   cancelled_orders_refund_options?: CancelledOrderRefundOption[];
 }
 
-function statusBadgeClass(status: SanitizedWithdrawalRow["status"]): string {
+function statusBadgeClass(
+  status: SanitizedWithdrawalRow["status"],
+  isManualPaid?: boolean
+): string {
+  if (isManualPaid) return "border border-sky-200 bg-sky-50 text-sky-800";
   if (status === "PAID") return "bg-[#00A859]/10 text-[#008F4C]";
   if (status === "FAILED" || status === "REJECTED" || status === "CANCELLED") {
     return "bg-[#D32F2F]/10 text-[#D32F2F]";
@@ -434,18 +439,42 @@ export function WithdrawalRequestsPanel({
                   {hasActiveForOrder && o.latest_withdrawal_status ? (
                     <span
                       className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${statusBadgeClass(
-                        o.latest_withdrawal_status
+                        o.latest_withdrawal_status,
+                        isManualPaidSourceRefund({
+                          status: o.latest_withdrawal_status,
+                          requestType: "order_source_refund",
+                          payuRequestId: o.latest_payu_request_id,
+                        })
                       )}`}
                     >
                       {formatWithdrawalStatusLabel(
                         o.latest_withdrawal_status,
-                        "order_source_refund"
+                        "order_source_refund",
+                        { payuRequestId: o.latest_payu_request_id }
                       )}
                     </span>
                   ) : isFullyRefunded ? (
-                    <span className="rounded-full bg-[#00A859]/10 px-2.5 py-1 text-[10px] font-bold text-[#008F4C]">
-                      Refunded
-                    </span>
+                    (() => {
+                      const isManualPaid = isManualPaidSourceRefund({
+                        status: "PAID",
+                        requestType: "order_source_refund",
+                        payuRequestId: o.latest_payu_request_id,
+                      });
+                      return (
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${statusBadgeClass(
+                            "PAID",
+                            isManualPaid
+                          )}`}
+                        >
+                          {formatWithdrawalStatusLabel(
+                            "PAID",
+                            "order_source_refund",
+                            { payuRequestId: o.latest_payu_request_id }
+                          )}
+                        </span>
+                      );
+                    })()
                   ) : (
                     <span className="rounded-full bg-[#00A859]/10 px-2.5 py-1 text-[10px] font-bold text-[#008F4C]">
                       Eligible
@@ -600,13 +629,25 @@ export function WithdrawalRequestsPanel({
                       <span className="font-extrabold text-[#111827] tabular-nums">
                         {formatINR(w.amount_paise)}
                       </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
-                          w.status
-                        )}`}
-                      >
-                        {formatWithdrawalStatusLabel(w.status, w.request_type)}
-                      </span>
+                      {(() => {
+                        const isManualPaid = isManualPaidSourceRefund({
+                          status: w.status,
+                          requestType: w.request_type,
+                          payuRequestId: w.payu_request_id,
+                        });
+                        return (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
+                              w.status,
+                              isManualPaid
+                            )}`}
+                          >
+                            {formatWithdrawalStatusLabel(w.status, w.request_type, {
+                              payuRequestId: w.payu_request_id,
+                            })}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <p className="text-[11px] text-[#686B78]">
                       {formatWithdrawalTypeLabel(w.request_type)}

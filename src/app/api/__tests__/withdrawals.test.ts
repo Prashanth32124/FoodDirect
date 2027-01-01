@@ -11,7 +11,11 @@ import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
 import { formatLedgerEntryPresentation } from "@/lib/order-display-helpers";
 import { generatePayuCommandHash, initiatePayuRefund } from "@/lib/payments/payu";
 import { resetRateLimitStore } from "@/lib/rate-limit";
-import { resolveRefundStepperState } from "@/lib/withdrawals";
+import {
+  formatWithdrawalStatusLabel,
+  isManualPaidSourceRefund,
+  resolveRefundStepperState,
+} from "@/lib/withdrawals";
 
 const TEST_KEY = "TESTMERCHKEY";
 const TEST_SALT = "TESTMERCHSALT123456";
@@ -993,6 +997,7 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
       { params: Promise.resolve({ id: wdB.id }) }
     );
     expect(partialB.status).toBe(200);
+    expect(db.withdrawal_requests.get(wdB.id)?.amount_paise).toBe(3000);
     expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
     expect(db.wallet_accounts.get(CUSTOMER.id)?.cached_balance_paise).toBe(8550);
 
@@ -1013,9 +1018,51 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
     expect(overCapB.status).toBe(400);
     const overCapJson = (await overCapB.json()) as { code?: string };
     expect(overCapJson.code).toBe("AMOUNT_EXCEEDS_ORDER_PAID");
+
+    // Requesting the exact remaining 2775 paise succeeds (201) because amount_paise was updated to 3000
+    const remCapB = await createWithdrawal(
+      new Request("https://food-direct-rosy.vercel.app/api/wallet/withdrawals", {
+        method: "POST",
+        headers: await authHeaders(CUSTOMER),
+        body: JSON.stringify({
+          role_context: "customer",
+          request_type: "order_source_refund",
+          amount_paise: 2775,
+          source_order_id: orderB,
+          payout_method: "original_source",
+        }),
+      })
+    );
+    expect(remCapB.status).toBe(201);
   });
 
-  it("distinguishes manual mark_paid stepper copy from PayU-confirmed refunds", () => {
+  it("distinguishes manual mark_paid stepper copy and badge labels from PayU-confirmed refunds", () => {
+    expect(
+      isManualPaidSourceRefund({
+        status: "PAID",
+        requestType: "order_source_refund",
+        payuRequestId: null,
+      })
+    ).toBe(true);
+    expect(
+      formatWithdrawalStatusLabel("PAID", "order_source_refund", {
+        payuRequestId: null,
+      })
+    ).toBe("Marked Paid (Manual)");
+
+    expect(
+      isManualPaidSourceRefund({
+        status: "PAID",
+        requestType: "order_source_refund",
+        payuRequestId: "24285949262",
+      })
+    ).toBe(false);
+    expect(
+      formatWithdrawalStatusLabel("PAID", "order_source_refund", {
+        payuRequestId: "24285949262",
+      })
+    ).toBe("Refunded");
+
     const manualPaid = resolveRefundStepperState({
       status: "PAID",
       payuRequestId: null,
