@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
 import { generateQrNonce, generateSignedQrPayload } from "@/lib/qr";
+import { openingHoursIstSchema } from "@/lib/restaurant-hours";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 const uuidSchema = z.string().uuid();
@@ -13,6 +14,7 @@ const updateRestaurantSchema = z.object({
   lat: z.number().finite().min(-90).max(90).optional(),
   lng: z.number().finite().min(-180).max(180).optional(),
   is_open: z.boolean().optional(),
+  opening_hours_ist: openingHoursIstSchema.nullable().optional(),
   avg_prep_mins: z.number().int().min(5).max(120).optional(),
   pg_beneficiary_id: z.string().trim().min(2).max(100).nullable().optional(),
   payu_child_merchant_key: z.string().trim().max(120).nullable().optional(),
@@ -56,7 +58,7 @@ export async function GET(request: Request, context: RouteContext) {
     const { data: restaurant, error } = await admin
       .from("restaurants")
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, opening_hours_ist, avg_prep_mins, created_at"
       )
       .eq("id", validId.data)
       .maybeSingle();
@@ -133,6 +135,9 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (parsed.data.lat !== undefined) updates.lat = parsed.data.lat;
     if (parsed.data.lng !== undefined) updates.lng = parsed.data.lng;
     if (parsed.data.is_open !== undefined) updates.is_open = parsed.data.is_open;
+    if (parsed.data.opening_hours_ist !== undefined) {
+      updates.opening_hours_ist = parsed.data.opening_hours_ist;
+    }
     if (parsed.data.avg_prep_mins !== undefined) {
       updates.avg_prep_mins = parsed.data.avg_prep_mins;
     }
@@ -205,7 +210,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       .update(updates)
       .eq("id", validId.data)
       .select(
-        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, avg_prep_mins, created_at"
+        "id, owner_user_id, name, area, address, lat, lng, pg_beneficiary_id, qr_token_version, payu_child_merchant_key, payout_account_holder, payout_upi_id, payout_bank_last4, payout_ifsc, settlement_mode, is_open, opening_hours_ist, avg_prep_mins, created_at"
       )
       .maybeSingle();
 

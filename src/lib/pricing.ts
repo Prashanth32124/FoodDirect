@@ -3,6 +3,8 @@ import "server-only";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { computeGst5Paise } from "@/lib/gst";
 import { assertPositiveInt } from "@/lib/money";
+import { getOrderingHoursStatus } from "@/lib/orders/ordering-hours";
+import { evaluateRestaurantHoursIst } from "@/lib/restaurant-hours";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   DEFAULT_SERVICE_CENTER_LAT,
@@ -293,11 +295,17 @@ export async function buildAuthoritativeQuote(
   const pilot = getPilotConfig();
   const admin = createAdminClient();
 
-  const { data: restaurantData, error: restError } = await admin
-    .from("restaurants")
-    .select("id, name, area, lat, lng, is_open, avg_prep_mins, delivery_radius_km")
-    .eq("id", input.restaurantId)
-    .maybeSingle();
+  const [{ data: restaurantData, error: restError }, globalHours] =
+    await Promise.all([
+      admin
+        .from("restaurants")
+        .select(
+          "id, name, area, lat, lng, is_open, opening_hours_ist, avg_prep_mins, delivery_radius_km"
+        )
+        .eq("id", input.restaurantId)
+        .maybeSingle(),
+      getOrderingHoursStatus(admin),
+    ]);
 
   if (restError) {
     throw new Error(`Failed to fetch restaurant for quote: ${restError.message}`);
@@ -305,7 +313,15 @@ export async function buildAuthoritativeQuote(
 
   const restaurant = restaurantData as Pick<
     RestaurantRow,
-    "id" | "name" | "area" | "lat" | "lng" | "is_open" | "avg_prep_mins" | "delivery_radius_km"
+    | "id"
+    | "name"
+    | "area"
+    | "lat"
+    | "lng"
+    | "is_open"
+    | "opening_hours_ist"
+    | "avg_prep_mins"
+    | "delivery_radius_km"
   > | null;
 
   if (!restaurant) {
@@ -316,11 +332,29 @@ export async function buildAuthoritativeQuote(
     );
   }
 
-  if (!restaurant.is_open) {
+  const hoursEval = evaluateRestaurantHoursIst(restaurant, globalHours);
+  if (!hoursEval.isOpen) {
+    if (!restaurant.is_open) {
+      throw new PricingError(
+        400,
+        "RESTAURANT_CLOSED",
+        `${restaurant.name} is currently closed.`
+      );
+    }
+    if (!globalHours.ordering_open) {
+      throw new PricingError(
+        400,
+        "RESTAURANT_CLOSED",
+        globalHours.reason ??
+          "Ordering is currently paused outside live support hours."
+      );
+    }
     throw new PricingError(
       400,
       "RESTAURANT_CLOSED",
-      `${restaurant.name} is currently closed.`
+      hoursEval.nextOpenLabel
+        ? `${restaurant.name} is currently closed. ${hoursEval.nextOpenLabel} IST.`
+        : `${restaurant.name} is currently closed outside its scheduled IST hours.`
     );
   }
 

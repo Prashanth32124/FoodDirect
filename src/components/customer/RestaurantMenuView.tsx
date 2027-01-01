@@ -165,6 +165,12 @@ export function RestaurantMenuView({
             <p className="mt-0.5 text-[12px] font-medium text-[#686B78] tabular-nums">
               {restaurant.area} • {etaMin}-{etaMax} mins • {distKm} km
             </p>
+            {restaurant.today_hours_label && (
+              <p className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-[#686B78] tabular-nums">
+                <Clock className="size-3 shrink-0" />
+                <span>Today: {restaurant.today_hours_label} IST</span>
+              </p>
+            )}
           </div>
 
           {meta.rating ? (
@@ -217,8 +223,9 @@ export function RestaurantMenuView({
           <div>
             <p className="font-extrabold">This kitchen is currently closed</p>
             <p className="font-medium text-[#686B78]">
-              You can browse the full menu now. Ordering reopens as soon as the
-              kitchen switches back to Open.
+              {restaurant.next_open_label
+                ? `${restaurant.next_open_label} IST. You can browse the full menu now.`
+                : "You can browse the full menu now. Ordering reopens as soon as the kitchen switches back to Open."}
             </p>
           </div>
         </div>

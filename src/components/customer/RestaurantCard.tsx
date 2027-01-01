@@ -1,9 +1,10 @@
 "use client";
 
-import { BadgeCheck, Star } from "lucide-react";
+import { BadgeCheck, Clock, Star } from "lucide-react";
 import { getRestaurantVisualMeta } from "@/lib/food-catalog";
 import { formatINR } from "@/lib/money";
 import { computeEtaRange } from "@/lib/restaurant-discovery";
+import type { RestaurantOpeningHoursIst } from "@/lib/restaurant-hours";
 import { FoodImage } from "./FoodImage";
 import { VegNonVegIcon } from "./VegNonVegIcon";
 
@@ -15,6 +16,9 @@ export interface RestaurantCardData {
   lat: number;
   lng: number;
   is_open: boolean;
+  opening_hours_ist?: RestaurantOpeningHoursIst | null;
+  today_hours_label?: string | null;
+  next_open_label?: string | null;
   avg_prep_mins: number;
   distance_meters: number;
   verified_dine_in: boolean;
@@ -130,6 +134,24 @@ export function RestaurantCard({
         <p className="mt-0.5 truncate text-[13px] font-medium text-[#686B78]">
           {etaMin}-{etaMax} mins • {distKm} km • {meta.cuisines}
         </p>
+
+        {(!restaurant.is_open && restaurant.next_open_label) ||
+        restaurant.today_hours_label ? (
+          <p
+            className={`mt-1 flex items-center gap-1 truncate text-[11px] font-semibold tabular-nums ${
+              !restaurant.is_open && restaurant.next_open_label
+                ? "text-amber-700"
+                : "text-[#686B78]"
+            }`}
+          >
+            <Clock className="size-3 shrink-0" />
+            <span className="truncate">
+              {!restaurant.is_open && restaurant.next_open_label
+                ? `${restaurant.next_open_label} IST`
+                : `${restaurant.today_hours_label} IST`}
+            </span>
+          </p>
+        ) : null}
       </div>
     </button>
   );

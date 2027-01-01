@@ -27,6 +27,40 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { formatINR, paiseToRupees, rupeesToPaise } from "@/lib/money";
+import {
+  DEFAULT_WEEKLY_OPENING_HOURS_IST,
+  IST_DAY_KEYS,
+  IST_DAY_LABELS,
+  parseHhmmToMinutes,
+  type IstDayKey,
+  type IstTimeWindow,
+  type RestaurantOpeningHoursIst,
+} from "@/lib/restaurant-hours";
+
+function buildWeeklyHoursState(
+  schedule?: RestaurantOpeningHoursIst | null
+): Record<IstDayKey, IstTimeWindow[]> {
+  if (!schedule) {
+    return {
+      mon: DEFAULT_WEEKLY_OPENING_HOURS_IST.mon.map((w) => ({ ...w })),
+      tue: DEFAULT_WEEKLY_OPENING_HOURS_IST.tue.map((w) => ({ ...w })),
+      wed: DEFAULT_WEEKLY_OPENING_HOURS_IST.wed.map((w) => ({ ...w })),
+      thu: DEFAULT_WEEKLY_OPENING_HOURS_IST.thu.map((w) => ({ ...w })),
+      fri: DEFAULT_WEEKLY_OPENING_HOURS_IST.fri.map((w) => ({ ...w })),
+      sat: DEFAULT_WEEKLY_OPENING_HOURS_IST.sat.map((w) => ({ ...w })),
+      sun: DEFAULT_WEEKLY_OPENING_HOURS_IST.sun.map((w) => ({ ...w })),
+    };
+  }
+  return {
+    mon: (schedule.mon ?? []).map((w) => ({ open: w.open, close: w.close })),
+    tue: (schedule.tue ?? []).map((w) => ({ open: w.open, close: w.close })),
+    wed: (schedule.wed ?? []).map((w) => ({ open: w.open, close: w.close })),
+    thu: (schedule.thu ?? []).map((w) => ({ open: w.open, close: w.close })),
+    fri: (schedule.fri ?? []).map((w) => ({ open: w.open, close: w.close })),
+    sat: (schedule.sat ?? []).map((w) => ({ open: w.open, close: w.close })),
+    sun: (schedule.sun ?? []).map((w) => ({ open: w.open, close: w.close })),
+  };
+}
 
 interface RestaurantDetail {
   id: string;
@@ -44,6 +78,7 @@ interface RestaurantDetail {
   payout_ifsc?: string | null;
   settlement_mode?: "ledger_manual" | "payu_split";
   is_open: boolean;
+  opening_hours_ist?: RestaurantOpeningHoursIst | null;
   avg_prep_mins: number;
 }
 
@@ -78,6 +113,10 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
   const [rLng, setRLng] = useState("");
   const [rPrep, setRPrep] = useState("20");
   const [rOpen, setROpen] = useState(true);
+  const [useCustomHours, setUseCustomHours] = useState(false);
+  const [weeklyHours, setWeeklyHours] = useState<
+    Record<IstDayKey, IstTimeWindow[]>
+  >(() => buildWeeklyHoursState(null));
   const [pHolder, setPHolder] = useState("");
   const [pUpi, setPUpi] = useState("");
   const [pBankAcct, setPBankAcct] = useState("");
@@ -141,6 +180,8 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       setRLng(String(r.lng));
       setRPrep(String(r.avg_prep_mins));
       setROpen(r.is_open);
+      setUseCustomHours(Boolean(r.opening_hours_ist));
+      setWeeklyHours(buildWeeklyHoursState(r.opening_hours_ist));
       setPHolder(r.payout_account_holder ?? "");
       setPUpi(r.payout_upi_id ?? "");
       setPIfsc(r.payout_ifsc ?? "");
@@ -183,6 +224,21 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
       return;
     }
 
+    if (useCustomHours) {
+      for (const day of IST_DAY_KEYS) {
+        for (const slot of weeklyHours[day]) {
+          const openMins = parseHhmmToMinutes(slot.open);
+          const closeMins = parseHhmmToMinutes(slot.close);
+          if (openMins === null || closeMins === null || openMins >= closeMins) {
+            setError(
+              `${IST_DAY_LABELS[day]}: Close time must be later than open time (IST HH:MM).`
+            );
+            return;
+          }
+        }
+      }
+    }
+
     setSavingRest(true);
     try {
       const res = await fetch(`/api/admin/restaurants/${restaurantId}`, {
@@ -196,6 +252,7 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
           lng: parsedLng,
           avg_prep_mins: parsedPrep,
           is_open: rOpen,
+          opening_hours_ist: useCustomHours ? weeklyHours : null,
           payout_account_holder: pHolder.trim() || null,
           payout_upi_id: pUpi.trim() || null,
           payout_ifsc: pIfsc.trim() ? pIfsc.trim().toUpperCase() : null,
@@ -213,8 +270,10 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
         return;
       }
       setRestaurant(data.restaurant);
+      setUseCustomHours(Boolean(data.restaurant.opening_hours_ist));
+      setWeeklyHours(buildWeeklyHoursState(data.restaurant.opening_hours_ist));
       setPBankAcct("");
-      setNotice("Restaurant details & payout settings saved.");
+      setNotice("Restaurant details, IST hours & payout settings saved.");
     } catch {
       setError("Network error saving restaurant.");
     } finally {
@@ -630,6 +689,176 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                 </div>
               </div>
             </div>
+            <div className="space-y-3 border-t border-[#EAECEF] pt-3 sm:col-span-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-[#111827]">
+                    Opening Hours (IST — Asia/Kolkata)
+                  </p>
+                  <p className="text-[11px] text-[#686B78]">
+                    Leave unchecked to follow global Food Direct hours only.
+                  </p>
+                </div>
+                <label
+                  htmlFor="edit-rest-custom-hours"
+                  className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#111827]"
+                >
+                  <input
+                    id="edit-rest-custom-hours"
+                    type="checkbox"
+                    checked={useCustomHours}
+                    onChange={(e) => setUseCustomHours(e.target.checked)}
+                    className="size-4 accent-[#00A859]"
+                  />
+                  <span>Use custom weekly IST opening hours</span>
+                </label>
+              </div>
+
+              {useCustomHours && (
+                <div className="space-y-2 rounded-xl border border-[#EAECEF] bg-[#F4F5F7]/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <span className="text-[11px] font-semibold text-[#686B78]">
+                      All times are 24-hour IST (e.g. 16:30 – 21:00). Close time is exclusive.
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const monCopy = weeklyHours.mon.map((w) => ({ ...w }));
+                        setWeeklyHours({
+                          mon: monCopy.map((w) => ({ ...w })),
+                          tue: monCopy.map((w) => ({ ...w })),
+                          wed: monCopy.map((w) => ({ ...w })),
+                          thu: monCopy.map((w) => ({ ...w })),
+                          fri: monCopy.map((w) => ({ ...w })),
+                          sat: monCopy.map((w) => ({ ...w })),
+                          sun: monCopy.map((w) => ({ ...w })),
+                        });
+                      }}
+                      className="h-7 rounded-lg border-[#EAECEF] bg-white px-2.5 text-[11px] font-bold text-[#111827]"
+                    >
+                      Copy Mon to all days
+                    </Button>
+                  </div>
+
+                  {IST_DAY_KEYS.map((day) => {
+                    const slots = weeklyHours[day];
+                    const isClosed = slots.length === 0;
+                    return (
+                      <div
+                        key={day}
+                        className="flex flex-col gap-2 rounded-lg bg-white px-3 py-2 sm:flex-row sm:items-start sm:justify-between"
+                      >
+                        <div className="flex w-28 shrink-0 items-center justify-between gap-2 pt-1 sm:justify-start">
+                          <span className="w-9 text-xs font-extrabold text-[#111827]">
+                            {IST_DAY_LABELS[day]}
+                          </span>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#686B78]">
+                            <input
+                              type="checkbox"
+                              checked={isClosed}
+                              onChange={(e) => {
+                                const closed = e.target.checked;
+                                setWeeklyHours((prev) => ({
+                                  ...prev,
+                                  [day]: closed
+                                    ? []
+                                    : [{ open: "07:00", close: "22:30" }],
+                                }));
+                              }}
+                              className="size-3.5 accent-[#111827]"
+                            />
+                            <span>Closed</span>
+                          </label>
+                        </div>
+
+                        <div className="flex flex-1 flex-col gap-1.5">
+                          {isClosed ? (
+                            <span className="pt-1 text-xs font-medium text-[#686B78]">
+                              Closed all day
+                            </span>
+                          ) : (
+                            slots.map((slot, idx) => (
+                              <div
+                                key={`${day}-${idx}`}
+                                className="flex flex-wrap items-center gap-2"
+                              >
+                                <input
+                                  type="time"
+                                  aria-label={`${IST_DAY_LABELS[day]} open time ${idx + 1}`}
+                                  value={slot.open}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setWeeklyHours((prev) => ({
+                                      ...prev,
+                                      [day]: prev[day].map((s, i) =>
+                                        i === idx ? { ...s, open: val } : s
+                                      ),
+                                    }));
+                                  }}
+                                  className="h-8 rounded-md border border-[#EAECEF] bg-white px-2 text-xs font-semibold text-[#111827] tabular-nums"
+                                />
+                                <span className="text-xs text-[#686B78]">to</span>
+                                <input
+                                  type="time"
+                                  aria-label={`${IST_DAY_LABELS[day]} close time ${idx + 1}`}
+                                  value={slot.close}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setWeeklyHours((prev) => ({
+                                      ...prev,
+                                      [day]: prev[day].map((s, i) =>
+                                        i === idx ? { ...s, close: val } : s
+                                      ),
+                                    }));
+                                  }}
+                                  className="h-8 rounded-md border border-[#EAECEF] bg-white px-2 text-xs font-semibold text-[#111827] tabular-nums"
+                                />
+                                {slots.length > 1 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove slot ${idx + 1} for ${IST_DAY_LABELS[day]}`}
+                                    onClick={() =>
+                                      setWeeklyHours((prev) => ({
+                                        ...prev,
+                                        [day]: prev[day].filter(
+                                          (_, i) => i !== idx
+                                        ),
+                                      }))
+                                    }
+                                    className="inline-flex size-7 items-center justify-center rounded-md border border-[#EAECEF] text-[#686B78] hover:bg-[#F4F5F7] hover:text-[#D32F2F]"
+                                  >
+                                    <X className="size-3.5" />
+                                  </button>
+                                )}
+                                {idx === slots.length - 1 && slots.length < 3 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setWeeklyHours((prev) => ({
+                                        ...prev,
+                                        [day]: [
+                                          ...prev[day],
+                                          { open: "16:30", close: "21:00" },
+                                        ],
+                                      }))
+                                    }
+                                    className="rounded-md border border-[#EAECEF] px-2 py-1 text-[11px] font-bold text-[#008F4C] hover:bg-[#00A859]/10"
+                                  >
+                                    + Split
+                                  </button>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1 sm:col-span-3">
               <label
                 htmlFor="edit-rest-open"
@@ -642,7 +871,9 @@ export function RestaurantManager({ restaurantId }: { restaurantId: string }) {
                   onChange={(e) => setROpen(e.target.checked)}
                   className="size-4 accent-[#00A859]"
                 />
-                <span>Restaurant is currently Open</span>
+                <span>
+                  Manual Override: Restaurant is Open (uncheck to close immediately for rain/sold-out)
+                </span>
               </label>
               <Button
                 type="submit"

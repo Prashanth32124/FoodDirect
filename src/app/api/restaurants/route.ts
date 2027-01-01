@@ -1,8 +1,13 @@
 import { NextResponse } from "next/server";
 import { haversineDistanceMeters } from "@/lib/geo";
 import { computeGstInclusivePaise } from "@/lib/gst";
+import { getOrderingHoursStatus } from "@/lib/orders/ordering-hours";
 import { getPilotConfig } from "@/lib/pricing";
 import { sortRestaurantsOpenFirst } from "@/lib/restaurant-discovery";
+import {
+  evaluateRestaurantHoursIst,
+  type RestaurantOpeningHoursIst,
+} from "@/lib/restaurant-hours";
 import { resolveRestaurantDeliveryRadiusMeters } from "@/lib/service-zone";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -14,6 +19,7 @@ interface PublicRestaurantDbRow {
   lat: number;
   lng: number;
   is_open: boolean;
+  opening_hours_ist?: RestaurantOpeningHoursIst | null;
   avg_prep_mins: number;
   delivery_radius_km?: number | string | null;
   created_at: string;
@@ -57,11 +63,21 @@ export async function GET(request: Request) {
 
   // CRITICAL: Project ONLY safe public columns.
   // NEVER return qr_secret_token or pg_beneficiary_id.
-  const { data: rows, error: restError } = await admin
-    .from("restaurants")
-    .select(
-      "id, name, area, address, lat, lng, is_open, avg_prep_mins, delivery_radius_km, created_at"
-    );
+  const [
+    { data: rows, error: restError },
+    { data: menuRows },
+    globalHours,
+  ] = await Promise.all([
+    admin
+      .from("restaurants")
+      .select(
+        "id, name, area, address, lat, lng, is_open, opening_hours_ist, avg_prep_mins, delivery_radius_km, created_at"
+      ),
+    admin
+      .from("menu_items")
+      .select("restaurant_id, name, category, is_veg, is_available, dine_in_price_paise"),
+    getOrderingHoursStatus(admin),
+  ]);
 
   if (restError) {
     return NextResponse.json(
@@ -69,10 +85,6 @@ export async function GET(request: Request) {
       { status: 500 }
     );
   }
-
-  const { data: menuRows } = await admin
-    .from("menu_items")
-    .select("restaurant_id, name, category, is_veg, is_available, dine_in_price_paise");
 
   interface MenuMetaRow {
     restaurant_id: string;
@@ -141,6 +153,7 @@ export async function GET(request: Request) {
             pilot.maxRadiusMeters
           );
           const agg = menuAgg.get(r.id);
+          const hours = evaluateRestaurantHoursIst(r, globalHours);
           return {
             id: r.id,
             name: r.name,
@@ -148,7 +161,10 @@ export async function GET(request: Request) {
             address: r.address,
             lat: r.lat,
             lng: r.lng,
-            is_open: r.is_open,
+            is_open: hours.isOpen,
+            opening_hours_ist: r.opening_hours_ist ?? null,
+            today_hours_label: hours.todayHoursLabel,
+            next_open_label: hours.nextOpenLabel,
             avg_prep_mins: r.avg_prep_mins,
             delivery_radius_km: Number((deliveryRadiusMeters / 1000).toFixed(2)),
             distance_meters: distanceMeters,

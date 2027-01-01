@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { computeGst5Paise, computeGstInclusivePaise } from "@/lib/gst";
+import { getOrderingHoursStatus } from "@/lib/orders/ordering-hours";
+import {
+  evaluateRestaurantHoursIst,
+  type RestaurantOpeningHoursIst,
+} from "@/lib/restaurant-hours";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 const uuidSchema = z.string().uuid();
@@ -22,11 +27,17 @@ export async function GET(_request: Request, context: RouteContext) {
   const admin = createAdminClient();
 
   // Safe public columns ONLY (no qr_secret_token or pg_beneficiary_id)
-  const { data: restaurant, error: restError } = await admin
-    .from("restaurants")
-    .select("id, name, area, address, lat, lng, is_open, avg_prep_mins, created_at")
-    .eq("id", validId.data)
-    .maybeSingle();
+  const [{ data: restaurant, error: restError }, globalHours] =
+    await Promise.all([
+      admin
+        .from("restaurants")
+        .select(
+          "id, name, area, address, lat, lng, is_open, opening_hours_ist, avg_prep_mins, created_at"
+        )
+        .eq("id", validId.data)
+        .maybeSingle(),
+      getOrderingHoursStatus(admin),
+    ]);
 
   if (restError) {
     return NextResponse.json(
@@ -78,9 +89,27 @@ export async function GET(_request: Request, context: RouteContext) {
     };
   });
 
+  const restRow = restaurant as {
+    id: string;
+    name: string;
+    area: string;
+    address: string;
+    lat: number;
+    lng: number;
+    is_open: boolean;
+    opening_hours_ist?: RestaurantOpeningHoursIst | null;
+    avg_prep_mins: number;
+    created_at: string;
+  };
+  const hours = evaluateRestaurantHoursIst(restRow, globalHours);
+
   return NextResponse.json({
     restaurant: {
-      ...restaurant,
+      ...restRow,
+      is_open: hours.isOpen,
+      opening_hours_ist: restRow.opening_hours_ist ?? null,
+      today_hours_label: hours.todayHoursLabel,
+      next_open_label: hours.nextOpenLabel,
       verified_dine_in: true,
     },
     menu_items: enrichedItems,

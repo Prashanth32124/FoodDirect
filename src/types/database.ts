@@ -1,3 +1,7 @@
+import type { RestaurantOpeningHoursIst } from "@/lib/restaurant-hours";
+
+export type { RestaurantOpeningHoursIst };
+
 export type UserRole = "customer" | "driver" | "merchant" | "admin";
 
 export type PartnerApprovalStatus =
@@ -201,6 +205,7 @@ export interface RestaurantRow {
   settlement_mode?: "ledger_manual" | "payu_split";
   pg_beneficiary_id: string | null;
   is_open: boolean;
+  opening_hours_ist?: RestaurantOpeningHoursIst | null;
   avg_prep_mins: number;
   delivery_radius_km?: number | string | null;
   created_at: string;
