@@ -57,6 +57,7 @@ interface AdminOrderRaw {
   dispute_open_bag_photo_url?: string | null;
   handover_mode?: string | null;
   all_items_confirmed?: boolean;
+  merchant_ready_at?: string | null;
   deadlock_escalated_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -85,7 +86,7 @@ export async function GET(request: Request) {
     let query = admin
       .from("orders")
       .select(
-        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, food_subtotal_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, cancel_stage, qr_scanned_at, pickup_bill_photo_url, handover_photo_url, dispute_open_bag_photo_url, handover_mode, all_items_confirmed, deadlock_escalated_at, created_at, updated_at"
+        "id, order_code, customer_id, restaurant_id, driver_id, status, delivery_address, delivery_lat, delivery_lng, house_flat_no, building_street, landmark, area_locality, city, pincode, delivery_accuracy_m, location_source, distance_meters, food_subtotal_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, cancel_stage, qr_scanned_at, pickup_bill_photo_url, handover_photo_url, dispute_open_bag_photo_url, handover_mode, all_items_confirmed, merchant_ready_at, deadlock_escalated_at, created_at, updated_at"
       )
       .order("created_at", { ascending: false });
 

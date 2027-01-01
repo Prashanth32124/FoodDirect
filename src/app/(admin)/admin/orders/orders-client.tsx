@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Loader2, Navigation, RefreshCw, Search } from "lucide-react";
+import { ConfirmActionModal } from "@/components/admin/ConfirmActionModal";
 import { buildAdminOrdersQueryParams } from "@/lib/admin-helpers";
 import {
   buildGoogleMapsTwoWheelerUrl,
@@ -48,6 +49,7 @@ interface AdminOrderItem {
   handover_photo_url?: string | null;
   dispute_open_bag_photo_url?: string | null;
   handover_mode?: string | null;
+  merchant_ready_at?: string | null;
   created_at: string;
   item_count: number;
   restaurant: { id: string; name: string; area: string } | null;
@@ -71,6 +73,11 @@ const FILTER_PILLS = [
 ];
 
 const ORDERS_PAGE_SIZE = 50;
+const READY_ELIGIBLE_STATUSES = new Set([
+  "CONFIRMED",
+  "DRIVER_ASSIGNED",
+  "DRIVER_AT_RESTAURANT",
+]);
 
 function orderStatusPillClass(status: string): string {
   if (
@@ -99,6 +106,11 @@ export function OrdersClient() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actingOrderId, setActingOrderId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<AdminOrderItem | null>(null);
+  const [rejectSubmitting, setRejectSubmitting] = useState(false);
+  const [rejectError, setRejectError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
@@ -166,14 +178,85 @@ export function OrdersClient() {
   }, [loadOrders]);
 
   useEffect(() => {
-    if (!autoRefresh || orders.length > ORDERS_PAGE_SIZE) return;
+    if (!autoRefresh || orders.length > ORDERS_PAGE_SIZE || rejectTarget) return;
     const intervalId = setInterval(() => {
       if (document.visibilityState === "visible") {
         void loadOrders({ silent: true });
       }
     }, 15_000);
     return () => clearInterval(intervalId);
-  }, [autoRefresh, orders.length, loadOrders]);
+  }, [autoRefresh, orders.length, rejectTarget, loadOrders]);
+
+  async function runMerchantOverride(
+    order: AdminOrderItem,
+    action: "accept" | "reject" | "mark_ready",
+    rejectReason?: string
+  ) {
+    setError(null);
+    setNotice(null);
+    if (action === "reject") {
+      setRejectError(null);
+      setRejectSubmitting(true);
+    } else {
+      setActingOrderId(order.id);
+    }
+
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(order.id)}/merchant-action`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action,
+            ...(action === "reject" && rejectReason?.trim()
+              ? { reject_reason: rejectReason.trim() }
+              : {}),
+          }),
+        }
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        refunded_paise?: number;
+        already_ready?: boolean;
+      };
+      if (!res.ok) {
+        const message = json.error ?? "Failed to update order status.";
+        if (action === "reject") {
+          setRejectError(message);
+        } else {
+          setError(message);
+        }
+        return;
+      }
+
+      if (action === "accept") {
+        setNotice(`Accepted ${order.order_code} on behalf of ${order.restaurant?.name ?? "restaurant"}.`);
+      } else if (action === "reject") {
+        setRejectTarget(null);
+        setNotice(
+          `Rejected ${order.order_code} and triggered wallet refund (${formatINR(json.refunded_paise ?? order.total_paise)}).`
+        );
+      } else {
+        setNotice(
+          json.already_ready
+            ? `${order.order_code} was already marked ready.`
+            : `Marked ${order.order_code} ready for pickup.`
+        );
+      }
+      await loadOrders({ silent: true });
+    } catch {
+      const msg = "Network error executing merchant override.";
+      if (action === "reject") {
+        setRejectError(msg);
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setActingOrderId(null);
+      setRejectSubmitting(false);
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -247,6 +330,11 @@ export function OrdersClient() {
       {error && (
         <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-4 py-3 text-[13px] font-medium text-[#D32F2F]">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-xl border border-[#00A859]/25 bg-[#00A859]/10 px-4 py-3 text-[13px] font-semibold text-[#008F4C]">
+          {notice}
         </div>
       )}
 
@@ -334,6 +422,62 @@ export function OrdersClient() {
                             <span className="mt-1 block text-[10px] font-bold text-[#686B78]">
                               {order.handover_mode}
                             </span>
+                          )}
+                          {order.status === "PAID_ESCROW" && (
+                            <div
+                              className="mt-1.5 flex flex-wrap gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                disabled={actingOrderId === order.id}
+                                onClick={() =>
+                                  void runMerchantOverride(order, "accept")
+                                }
+                                className="rounded-md bg-[#00A859] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#008F4C] disabled:opacity-50"
+                              >
+                                {actingOrderId === order.id ? "..." : "Accept"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actingOrderId === order.id}
+                                onClick={() => {
+                                  setRejectError(null);
+                                  setRejectTarget(order);
+                                }}
+                                className="rounded-md border border-[#D32F2F]/35 bg-white px-2 py-0.5 text-[10px] font-bold text-[#D32F2F] hover:bg-[#D32F2F]/5 disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                          {READY_ELIGIBLE_STATUSES.has(order.status) && (
+                            <div
+                              className="mt-1.5 flex flex-wrap gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {order.merchant_ready_at ? (
+                                <span className="inline-flex rounded-md border border-[#00A859]/25 bg-[#00A859]/10 px-2 py-0.5 text-[10px] font-bold text-[#008F4C]">
+                                  Ready ✓
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={actingOrderId === order.id}
+                                  onClick={() =>
+                                    void runMerchantOverride(
+                                      order,
+                                      "mark_ready"
+                                    )
+                                  }
+                                  className="rounded-md bg-[#111827] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#1F2937] disabled:opacity-50"
+                                >
+                                  {actingOrderId === order.id
+                                    ? "..."
+                                    : "Mark Ready"}
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="px-4 py-3 text-[12px]">
@@ -586,6 +730,40 @@ export function OrdersClient() {
           </button>
         </div>
       )}
+
+      <ConfirmActionModal
+        open={Boolean(rejectTarget)}
+        title={`Reject Order ${rejectTarget?.order_code ?? ""}?`}
+        description="This cancels the order on behalf of the restaurant and immediately refunds the customer's wallet under the standard Stage-1 refund flow."
+        details={
+          rejectTarget
+            ? [
+                {
+                  label: "Restaurant",
+                  value: rejectTarget.restaurant?.name ?? "Restaurant",
+                },
+                {
+                  label: "Refund Amount",
+                  value: formatINR(rejectTarget.total_paise),
+                },
+              ]
+            : undefined
+        }
+        confirmLabel="Reject & Refund"
+        tone="danger"
+        reasonLabel="Reason (optional)"
+        reasonPlaceholder="Out of stock / kitchen closed..."
+        submitting={rejectSubmitting}
+        error={rejectError}
+        onCancel={() => {
+          setRejectTarget(null);
+          setRejectError(null);
+        }}
+        onConfirm={async (reason) => {
+          if (!rejectTarget) return;
+          await runMerchantOverride(rejectTarget, "reject", reason);
+        }}
+      />
     </div>
   );
 }

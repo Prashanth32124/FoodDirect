@@ -1,27 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
+import {
+  executeMerchantOrderReady,
+  type OrderForMerchantReady,
+} from "@/lib/orders/merchant-actions";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { OrderStatus } from "@/types/database";
 
 const uuidSchema = z.string().uuid();
 
-const READY_ELIGIBLE_STATUSES: OrderStatus[] = [
-  "CONFIRMED",
-  "DRIVER_ASSIGNED",
-  "DRIVER_AT_RESTAURANT",
-];
-
 interface RouteContext {
   params: Promise<{ id: string }>;
-}
-
-interface OrderForReady {
-  id: string;
-  order_code: string;
-  restaurant_id: string;
-  status: OrderStatus;
-  merchant_ready_at?: string | null;
 }
 
 export async function POST(request: Request, context: RouteContext) {
@@ -51,7 +40,7 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    const order = orderData as OrderForReady | null;
+    const order = orderData as OrderForMerchantReady | null;
     if (!order) {
       return NextResponse.json(
         { error: "Order not found.", code: "ORDER_NOT_FOUND" },
@@ -72,53 +61,7 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    if (!READY_ELIGIBLE_STATUSES.includes(order.status)) {
-      return NextResponse.json(
-        {
-          error: "Order cannot be marked ready in its current state.",
-          code: "INVALID_STATE",
-        },
-        { status: 409 }
-      );
-    }
-
-    if (order.merchant_ready_at) {
-      return NextResponse.json(
-        { order, already_ready: true },
-        { status: 200 }
-      );
-    }
-
-    const readyAtIso = new Date().toISOString();
-    const { data: updated, error: updateError } = await admin
-      .from("orders")
-      .update({ merchant_ready_at: readyAtIso })
-      .eq("id", order.id)
-      .in("status", READY_ELIGIBLE_STATUSES)
-      .select("id, order_code, restaurant_id, status, merchant_ready_at")
-      .maybeSingle();
-
-    if (updateError) {
-      return NextResponse.json(
-        { error: updateError.message, code: "DB_ERROR" },
-        { status: 500 }
-      );
-    }
-
-    if (!updated) {
-      return NextResponse.json(
-        {
-          error: "Order state changed concurrently.",
-          code: "INVALID_STATE",
-        },
-        { status: 409 }
-      );
-    }
-
-    return NextResponse.json(
-      { order: updated, already_ready: false },
-      { status: 200 }
-    );
+    return executeMerchantOrderReady(admin, order);
   } catch (error) {
     return authErrorResponse(error);
   }
