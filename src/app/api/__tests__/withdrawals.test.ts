@@ -1014,4 +1014,31 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
     const overCapJson = (await overCapB.json()) as { code?: string };
     expect(overCapJson.code).toBe("AMOUNT_EXCEEDS_ORDER_PAID");
   });
+
+  it("distinguishes manual mark_paid stepper copy from PayU-confirmed refunds", () => {
+    const manualPaid = resolveRefundStepperState({
+      status: "PAID",
+      payuRequestId: null,
+      utrOrRef: "855038512011",
+    });
+    expect(manualPaid.steps[2]?.title).toBe("Recorded manually by Admin");
+    expect(manualPaid.steps[2]?.subtitle).not.toMatch(/confirmed by PayU/i);
+    expect(manualPaid.steps[3]?.subtitle).toBe(
+      "Marked settled (Manual Ref: 855038512011) — verify bank/PayU dashboard if needed."
+    );
+    expect(manualPaid.steps[3]?.badgeRefLabel).toBe("Manual Ref / UTR");
+
+    const payuConfirmed = resolveRefundStepperState({
+      status: "PAID",
+      payuRequestId: "24285949262",
+      utrOrRef: "ARN24285949262",
+    });
+    expect(payuConfirmed.steps[2]?.subtitle).toBe(
+      "Processed and confirmed by PayU."
+    );
+    expect(payuConfirmed.steps[3]?.subtitle).toBe(
+      "Confirmed refunded to your original payment source."
+    );
+    expect(payuConfirmed.steps[3]?.badgeRefLabel).toBe("Bank ARN / RRN / UTR");
+  });
 });

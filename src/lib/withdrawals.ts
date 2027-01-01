@@ -237,16 +237,27 @@ export function resolveRefundStepperState(params: {
   const isCancelledOrRejected = status === "CANCELLED" || status === "REJECTED";
   const isPaid = status === "PAID";
   const isProcessingPayu = status === "PROCESSING_PAYU";
+  const hasPayuRequestId = Boolean(payuRequestId?.trim());
+  const isManualPaid = isPaid && !hasPayuRequestId;
 
   const step3: RefundStepperStep = isPaid
-    ? {
-        step: 3,
-        title: "Processing at PayU / Bank",
-        state: "done",
-        subtitle: "Processed and confirmed by PayU.",
-        badgeRefLabel: payuRequestId ? "PayU Request ID" : null,
-        badgeRefValue: payuRequestId ?? null,
-      }
+    ? isManualPaid
+      ? {
+          step: 3,
+          title: "Recorded manually by Admin",
+          state: "done",
+          subtitle: "Recorded manually by Admin (not automated via PayU API).",
+          badgeRefLabel: null,
+          badgeRefValue: null,
+        }
+      : {
+          step: 3,
+          title: "Processing at PayU / Bank",
+          state: "done",
+          subtitle: "Processed and confirmed by PayU.",
+          badgeRefLabel: "PayU Request ID",
+          badgeRefValue: payuRequestId!.trim(),
+        }
     : isProcessingPayu
       ? {
           step: 3,
@@ -297,15 +308,27 @@ export function resolveRefundStepperState(params: {
       : utrOrRef || payuRequestId || null;
 
   const step4: RefundStepperStep = isPaid
-    ? {
-        step: 4,
-        title: "Credited to Bank / UPI",
-        state: "done",
-        subtitle: "Confirmed refunded to your original payment source.",
-        timestamp: processedAt ?? null,
-        badgeRefLabel: finalRef ? "Bank ARN / RRN / UTR" : null,
-        badgeRefValue: finalRef,
-      }
+    ? isManualPaid
+      ? {
+          step: 4,
+          title: "Credited to Bank / UPI",
+          state: "done",
+          subtitle: finalRef
+            ? `Marked settled (Manual Ref: ${finalRef}) — verify bank/PayU dashboard if needed.`
+            : "Marked settled manually — verify bank/PayU dashboard if needed.",
+          timestamp: processedAt ?? null,
+          badgeRefLabel: finalRef ? "Manual Ref / UTR" : null,
+          badgeRefValue: finalRef,
+        }
+      : {
+          step: 4,
+          title: "Credited to Bank / UPI",
+          state: "done",
+          subtitle: "Confirmed refunded to your original payment source.",
+          timestamp: processedAt ?? null,
+          badgeRefLabel: finalRef ? "Bank ARN / RRN / UTR" : null,
+          badgeRefValue: finalRef,
+        }
     : {
         step: 4,
         title: "Credited to Bank / UPI",
