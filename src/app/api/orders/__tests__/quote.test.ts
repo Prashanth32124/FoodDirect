@@ -357,7 +357,7 @@ describe("discovery and quote API routes", () => {
       quote: { distance_meters: number; delivery_fee_paise: number };
     };
     expect(quote.distance_meters).toBeGreaterThan(2500);
-    expect(quote.delivery_fee_paise).toBeGreaterThan(2500);
+    expect(quote.delivery_fee_paise).toBe(2310);
 
     // ~3.33 km north (outside 2.5 km pilot zone)
     const outsideRes = await quoteOrder(

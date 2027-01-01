@@ -14,9 +14,9 @@ import {
 } from "@/lib/service-zone";
 import type { MenuItemRow, RestaurantRow } from "@/types/database";
 
-export const DELIVERY_TIER_1_MAX_METERS = 7000; // Up to 7.0 km road distance
-export const DELIVERY_TIER_1_FEE_PAISE = 3000; // ₹30.00 flat base (excl. 5% GST)
-export const DELIVERY_TIER_2_FEE_PAISE = 7000; // ₹70.00 flat base beyond 7.0 km (excl. 5% GST)
+export const DELIVERY_BASE_MAX_METERS = 3000; // Up to 3.0 km road distance
+export const DELIVERY_BASE_FEE_PAISE = 2200; // ₹22.00 flat base (excl. 5% GST)
+export const DELIVERY_EXTRA_PER_KM_PAISE = 800; // +₹8.00/km beyond 3.0 km, pro-rated per meter
 export const PLATFORM_FEE_PAISE = 0; // Default ₹0.00 handling fee (configurable via PLATFORM_FEE_PAISE env var)
 
 /**
@@ -132,24 +132,26 @@ export function getPilotConfig(): PilotConfig {
 }
 
 /**
- * Pure integer-paise Ownly-style two-tier flat delivery fee calculation (excl. 5% GST):
- * - Tier 1 (up to 7,000m road distance): ₹30.00 (3000 paise)
- * - Tier 2 (above 7,000m road distance): ₹70.00 (7000 paise)
+ * Ownly-style km-based delivery fee calculation (excl. 5% GST):
+ * - Up to 3,000m road distance: ₹22.00 (2200 paise)
+ * - Beyond 3,000m: +₹8.00/km (800 paise/km), pro-rated smoothly per meter
  */
 export function calculateDeliveryFeePaise(distanceMeters: number): number {
-  if (
-    typeof distanceMeters !== "number" ||
-    !Number.isSafeInteger(distanceMeters) ||
-    distanceMeters < 0
-  ) {
-    throw new RangeError(
-      "distanceMeters must be a non-negative safe integer."
-    );
+  if (typeof distanceMeters !== "number" || !Number.isFinite(distanceMeters)) {
+    throw new RangeError("distanceMeters must be a finite number.");
   }
 
-  return distanceMeters <= DELIVERY_TIER_1_MAX_METERS
-    ? DELIVERY_TIER_1_FEE_PAISE
-    : DELIVERY_TIER_2_FEE_PAISE;
+  const meters = Math.max(0, Math.round(distanceMeters));
+  if (meters <= DELIVERY_BASE_MAX_METERS) {
+    return DELIVERY_BASE_FEE_PAISE;
+  }
+
+  return (
+    DELIVERY_BASE_FEE_PAISE +
+    Math.round(
+      ((meters - DELIVERY_BASE_MAX_METERS) * DELIVERY_EXTRA_PER_KM_PAISE) / 1000
+    )
+  );
 }
 
 /**

@@ -4708,7 +4708,7 @@ export function CustomerWebApp({
                               </span>
                             </div>
                             <p className="text-[11px] font-medium text-[#686B78]">
-                              ₹30 up to 7 km &bull; ₹70 beyond 7 km (+5% GST)
+                              ₹22 up to 3 km &bull; +₹8/km beyond (+5% GST)
                             </p>
                           </div>
                           <div className="flex justify-between">

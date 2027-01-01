@@ -10,9 +10,9 @@ import { computeOrderSettlementSplit } from "@/lib/payments/payu-split";
 import {
   calculateDeliveryFeePaise,
   computeRoadDistanceMeters,
-  DELIVERY_TIER_1_FEE_PAISE,
-  DELIVERY_TIER_1_MAX_METERS,
-  DELIVERY_TIER_2_FEE_PAISE,
+  DELIVERY_BASE_FEE_PAISE,
+  DELIVERY_BASE_MAX_METERS,
+  DELIVERY_EXTRA_PER_KM_PAISE,
   getPilotConfig,
   getPlatformFeePaise,
   PLATFORM_FEE_PAISE,
@@ -44,20 +44,23 @@ describe("pricing helpers", () => {
     expect(getPlatformFeePaise()).toBe(0);
   });
 
-  it("calculates exact Ownly-style two-tier flat delivery fees + 5% GST", () => {
-    expect(DELIVERY_TIER_1_MAX_METERS).toBe(7000);
-    expect(DELIVERY_TIER_1_FEE_PAISE).toBe(3000);
-    expect(DELIVERY_TIER_2_FEE_PAISE).toBe(7000);
+  it("calculates exact Ownly km-based delivery fees (₹22 up to 3 km, +₹8/km pro-rated per meter) + 5% GST", () => {
+    expect(DELIVERY_BASE_MAX_METERS).toBe(3000);
+    expect(DELIVERY_BASE_FEE_PAISE).toBe(2200);
+    expect(DELIVERY_EXTRA_PER_KM_PAISE).toBe(800);
 
     const tiers = [
-      { meters: 0, base: 3000, gst: 150, total: 3150 },
-      { meters: 1000, base: 3000, gst: 150, total: 3150 },
-      { meters: 2000, base: 3000, gst: 150, total: 3150 },
-      { meters: 5000, base: 3000, gst: 150, total: 3150 },
-      { meters: 7000, base: 3000, gst: 150, total: 3150 },
-      { meters: 7001, base: 7000, gst: 350, total: 7350 },
-      { meters: 10000, base: 7000, gst: 350, total: 7350 },
-      { meters: 15000, base: 7000, gst: 350, total: 7350 },
+      { meters: 1000, base: 2200, gst: 110, total: 2310 },
+      { meters: 2000, base: 2200, gst: 110, total: 2310 },
+      { meters: 3000, base: 2200, gst: 110, total: 2310 },
+      { meters: 3001, base: 2201, gst: 110, total: 2311 },
+      { meters: 3500, base: 2600, gst: 130, total: 2730 },
+      { meters: 4000, base: 3000, gst: 150, total: 3150 },
+      { meters: 5000, base: 3800, gst: 190, total: 3990 },
+      { meters: 7000, base: 5400, gst: 270, total: 5670 },
+      { meters: 7500, base: 5800, gst: 290, total: 6090 },
+      { meters: 10000, base: 7800, gst: 390, total: 8190 },
+      { meters: 15000, base: 11800, gst: 590, total: 12390 },
     ];
     for (const tier of tiers) {
       const base = calculateDeliveryFeePaise(tier.meters);
@@ -68,37 +71,42 @@ describe("pricing helpers", () => {
     }
 
     // Driver earnings = 100% of delivery base (excl. GST) + 100% of tip_paise
-    const tier1Split = computeOrderSettlementSplit({
+    const base3km = calculateDeliveryFeePaise(3000);
+    const split3km = computeOrderSettlementSplit({
       food_base_paise: 10000,
       food_subtotal_paise: 10500,
-      delivery_base_paise: calculateDeliveryFeePaise(5000),
-      delivery_fee_paise: computeGstInclusivePaise(calculateDeliveryFeePaise(5000)),
+      delivery_base_paise: base3km,
+      delivery_fee_paise: computeGstInclusivePaise(base3km),
       platform_fee_paise: 0,
       tip_paise: 2000,
-      total_paise: 10500 + 3150 + 2000,
+      total_paise: 10500 + 2310 + 2000,
     });
-    expect(tier1Split.driver_delivery_paise).toBe(3000);
-    expect(tier1Split.driver_tip_paise).toBe(2000);
-    expect(tier1Split.driver_delivery_paise + tier1Split.driver_tip_paise).toBe(5000);
+    expect(split3km.driver_delivery_paise).toBe(2200);
+    expect(split3km.driver_tip_paise).toBe(2000);
+    expect(split3km.driver_delivery_paise + split3km.driver_tip_paise).toBe(4200);
 
-    const tier2Split = computeOrderSettlementSplit({
+    const base10km = calculateDeliveryFeePaise(10000);
+    const split10km = computeOrderSettlementSplit({
       food_base_paise: 10000,
       food_subtotal_paise: 10500,
-      delivery_base_paise: calculateDeliveryFeePaise(10000),
-      delivery_fee_paise: computeGstInclusivePaise(calculateDeliveryFeePaise(10000)),
+      delivery_base_paise: base10km,
+      delivery_fee_paise: computeGstInclusivePaise(base10km),
       platform_fee_paise: 0,
       tip_paise: 3000,
-      total_paise: 10500 + 7350 + 3000,
+      total_paise: 10500 + 8190 + 3000,
     });
-    expect(tier2Split.driver_delivery_paise).toBe(7000);
-    expect(tier2Split.driver_tip_paise).toBe(3000);
-    expect(tier2Split.driver_delivery_paise + tier2Split.driver_tip_paise).toBe(10000);
+    expect(split10km.driver_delivery_paise).toBe(7800);
+    expect(split10km.driver_tip_paise).toBe(3000);
+    expect(split10km.driver_delivery_paise + split10km.driver_tip_paise).toBe(10800);
   });
 
-  it("rejects negative and floating-point distances", () => {
-    expect(() => calculateDeliveryFeePaise(-1)).toThrow(RangeError);
-    expect(() => calculateDeliveryFeePaise(2000.5)).toThrow(RangeError);
+  it("rejects non-finite distances and clamps/rounds finite distances cleanly", () => {
     expect(() => calculateDeliveryFeePaise(Number.NaN)).toThrow(RangeError);
+    expect(() => calculateDeliveryFeePaise(Number.POSITIVE_INFINITY)).toThrow(
+      RangeError
+    );
+    expect(calculateDeliveryFeePaise(-1)).toBe(2200);
+    expect(calculateDeliveryFeePaise(3500.4)).toBe(2600);
   });
 
   it("falls back to Math.round(haversine * 1.25) when GOOGLE_MAPS_API_KEY is unset", async () => {
@@ -264,13 +272,13 @@ describe("pricing helpers", () => {
     expect(outside.maxMeters).toBe(200);
     expect(outside.blocked).toBe(true);
 
-    // Two-tier flat fee formula: ₹30.00 up to 7.0 km, ₹70.00 beyond 7.0 km (+5% GST)
-    expect(calculateDeliveryFeePaise(2000)).toBe(3000);
-    expect(calculateDeliveryFeePaise(7000)).toBe(3000);
-    expect(calculateDeliveryFeePaise(7001)).toBe(7000);
-    expect(computeGst5Paise(calculateDeliveryFeePaise(7000))).toBe(150);
-    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(7000))).toBe(3150);
-    expect(computeGst5Paise(calculateDeliveryFeePaise(10000))).toBe(350);
-    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(10000))).toBe(7350);
+    // Ownly km-based fee formula: ₹22.00 up to 3.0 km, +₹8.00/km pro-rated per meter (+5% GST)
+    expect(calculateDeliveryFeePaise(3000)).toBe(2200);
+    expect(calculateDeliveryFeePaise(7000)).toBe(5400);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(7000))).toBe(270);
+    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(7000))).toBe(5670);
+    expect(calculateDeliveryFeePaise(10000)).toBe(7800);
+    expect(computeGst5Paise(calculateDeliveryFeePaise(10000))).toBe(390);
+    expect(computeGstInclusivePaise(calculateDeliveryFeePaise(10000))).toBe(8190);
   });
 });

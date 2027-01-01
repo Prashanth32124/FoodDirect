@@ -394,22 +394,22 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
 
   it("handles 100% UPI checkout + valid success webhook -> PAID_ESCROW", async () => {
     resetState(0);
-    // 2 * 10500 (10000 base + 500 GST) = 21000 food + 3150 (3000 base + 150 GST) del + 0 plat = 24150
+    // 2 * 10500 (10000 base + 500 GST) = 21000 food + 2310 (2200 base + 110 GST) del + 0 plat = 23310
     const created = await createCustomerOrder(false, 2);
     expect(created.status).toBe(201);
     expect(created.data.order.status).toBe("CREATED");
     expect(created.data.order.food_base_paise).toBe(20000);
     expect(created.data.order.food_gst_paise).toBe(1000);
-    expect(created.data.order.delivery_base_paise).toBe(3000);
-    expect(created.data.order.delivery_gst_paise).toBe(150);
-    expect(created.data.order.total_paise).toBe(24150);
-    expect(created.data.order.upi_paid_paise).toBe(24150);
+    expect(created.data.order.delivery_base_paise).toBe(2200);
+    expect(created.data.order.delivery_gst_paise).toBe(110);
+    expect(created.data.order.total_paise).toBe(23310);
+    expect(created.data.order.upi_paid_paise).toBe(23310);
     expect(created.data.payment.required).toBe(true);
 
     const hookRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      24150
+      23310
     );
     expect(hookRes.status).toBe(200);
     expect(state.orders.get(created.data.order.id)?.status).toBe("PAID_ESCROW");
@@ -417,17 +417,17 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
 
   it("handles hybrid wallet + UPI split: hold on create -> capture on success webhook", async () => {
     resetState(10000); // ₹100.00 wallet
-    const created = await createCustomerOrder(true, 2); // total ₹241.50 => wallet 10000, UPI 14150
+    const created = await createCustomerOrder(true, 2); // total ₹233.10 => wallet 10000, UPI 13310
     expect(created.status).toBe(201);
     expect(created.data.order.wallet_used_paise).toBe(10000);
-    expect(created.data.order.upi_paid_paise).toBe(14150);
+    expect(created.data.order.upi_paid_paise).toBe(13310);
     expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(0);
     expect(getWallet(CUSTOMER_ID).held_balance_paise).toBe(10000);
 
     const hookRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      14150
+      13310
     );
     expect(hookRes.status).toBe(200);
     expect(state.orders.get(created.data.order.id)?.status).toBe("PAID_ESCROW");
@@ -444,7 +444,7 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     const failRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_FAILED_WEBHOOK",
-      14150
+      13310
     );
     expect(failRes.status).toBe(200);
     expect(state.orders.get(created.data.order.id)?.status).toBe("CANCELLED_FREE");
@@ -453,12 +453,12 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
   });
 
   it("settles 100% wallet checkout immediately with zero UPI session", async () => {
-    resetState(50000); // ₹500.00 wallet covers ₹241.50
+    resetState(50000); // ₹500.00 wallet covers ₹233.10
     const created = await createCustomerOrder(true, 2);
     expect(created.status).toBe(201);
     expect(created.data.payment.required).toBe(false);
     expect(created.data.order.status).toBe("PAID_ESCROW");
-    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(25850);
+    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(26690);
     expect(getWallet(CUSTOMER_ID).held_balance_paise).toBe(0);
   });
 
@@ -469,7 +469,7 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     const forgedRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      14150,
+      13310,
       "forged-invalid-signature"
     );
     expect(forgedRes.status).toBe(401);
@@ -479,12 +479,12 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
 
   it("rejects mismatched webhook payment amount with 400 and zero capture (Guard #2)", async () => {
     resetState(10000);
-    const created = await createCustomerOrder(true, 2); // expects 14150 paise UPI
+    const created = await createCustomerOrder(true, 2); // expects 13310 paise UPI
 
     const mismatchRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      100 // ₹1.00 instead of ₹141.50!
+      100 // ₹1.00 instead of ₹133.10!
     );
     expect(mismatchRes.status).toBe(400);
     expect(((await mismatchRes.json()) as { code: string }).code).toBe(
@@ -506,7 +506,7 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     const retry1 = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      14150
+      13310
     );
     expect(retry1.status).toBe(200);
     expect(((await retry1.json()) as { idempotent: boolean }).idempotent).toBe(
@@ -518,14 +518,14 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     const retry2 = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      14150
+      13310
     );
     expect(retry2.status).toBe(200);
     expect(state.ledger.size).toBe(ledgerSizeAfterFirstCapture);
   });
 
   it("returns the same order on duplicate client_idempotency_key without double-debiting", async () => {
-    resetState(50000); // ₹500.00 wallet covers ₹241.50
+    resetState(50000); // ₹500.00 wallet covers ₹233.10
     const key = "ord_test_idem_abc123";
 
     const first = await createCustomerOrder(true, 2, key);
@@ -533,20 +533,20 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     expect(first.data.idempotent).toBeUndefined();
     expect(first.data.order.status).toBe("PAID_ESCROW");
     expect(state.orders.size).toBe(1);
-    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(25850);
+    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(26690);
 
     const second = await createCustomerOrder(true, 2, key);
     expect(second.status).toBe(200);
     expect(second.data.idempotent).toBe(true);
     expect(second.data.order.id).toBe(first.data.order.id);
     expect(state.orders.size).toBe(1);
-    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(25850);
+    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(26690);
     expect(getWallet(CUSTOMER_ID).held_balance_paise).toBe(0);
   });
 
   it("credits upi_paid_paise idempotently when PAYMENT_SUCCESS_WEBHOOK arrives on CANCELLED_FREE", async () => {
     resetState(10000); // ₹100.00 wallet
-    const created = await createCustomerOrder(true, 2); // total 24150 => wallet 10000, UPI 14150
+    const created = await createCustomerOrder(true, 2); // total 23310 => wallet 10000, UPI 13310
     const orderId = created.data.order.id;
 
     // Simulate customer cancelling pre-pay (wallet hold released) before late UPI webhook arrives
@@ -556,18 +556,18 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     getWallet(CUSTOMER_ID).held_balance_paise = 0;
     getWallet(CUSTOMER_ID).cached_balance_paise = 10000;
 
-    const late1 = await sendSignedWebhook(orderId, "PAYMENT_SUCCESS_WEBHOOK", 14150);
+    const late1 = await sendSignedWebhook(orderId, "PAYMENT_SUCCESS_WEBHOOK", 13310);
     expect(late1.status).toBe(200);
     const body1 = (await late1.json()) as { late_payment_refunded_paise: number };
-    expect(body1.late_payment_refunded_paise).toBe(14150);
+    expect(body1.late_payment_refunded_paise).toBe(13310);
     expect(order.cancel_stage).toBe("LATE_PAYMENT_REFUNDED");
-    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(10000 + 14150);
+    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(10000 + 13310);
     expect(state.ledger.has(`late_pay_refund_${orderId}`)).toBe(true);
 
     // Duplicate late webhook must NOT double-credit
-    const late2 = await sendSignedWebhook(orderId, "PAYMENT_SUCCESS_WEBHOOK", 14150);
+    const late2 = await sendSignedWebhook(orderId, "PAYMENT_SUCCESS_WEBHOOK", 13310);
     expect(late2.status).toBe(200);
-    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(10000 + 14150);
+    expect(getWallet(CUSTOMER_ID).cached_balance_paise).toBe(10000 + 13310);
   });
 
   it("rejects non-INR webhook currency with 400 CURRENCY_MISMATCH", async () => {
@@ -576,7 +576,7 @@ describe("order creation, hybrid wallet split & Cashfree webhook flows", () => {
     const usdRes = await sendSignedWebhook(
       created.data.order.id,
       "PAYMENT_SUCCESS_WEBHOOK",
-      24150,
+      23310,
       undefined,
       "USD"
     );
