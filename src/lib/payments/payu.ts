@@ -597,3 +597,197 @@ export async function initiatePayuRefund(params: {
     error: msg || "PayU refund was not accepted; process manually with UTR.",
   };
 }
+
+export interface PayuActionStatusResult {
+  ok: boolean;
+  request_id: string;
+  refund_status: "success" | "failure" | "pending";
+  bank_arn: string | null;
+  bank_ref_num: string | null;
+  utr_no: string | null;
+  best_ref: string | null;
+  raw_status: string;
+  raw_msg: string;
+  error?: string;
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function pickCleanString(
+  obj: Record<string, unknown> | null,
+  keys: string[]
+): string | null {
+  if (!obj) return null;
+  for (const key of keys) {
+    const raw = obj[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+    if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  }
+  return null;
+}
+
+function unwrapPayuActionDetail(
+  transactionDetails: unknown,
+  requestId: string
+): Record<string, unknown> | null {
+  const root = asRecord(transactionDetails);
+  if (!root) return null;
+  const direct = asRecord(root[requestId]);
+  const candidate = direct ?? asRecord(Object.values(root)[0]);
+  if (!candidate) return null;
+  if (
+    "status" in candidate ||
+    "bank_arn" in candidate ||
+    "bank_ref_num" in candidate ||
+    "UTR_no" in candidate ||
+    "utr_no" in candidate
+  ) {
+    return candidate;
+  }
+  const nested = asRecord(Object.values(candidate)[0]);
+  return nested ?? candidate;
+}
+
+function normalizePayuRefundStatus(
+  rawStatus: string
+): "success" | "failure" | "pending" {
+  const s = rawStatus.trim().toLowerCase();
+  if (s === "success" || s === "captured" || s === "settled") return "success";
+  if (
+    s === "failure" ||
+    s === "failed" ||
+    s === "dropped" ||
+    s === "bounced" ||
+    s === "cancelled" ||
+    s === "canceled"
+  ) {
+    return "failure";
+  }
+  return "pending";
+}
+
+/**
+ * Checks a PayU refund/action status server-to-server using `check_action_status`.
+ * Command hash formula: sha512(key|check_action_status|request_id|SALT)
+ */
+export async function checkPayuActionStatus(
+  payuRequestId: string
+): Promise<PayuActionStatusResult> {
+  const requestId = payuRequestId.trim();
+  if (!requestId) {
+    return {
+      ok: false,
+      request_id: "",
+      refund_status: "pending",
+      bank_arn: null,
+      bank_ref_num: null,
+      utr_no: null,
+      best_ref: null,
+      raw_status: "",
+      raw_msg: "",
+      error: "Missing PayU request_id.",
+    };
+  }
+
+  const { key, salt } = getPayuCredentials();
+  const { verifyUrl } = getPayuEndpoints();
+  const command = "check_action_status";
+  const hash = generatePayuCommandHash(key, command, requestId, salt);
+
+  const form = new URLSearchParams();
+  form.set("key", key);
+  form.set("command", command);
+  form.set("var1", requestId);
+  form.set("hash", hash);
+
+  let response: Response;
+  try {
+    response = await fetch(verifyUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      request_id: requestId,
+      refund_status: "pending",
+      bank_arn: null,
+      bank_ref_num: null,
+      utr_no: null,
+      best_ref: null,
+      raw_status: "",
+      raw_msg: "",
+      error:
+        err instanceof Error
+          ? `PayU status check network error: ${err.message}`
+          : "PayU status check network error.",
+    };
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    return {
+      ok: false,
+      request_id: requestId,
+      refund_status: "pending",
+      bank_arn: null,
+      bank_ref_num: null,
+      utr_no: null,
+      best_ref: null,
+      raw_status: "",
+      raw_msg: errText.slice(0, 300),
+      error: `PayU check_action_status failed (${response.status}).`,
+    };
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    status?: number;
+    msg?: string;
+    transaction_details?: unknown;
+  };
+  const detail = unwrapPayuActionDetail(data.transaction_details, requestId);
+  const rawStatus = pickCleanString(detail, ["status"]) ?? "";
+  const rawMsg =
+    pickCleanString(detail, ["msg", "message", "error_Message", "field9"]) ??
+    String(data.msg ?? "").trim();
+  const bankArn = pickCleanString(detail, ["bank_arn"]);
+  const bankRefNum = pickCleanString(detail, ["bank_ref_num"]);
+  const utrNo = pickCleanString(detail, ["UTR_no", "utr_no", "utr"]);
+  const bestRef = bankArn || bankRefNum || utrNo || null;
+
+  if (!detail && Number(data.status) !== 1) {
+    return {
+      ok: false,
+      request_id: requestId,
+      refund_status: "pending",
+      bank_arn: null,
+      bank_ref_num: null,
+      utr_no: null,
+      best_ref: null,
+      raw_status: rawStatus,
+      raw_msg: rawMsg,
+      error: rawMsg || "PayU did not return details for this request_id.",
+    };
+  }
+
+  return {
+    ok: true,
+    request_id: requestId,
+    refund_status: normalizePayuRefundStatus(rawStatus),
+    bank_arn: bankArn,
+    bank_ref_num: bankRefNum,
+    utr_no: utrNo,
+    best_ref: bestRef,
+    raw_status: rawStatus || "pending",
+    raw_msg: rawMsg,
+  };
+}

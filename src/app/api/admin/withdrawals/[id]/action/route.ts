@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authErrorResponse, requireRole } from "@/lib/auth";
 import { initiatePayuRefund } from "@/lib/payments/payu";
+import { syncWithdrawalWithPayuStatus } from "@/lib/payments/payu-refund-sync";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { captureWalletHoldAtomic, releaseWalletHoldAtomic } from "@/lib/wallet";
 import {
@@ -12,7 +13,12 @@ import {
 const uuidSchema = z.string().uuid();
 
 const actionSchema = z.object({
-  action: z.enum(["approve_payu_refund", "mark_paid", "reject"]),
+  action: z.enum([
+    "approve_payu_refund",
+    "refresh_payu_status",
+    "mark_paid",
+    "reject",
+  ]),
   utr_or_ref: z.string().trim().max(120).optional(),
   admin_note: z.string().trim().max(500).optional(),
 });
@@ -71,16 +77,38 @@ export async function POST(request: Request, context: RouteContext) {
         { status: 404 }
       );
     }
-    if (
-      existing.status !== "PENDING" &&
-      existing.status !== "APPROVED_PROCESSING"
-    ) {
+
+    if (parsed.data.action === "refresh_payu_status") {
+      if (existing.status !== "PROCESSING_PAYU" && existing.status !== "FAILED") {
+        return NextResponse.json(
+          {
+            error: `Cannot refresh PayU status while request is ${existing.status}.`,
+            code: "INVALID_STATE",
+          },
+          { status: 409 }
+        );
+      }
+
+      const syncRes = await syncWithdrawalWithPayuStatus({
+        withdrawalId: existing.id,
+        actorUserId: adminUser.id,
+      });
+      if (!syncRes.ok) {
+        return NextResponse.json(
+          {
+            error: syncRes.error ?? "Failed to refresh PayU status.",
+            code: syncRes.code ?? "PAYU_STATUS_CHECK_FAILED",
+          },
+          { status: syncRes.status }
+        );
+      }
       return NextResponse.json(
         {
-          error: `Cannot process request in status ${existing.status}.`,
-          code: "INVALID_STATE",
+          withdrawal: syncRes.withdrawal,
+          payu_status: syncRes.payu_status,
+          message: syncRes.message,
         },
-        { status: 409 }
+        { status: 200 }
       );
     }
 
@@ -88,12 +116,27 @@ export async function POST(request: Request, context: RouteContext) {
 
     if (parsed.data.action === "approve_payu_refund") {
       if (
+        existing.status !== "PENDING" &&
+        existing.status !== "APPROVED_PROCESSING" &&
+        existing.status !== "FAILED"
+      ) {
+        return NextResponse.json(
+          {
+            error: `Cannot trigger PayU refund in status ${existing.status}.`,
+            code: "INVALID_STATE",
+          },
+          { status: 409 }
+        );
+      }
+
+      if (
         existing.request_type !== "order_source_refund" ||
         !existing.source_order_id
       ) {
         return NextResponse.json(
           {
-            error: "Automated PayU refund is only available for order source refunds.",
+            error:
+              "Automated PayU refund is only available for order source refunds.",
             code: "NOT_SOURCE_REFUND",
           },
           { status: 400 }
@@ -118,7 +161,11 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
-      const refundToken = `fdr_${existing.id.replace(/-/g, "").slice(0, 24)}`;
+      const retrySuffix =
+        existing.status === "FAILED"
+          ? `_r${Date.now().toString(36).slice(-5)}`
+          : "";
+      const refundToken = `fdr_${existing.id.replace(/-/g, "").slice(0, 20)}${retrySuffix}`;
       const refundRes = await initiatePayuRefund({
         mihpayid,
         refundToken,
@@ -137,18 +184,22 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
-      const ref = refundRes.bank_ref_num || refundRes.request_id || refundToken;
+      // IMPORTANT: Do NOT mark PAID or capture the wallet hold yet!
+      // PayU source refunds take 5–7 business days; hold stays locked until confirmed.
+      const payuRequestId = refundRes.request_id?.trim() || null;
+      const ref = payuRequestId || refundRes.bank_ref_num || refundToken;
       const { data: locked } = await admin
         .from("withdrawal_requests")
         .update({
-          status: "PAID",
+          status: "PROCESSING_PAYU",
+          payu_request_id: payuRequestId,
           utr_or_ref: ref,
           admin_note: parsed.data.admin_note?.trim() || refundRes.raw_msg,
           processed_at: nowIso,
           processed_by: adminUser.id,
         })
         .eq("id", existing.id)
-        .in("status", ["PENDING", "APPROVED_PROCESSING"])
+        .in("status", ["PENDING", "APPROVED_PROCESSING", "FAILED"])
         .select("*")
         .maybeSingle();
 
@@ -159,30 +210,30 @@ export async function POST(request: Request, context: RouteContext) {
         );
       }
 
-      const debitRow = await captureWalletHoldAtomic({
-        userId: existing.user_id,
-        amountPaise: existing.amount_paise,
-        orderId: existing.source_order_id,
-        note: `PayU source refund completed (${ref})`,
-        idempotencyKey: `wd_debit_${existing.id}`,
-      });
-
-      const { data: finalRow } = await admin
-        .from("withdrawal_requests")
-        .update({ settlement_ledger_entry_id: debitRow.id })
-        .eq("id", existing.id)
-        .select("*")
-        .single();
-
       return NextResponse.json({
-        withdrawal: sanitizeWithdrawalForUser(
-          (finalRow ?? locked) as RawWithdrawalRow
-        ),
+        withdrawal: sanitizeWithdrawalForUser(locked as RawWithdrawalRow),
         payu_refund: refundRes,
+        message:
+          "Refund initiated with PayU (usually 5–7 business days to reach bank).",
       });
     }
 
     if (parsed.data.action === "mark_paid") {
+      if (
+        existing.status !== "PENDING" &&
+        existing.status !== "APPROVED_PROCESSING" &&
+        existing.status !== "PROCESSING_PAYU" &&
+        existing.status !== "FAILED"
+      ) {
+        return NextResponse.json(
+          {
+            error: `Cannot mark request PAID in status ${existing.status}.`,
+            code: "INVALID_STATE",
+          },
+          { status: 409 }
+        );
+      }
+
       const utr = parsed.data.utr_or_ref?.trim() ?? "";
       if (utr.length < 4) {
         return NextResponse.json(
@@ -204,7 +255,12 @@ export async function POST(request: Request, context: RouteContext) {
           processed_by: adminUser.id,
         })
         .eq("id", existing.id)
-        .in("status", ["PENDING", "APPROVED_PROCESSING"])
+        .in("status", [
+          "PENDING",
+          "APPROVED_PROCESSING",
+          "PROCESSING_PAYU",
+          "FAILED",
+        ])
         .select("*")
         .maybeSingle();
 
@@ -238,6 +294,20 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     // reject: require admin note and atomically RELEASE hold back to available balance
+    if (
+      existing.status !== "PENDING" &&
+      existing.status !== "APPROVED_PROCESSING" &&
+      existing.status !== "FAILED"
+    ) {
+      return NextResponse.json(
+        {
+          error: `Cannot reject request in status ${existing.status}.`,
+          code: "INVALID_STATE",
+        },
+        { status: 409 }
+      );
+    }
+
     const note = parsed.data.admin_note?.trim() ?? "";
     if (note.length < 3) {
       return NextResponse.json(
@@ -258,7 +328,7 @@ export async function POST(request: Request, context: RouteContext) {
         processed_by: adminUser.id,
       })
       .eq("id", existing.id)
-      .in("status", ["PENDING", "APPROVED_PROCESSING"])
+      .in("status", ["PENDING", "APPROVED_PROCESSING", "FAILED"])
       .select("*")
       .maybeSingle();
 

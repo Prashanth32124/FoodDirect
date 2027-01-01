@@ -19,7 +19,9 @@ export type WithdrawalPayoutMethod = "original_source" | "upi" | "bank_transfer"
 export type WithdrawalStatus =
   | "PENDING"
   | "APPROVED_PROCESSING"
+  | "PROCESSING_PAYU"
   | "PAID"
+  | "FAILED"
   | "REJECTED"
   | "CANCELLED";
 
@@ -38,6 +40,7 @@ export interface RawWithdrawalRow {
   ifsc_code: string | null;
   status: WithdrawalStatus;
   utr_or_ref: string | null;
+  payu_request_id?: string | null;
   admin_note: string | null;
   idempotency_key: string;
   hold_ledger_entry_id: string | null;
@@ -62,6 +65,7 @@ export interface SanitizedWithdrawalRow {
   ifsc_code_masked: string | null;
   status: WithdrawalStatus;
   utr_or_ref: string | null;
+  payu_request_id: string | null;
   admin_note: string | null;
   created_at: string;
   updated_at: string;
@@ -101,6 +105,7 @@ export function sanitizeWithdrawalForUser(
     ifsc_code_masked: maskIfscCode(row.ifsc_code),
     status: row.status,
     utr_or_ref: row.utr_or_ref,
+    payu_request_id: row.payu_request_id ?? null,
     admin_note: row.admin_note,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -108,14 +113,21 @@ export function sanitizeWithdrawalForUser(
   };
 }
 
-export function formatWithdrawalStatusLabel(status: WithdrawalStatus): string {
+export function formatWithdrawalStatusLabel(
+  status: WithdrawalStatus,
+  requestType?: WithdrawalRequestType
+): string {
   switch (status) {
     case "PENDING":
       return "Pending Review";
     case "APPROVED_PROCESSING":
       return "Processing";
+    case "PROCESSING_PAYU":
+      return "Processing at PayU (5–7 biz days)";
     case "PAID":
-      return "Paid";
+      return requestType === "order_source_refund" ? "Refunded" : "Paid";
+    case "FAILED":
+      return "Failed";
     case "REJECTED":
       return "Rejected (Credits Returned)";
     case "CANCELLED":

@@ -43,6 +43,7 @@ export function AdminWithdrawalsSection({
   const [utr, setUtr] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshingPayuId, setRefreshingPayuId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(
     null
   );
@@ -82,7 +83,11 @@ export function AdminWithdrawalsSection({
           }),
         }
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        withdrawal?: { status?: string };
+      };
       if (!res.ok) {
         setMsg({ type: "err", text: json.error ?? "Action failed." });
         return;
@@ -90,9 +95,12 @@ export function AdminWithdrawalsSection({
       setMsg({
         type: "ok",
         text:
-          action === "reject"
+          json.message ??
+          (action === "reject"
             ? "Request rejected and held credits released."
-            : "Request settled and marked PAID.",
+            : action === "approve_payu_refund"
+              ? "Refund initiated with PayU (usually 5–7 business days to reach bank)."
+              : "Request settled and marked PAID."),
       });
       setSelected(null);
       setUtr("");
@@ -101,6 +109,41 @@ export function AdminWithdrawalsSection({
       onSettled?.();
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function refreshPayuStatus(id: string) {
+    setRefreshingPayuId(id);
+    setMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/withdrawals/${encodeURIComponent(id)}/action`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "refresh_payu_status" }),
+        }
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        withdrawal?: { status?: string };
+      };
+      if (!res.ok) {
+        setMsg({
+          type: "err",
+          text: json.error ?? "Could not refresh PayU status.",
+        });
+        return;
+      }
+      setMsg({
+        type: json.withdrawal?.status === "FAILED" ? "err" : "ok",
+        text: json.message ?? "PayU refund status refreshed.",
+      });
+      await load();
+      onSettled?.();
+    } finally {
+      setRefreshingPayuId(null);
     }
   }
 
@@ -182,29 +225,67 @@ export function AdminWithdrawalsSection({
                     {row.bank_account_masked ?? row.upi_id ?? "Original Source"}
                   </td>
                   <td className="py-2.5 pr-3 font-bold">
-                    {formatWithdrawalStatusLabel(row.status)}
-                    {row.utr_or_ref && (
-                      <div className="font-mono text-[10px] font-normal text-[#008F4C]">
-                        {row.utr_or_ref}
+                    <span
+                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        row.status === "PAID"
+                          ? "bg-[#00A859]/10 text-[#008F4C]"
+                          : row.status === "PROCESSING_PAYU"
+                            ? "bg-amber-100 text-amber-800"
+                            : row.status === "FAILED" ||
+                                row.status === "REJECTED" ||
+                                row.status === "CANCELLED"
+                              ? "bg-[#D32F2F]/10 text-[#D32F2F]"
+                              : "bg-[#F4F5F7] text-[#111827]"
+                      }`}
+                    >
+                      {formatWithdrawalStatusLabel(row.status, row.request_type)}
+                    </span>
+                    {row.payu_request_id && (
+                      <div className="mt-0.5 font-mono text-[10px] font-normal text-amber-800">
+                        PayU Req: {row.payu_request_id}
                       </div>
                     )}
+                    {row.utr_or_ref &&
+                      row.utr_or_ref !== row.payu_request_id && (
+                        <div className="mt-0.5 font-mono text-[10px] font-normal text-[#008F4C]">
+                          Ref: {row.utr_or_ref}
+                        </div>
+                      )}
                   </td>
                   <td className="py-2.5 text-right">
-                    {(row.status === "PENDING" ||
-                      row.status === "APPROVED_PROCESSING") && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelected(row);
-                          setUtr("");
-                          setNote("");
-                          setMsg(null);
-                        }}
-                        className="rounded-lg bg-[#00A859] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
-                      >
-                        Process
-                      </button>
-                    )}
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {row.status === "PROCESSING_PAYU" && (
+                        <button
+                          type="button"
+                          disabled={refreshingPayuId === row.id}
+                          onClick={() => void refreshPayuStatus(row.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`size-3 ${
+                              refreshingPayuId === row.id ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>Refresh PayU Status</span>
+                        </button>
+                      )}
+                      {(row.status === "PENDING" ||
+                        row.status === "APPROVED_PROCESSING" ||
+                        row.status === "FAILED") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelected(row);
+                            setUtr("");
+                            setNote("");
+                            setMsg(null);
+                          }}
+                          className="rounded-lg bg-[#00A859] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#008F4C]"
+                        >
+                          {row.status === "FAILED" ? "Retry / Release" : "Process"}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

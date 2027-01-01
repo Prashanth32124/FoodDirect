@@ -76,6 +76,8 @@ export async function GET(request: Request) {
             r.source_order_id &&
             (r.status === "PENDING" ||
               r.status === "APPROVED_PROCESSING" ||
+              r.status === "PROCESSING_PAYU" ||
+              r.status === "FAILED" ||
               r.status === "PAID")
         )
         .map((r) => r.source_order_id as string)
@@ -303,12 +305,12 @@ export async function POST(request: Request) {
       }
     }
 
-    // Enforce max 1 active PENDING / APPROVED_PROCESSING request per user
+    // Enforce max 1 active PENDING / APPROVED_PROCESSING / PROCESSING_PAYU request per user
     const { data: activeExisting } = await admin
       .from("withdrawal_requests")
       .select("id, status")
       .eq("user_id", user.id)
-      .in("status", ["PENDING", "APPROVED_PROCESSING"])
+      .in("status", ["PENDING", "APPROVED_PROCESSING", "PROCESSING_PAYU"])
       .maybeSingle();
 
     if (activeExisting) {

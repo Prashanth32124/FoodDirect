@@ -4,6 +4,7 @@ import {
   verifyPayuResponseHash,
   verifyPayuTransaction,
 } from "@/lib/payments/payu";
+import { syncWithdrawalWithPayuStatus } from "@/lib/payments/payu-refund-sync";
 import {
   markPayuOrderFailed,
   settlePayuOrderPayment,
@@ -48,6 +49,50 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Invalid PayU webhook payload.", code: "INVALID_PAYLOAD" },
       { status: 400 }
+    );
+  }
+
+  // Handle PayU Refund status webhook events strictly server-to-server via check_action_status
+  const actionField = (fields.action ?? "").trim().toLowerCase();
+  const eventField = (fields.event ?? "").trim().toLowerCase();
+  const refundRequestId = (
+    fields.request_id ??
+    fields.refund_id ??
+    ""
+  ).trim();
+  const isRefundWebhook =
+    actionField === "refund" ||
+    eventField.includes("refund") ||
+    (Boolean(refundRequestId) && !fields.productinfo);
+
+  if (isRefundWebhook && refundRequestId) {
+    const syncRes = await syncWithdrawalWithPayuStatus({
+      payuRequestId: refundRequestId,
+    });
+    if (syncRes.not_found) {
+      return NextResponse.json(
+        { ok: true, kind: "refund_webhook", ignored: true, request_id: refundRequestId },
+        { status: 200 }
+      );
+    }
+    if (!syncRes.ok) {
+      return NextResponse.json(
+        {
+          error: syncRes.error ?? "Failed to reconcile PayU refund webhook.",
+          code: syncRes.code ?? "PAYU_REFUND_SYNC_FAILED",
+        },
+        { status: syncRes.status }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: true,
+        kind: "refund_webhook",
+        request_id: refundRequestId,
+        withdrawal_status: syncRes.withdrawal?.status ?? null,
+        idempotent: Boolean(syncRes.idempotent),
+      },
+      { status: 200 }
     );
   }
 

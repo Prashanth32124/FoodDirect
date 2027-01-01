@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as adminWithdrawalAction } from "@/app/api/admin/withdrawals/[id]/action/route";
 import { POST as cancelWithdrawal } from "@/app/api/wallet/withdrawals/[id]/cancel/route";
 import { POST as createWithdrawal } from "@/app/api/wallet/withdrawals/route";
+import { POST as payuWebhook } from "@/app/api/webhooks/payu/route";
 import { DEV_SEED_USERS, signDevSessionToken } from "@/lib/dev-session";
 import { generatePayuCommandHash, initiatePayuRefund } from "@/lib/payments/payu";
 import { resetRateLimitStore } from "@/lib/rate-limit";
@@ -486,6 +487,13 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
       { params: Promise.resolve({ id: withdrawal.id }) }
     );
     expect(approveRes.status).toBe(200);
+    const approveJson = (await approveRes.json()) as {
+      withdrawal: { id: string; status: string; payu_request_id: string | null };
+      message?: string;
+    };
+    expect(approveJson.withdrawal.status).toBe("PROCESSING_PAYU");
+    expect(approveJson.withdrawal.payu_request_id).toBe("130998877");
+    expect(approveJson.message).toMatch(/5–7 business days/i);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const sentParams = new URLSearchParams(String(fetchSpy.mock.calls[0]?.[1]?.body));
     expect(sentParams.get("command")).toBe("cancel_refund_transaction");
@@ -505,7 +513,54 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
         .update(`${TEST_KEY}|cancel_refund_transaction|403993715599887766|${TEST_SALT}`, "utf8")
         .digest("hex")
     );
+    // Wallet hold stays locked while PayU is still processing!
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(15000);
+
+    // Refresh PayU Status -> success confirms PAID, stores bank_arn, captures hold
+    const statusSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          msg: "1 out of 1 Transactions Fetched Successfully",
+          transaction_details: {
+            "130998877": {
+              "403993715599887766": {
+                status: "success",
+                bank_arn: "ARN123456789",
+                bank_ref_num: "BRN999",
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    global.fetch = statusSpy;
+
+    const refreshRes = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${withdrawal.id}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "refresh_payu_status" }),
+        }
+      ),
+      { params: Promise.resolve({ id: withdrawal.id }) }
+    );
+    expect(refreshRes.status).toBe(200);
+    const refreshJson = (await refreshRes.json()) as {
+      withdrawal: { status: string; utr_or_ref: string | null };
+    };
+    expect(refreshJson.withdrawal.status).toBe("PAID");
+    expect(refreshJson.withdrawal.utr_or_ref).toBe("ARN123456789");
     expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
+    const statusParams = new URLSearchParams(String(statusSpy.mock.calls[0]?.[1]?.body));
+    expect(statusParams.get("command")).toBe("check_action_status");
+    expect(statusParams.get("var1")).toBe("130998877");
+    expect(statusParams.get("hash")).toBe(
+      generatePayuCommandHash(TEST_KEY, "check_action_status", "130998877", TEST_SALT)
+    );
 
     // Direct helper check for error handling
     global.fetch = vi.fn().mockResolvedValue(
@@ -519,5 +574,80 @@ describe("Withdrawal & Refund-to-Source Requests", () => {
       amountPaise: 5000,
     });
     expect(failRefund.ok).toBe(false);
+  });
+
+  it("marks PROCESSING_PAYU as FAILED on PayU failure and reconciles refund webhooks via check_action_status", async () => {
+    // Seed a refund request currently PROCESSING_PAYU
+    const wdFailId = "99999999-9999-4999-8999-999999990001";
+    db.wallet_accounts.get(CUSTOMER.id)!.cached_balance_paise = 0;
+    db.wallet_accounts.get(CUSTOMER.id)!.held_balance_paise = 15000;
+    db.withdrawal_requests.set(wdFailId, {
+      id: wdFailId,
+      user_id: CUSTOMER.id,
+      role_context: "customer",
+      request_type: "order_source_refund",
+      amount_paise: 15000,
+      source_order_id: CANCELLED_ORDER_ID,
+      payout_method: "original_source",
+      status: "PROCESSING_PAYU",
+      payu_request_id: "130998899",
+      utr_or_ref: "130998899",
+      idempotency_key: `wd_${wdFailId}`,
+    });
+
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          transaction_details: {
+            "130998899": { status: "failure", msg: "Bank declined reversal" },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    const failRes = await adminWithdrawalAction(
+      new Request(
+        `https://food-direct-rosy.vercel.app/api/admin/withdrawals/${wdFailId}/action`,
+        {
+          method: "POST",
+          headers: await authHeaders(ADMIN),
+          body: JSON.stringify({ action: "refresh_payu_status" }),
+        }
+      ),
+      { params: Promise.resolve({ id: wdFailId }) }
+    );
+    expect(failRes.status).toBe(200);
+    expect(db.withdrawal_requests.get(wdFailId)?.status).toBe("FAILED");
+    // Hold remains safely locked until admin retries or rejects
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(15000);
+
+    // Now simulate refund webhook verifying success server-to-server via check_action_status
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 1,
+          transaction_details: {
+            "130998899": { status: "success", UTR_no: "UTR777888999" },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    const whRes = await payuWebhook(
+      new Request("https://food-direct-rosy.vercel.app/api/webhooks/payu", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          action: "refund",
+          request_id: "130998899",
+          status: "success",
+        }).toString(),
+      })
+    );
+    expect(whRes.status).toBe(200);
+    expect(db.withdrawal_requests.get(wdFailId)?.status).toBe("PAID");
+    expect(db.withdrawal_requests.get(wdFailId)?.utr_or_ref).toBe("UTR777888999");
+    expect(db.wallet_accounts.get(CUSTOMER.id)?.held_balance_paise).toBe(0);
   });
 });

@@ -29,7 +29,7 @@ interface WithdrawalsApiResponse {
 
 function statusBadgeClass(status: SanitizedWithdrawalRow["status"]): string {
   if (status === "PAID") return "bg-[#00A859]/10 text-[#008F4C]";
-  if (status === "REJECTED" || status === "CANCELLED") {
+  if (status === "FAILED" || status === "REJECTED" || status === "CANCELLED") {
     return "bg-[#D32F2F]/10 text-[#D32F2F]";
   }
   return "bg-amber-100 text-amber-800";
@@ -80,7 +80,10 @@ export function WithdrawalRequestsPanel({
   }, [load]);
 
   const hasActivePending = (data?.withdrawals ?? []).some(
-    (w) => w.status === "PENDING" || w.status === "APPROVED_PROCESSING"
+    (w) =>
+      w.status === "PENDING" ||
+      w.status === "APPROVED_PROCESSING" ||
+      w.status === "PROCESSING_PAYU"
   );
 
   async function submitDriverWithdrawal() {
@@ -397,7 +400,7 @@ export function WithdrawalRequestsPanel({
                       w.status
                     )}`}
                   >
-                    {formatWithdrawalStatusLabel(w.status)}
+                    {formatWithdrawalStatusLabel(w.status, w.request_type)}
                   </span>
                 </div>
                 <p className="text-[11px] text-[#686B78]">
@@ -408,7 +411,12 @@ export function WithdrawalRequestsPanel({
                       ? ` • ${w.upi_id}`
                       : ""}
                 </p>
-                {w.utr_or_ref && (
+                {w.payu_request_id && (
+                  <p className="font-mono text-[11px] font-semibold text-amber-800">
+                    PayU Request ID: {w.payu_request_id}
+                  </p>
+                )}
+                {w.utr_or_ref && w.utr_or_ref !== w.payu_request_id && (
                   <p className="font-mono text-[11px] font-semibold text-[#008F4C]">
                     Ref/UTR: {w.utr_or_ref}
                   </p>
