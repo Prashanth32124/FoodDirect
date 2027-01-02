@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Loader2, QrCode, RefreshCw, Search, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  QrCode,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { formatINR } from "@/lib/money";
 import {
   formatPayoutDestination,
@@ -11,11 +19,32 @@ import {
   resolveEffectiveSettlementMode,
 } from "@/lib/settlement-display";
 
+export interface PayuSettlementSyncRunLike {
+  id: string;
+  trigger_source: "CRON" | "ADMIN" | "WEBHOOK";
+  status: "OK" | "PARTIAL" | "API_UNAVAILABLE" | "SKIPPED_UNCONFIGURED" | "ERROR";
+  date_ist: string | null;
+  fetched_count: number;
+  matched_orders_count: number;
+  gateway_utrs_recorded: number;
+  merchant_utrs_recorded: number;
+  http_status: number | null;
+  message: string | null;
+  finished_at: string;
+}
+
+export interface PayuSettlementSyncSummaryLike {
+  last_run: PayuSettlementSyncRunLike | null;
+  api_configured: boolean;
+  flagged_customer_ref_count: number;
+}
+
 export interface SettlementSplitItem {
   id: string;
   order_id: string;
   order_code: string;
   order_status: string | null;
+  customer_payu_payment_id?: string | null;
   restaurant_id: string;
   restaurant_name: string;
   restaurant_area: string;
@@ -39,6 +68,15 @@ export interface SettlementSplitItem {
   payu_split_ref: string | null;
   settled_at: string | null;
   settlement_utr: string | null;
+  gateway_payment_id?: string | null;
+  gateway_settlement_id?: string | null;
+  gateway_settlement_utr?: string | null;
+  gateway_settlement_status?: string | null;
+  gateway_settled_at?: string | null;
+  gateway_synced_at?: string | null;
+  gateway_sync_source?: string | null;
+  outgoing_utr_source?: string | null;
+  outgoing_utr_matches_customer_ref?: boolean;
   updated_at: string;
 }
 
@@ -51,6 +89,111 @@ function splitStatusBadge(status: string): string {
   return "bg-[#F4F5F7] text-[#686B78]";
 }
 
+function gatewayStatusBadge(status: string | null | undefined): string {
+  if (status === "SETTLED") return "bg-[#00A859]/10 text-[#008F4C]";
+  if (status === "IN_PROGRESS") return "bg-blue-50 text-blue-700";
+  if (status === "API_UNAVAILABLE") return "bg-[#FEF3C7] text-[#92400E]";
+  if (status === "FAILED") return "bg-[#D32F2F]/10 text-[#D32F2F]";
+  return "bg-[#F4F5F7] text-[#686B78]";
+}
+
+function syncRunStatusBadge(status: string | null | undefined): string {
+  if (status === "OK") return "bg-[#00A859]/10 text-[#008F4C]";
+  if (status === "PARTIAL" || status === "API_UNAVAILABLE") {
+    return "bg-[#FEF3C7] text-[#92400E]";
+  }
+  if (status === "ERROR") return "bg-[#D32F2F]/10 text-[#D32F2F]";
+  return "bg-[#F4F5F7] text-[#374151]";
+}
+
+function formatOutgoingSourceLabel(source: string | null | undefined): string {
+  if (source === "MANUAL_ADMIN") return "Manual Admin";
+  if (source === "PAYU_SPLIT_SYNC") return "PayU Split Sync";
+  if (source === "PAYU_SPLIT_WEBHOOK") return "PayU Split Webhook";
+  return "";
+}
+
+export function PayuSettlementSyncBanner({
+  summary,
+  syncing,
+  onSyncNow,
+}: {
+  summary: PayuSettlementSyncSummaryLike | null;
+  syncing: boolean;
+  onSyncNow: () => void;
+}) {
+  const lastRun = summary?.last_run ?? null;
+  const flaggedCount = summary?.flagged_customer_ref_count ?? 0;
+
+  return (
+    <div
+      data-testid="payu-settlement-sync-banner"
+      className="flex flex-col gap-3 rounded-xl border border-[#EAECEF] bg-[#F9FAFB] p-3.5 sm:flex-row sm:items-start sm:justify-between"
+    >
+      <div className="space-y-1 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-extrabold text-[#111827]">
+            PayU Settlement Sync
+          </span>
+          <span
+            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${syncRunStatusBadge(lastRun?.status)}`}
+          >
+            {lastRun?.status ?? "NEVER SYNCED"}
+          </span>
+          {lastRun?.trigger_source && (
+            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#686B78] ring-1 ring-[#EAECEF]">
+              {lastRun.trigger_source}
+            </span>
+          )}
+          {lastRun?.finished_at && (
+            <span className="text-[11px] text-[#686B78] tabular-nums">
+              Last synced: {new Date(lastRun.finished_at).toLocaleString()}
+            </span>
+          )}
+        </div>
+        {lastRun ? (
+          <p className="text-[11px] text-[#374151] tabular-nums">
+            Fetched: <strong>{lastRun.fetched_count}</strong> &bull; Matched Orders:{" "}
+            <strong>{lastRun.matched_orders_count}</strong> &bull; Inbound Gateway UTRs:{" "}
+            <strong>{lastRun.gateway_utrs_recorded}</strong> &bull; Outgoing Split UTRs:{" "}
+            <strong>{lastRun.merchant_utrs_recorded}</strong>
+          </p>
+        ) : (
+          <p className="text-[11px] text-[#686B78]">
+            Automated daily sync runs at 03:00 UTC (08:30 IST). Inbound gateway UTRs are tracked separately from outgoing restaurant payout UTRs.
+          </p>
+        )}
+        {lastRun?.message && (
+          <p className="text-[11px] text-[#686B78]">{lastRun.message}</p>
+        )}
+        {flaggedCount > 0 && (
+          <p
+            data-testid="flagged-customer-ref-warning"
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900"
+          >
+            <AlertTriangle className="size-3.5 shrink-0" />
+            {flaggedCount} settled row{flaggedCount === 1 ? " matches" : "s match"} customer PayU ref — verify outgoing payout UTR
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        data-testid="sync-payu-now-btn"
+        onClick={onSyncNow}
+        disabled={syncing}
+        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#00A859]/40 bg-white px-3 text-xs font-bold text-[#008F4C] hover:bg-[#00A859]/5 disabled:opacity-60"
+      >
+        {syncing ? (
+          <Loader2 className="size-3.5 animate-spin" />
+        ) : (
+          <RefreshCw className="size-3.5" />
+        )}
+        Sync PayU Now
+      </button>
+    </div>
+  );
+}
+
 export function AdminSettlementsTable({
   items,
   onMarkSettledClick,
@@ -60,7 +203,7 @@ export function AdminSettlementsTable({
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[920px] text-left text-xs">
+      <table className="w-full min-w-[1120px] text-left text-xs">
         <thead>
           <tr className="border-b border-[#EAECEF] text-[11px] font-bold text-[#686B78]">
             <th className="py-2 pr-3">Order</th>
@@ -70,7 +213,8 @@ export function AdminSettlementsTable({
             <th className="py-2 pr-3">Driver + Tip</th>
             <th className="py-2 pr-3">Platform / GST</th>
             <th className="py-2 pr-3">Scan GPS</th>
-            <th className="py-2 pr-3">Status &amp; UTR / Ref</th>
+            <th className="py-2 pr-3">Customer / Gateway (PayU &rarr; Food Direct)</th>
+            <th className="py-2 pr-3">Outgoing Payout (Food Direct &rarr; Kitchen)</th>
             <th className="py-2 text-right">Action</th>
           </tr>
         </thead>
@@ -93,6 +237,12 @@ export function AdminSettlementsTable({
             const canSettle =
               item.restaurant_status === "RELEASED_ON_QR_SCAN" ||
               (item.restaurant_status === "PAYU_RELEASE_REQUESTED" && Boolean(item.payu_split_ref));
+            const customerPayuId =
+              item.customer_payu_payment_id ?? item.gateway_payment_id ?? null;
+            const gatewayStatus = item.gateway_settlement_status ?? "PENDING";
+            const outgoingSourceLabel = formatOutgoingSourceLabel(
+              item.outgoing_utr_source
+            );
 
             return (
               <tr key={item.id}>
@@ -160,6 +310,36 @@ export function AdminSettlementsTable({
                 </td>
                 <td className="py-3 pr-3">
                   <span
+                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${gatewayStatusBadge(gatewayStatus)}`}
+                  >
+                    {gatewayStatus}
+                  </span>
+                  {customerPayuId ? (
+                    <p className="mt-0.5 font-mono text-[10px] text-[#374151]">
+                      PayU ID: {customerPayuId}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[10px] text-[#686B78]">
+                      PayU ID: —
+                    </p>
+                  )}
+                  {item.gateway_settlement_utr ? (
+                    <p className="mt-0.5 font-mono text-[10px] font-bold text-[#111827]">
+                      Inbound UTR: {item.gateway_settlement_utr}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[10px] text-[#686B78]">
+                      Inbound UTR pending
+                    </p>
+                  )}
+                  {item.gateway_synced_at && (
+                    <p className="mt-0.5 text-[10px] text-[#686B78] tabular-nums">
+                      Synced: {new Date(item.gateway_synced_at).toLocaleString()}
+                    </p>
+                  )}
+                </td>
+                <td className="py-3 pr-3">
+                  <span
                     className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${splitStatusBadge(item.restaurant_status)}`}
                   >
                     {statusCopy.badgeLabel}
@@ -175,6 +355,20 @@ export function AdminSettlementsTable({
                   {item.settlement_utr && (
                     <p className="mt-0.5 font-mono text-[10px] font-bold text-[#111827]">
                       UTR: {item.settlement_utr}
+                    </p>
+                  )}
+                  {outgoingSourceLabel && (
+                    <span className="mt-0.5 inline-block rounded bg-[#F4F5F7] px-1.5 py-0.5 text-[9px] font-semibold text-[#374151]">
+                      {outgoingSourceLabel}
+                    </span>
+                  )}
+                  {item.outgoing_utr_matches_customer_ref && (
+                    <p
+                      data-testid="outgoing-utr-mismatch-badge"
+                      className="mt-1 inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                    >
+                      <AlertTriangle className="size-3 shrink-0" />
+                      Matches Customer PayU Ref — Verify Outgoing Payout UTR
                     </p>
                   )}
                   {item.settled_at && (
@@ -215,6 +409,10 @@ export function AdminRestaurantSettlementsSection({
   onSettled?: () => void;
 }) {
   const [items, setItems] = useState<SettlementSplitItem[]>([]);
+  const [payuSync, setPayuSync] = useState<PayuSettlementSyncSummaryLike | null>(
+    null
+  );
+  const [syncing, setSyncing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>("ALL");
@@ -231,6 +429,7 @@ export function AdminRestaurantSettlementsSection({
       const res = await fetch(`/api/admin/settlements${qs}`, { cache: "no-store" });
       const json = (await res.json()) as {
         settlements?: SettlementSplitItem[];
+        payu_sync?: PayuSettlementSyncSummaryLike | null;
         error?: string;
       };
       if (!res.ok) {
@@ -238,6 +437,9 @@ export function AdminRestaurantSettlementsSection({
         return;
       }
       setItems(json.settlements ?? []);
+      if (json.payu_sync !== undefined) {
+        setPayuSync(json.payu_sync ?? null);
+      }
     } catch {
       setError("Network error loading restaurant settlements.");
     } finally {
@@ -249,6 +451,28 @@ export function AdminRestaurantSettlementsSection({
     void load();
   }, [load]);
 
+  const handleSyncPayuNow = useCallback(async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/settlements/sync-payu", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(json.error ?? "Failed to sync PayU settlements.");
+        return;
+      }
+      await load();
+    } catch {
+      setError("Network error syncing PayU settlements.");
+    } finally {
+      setSyncing(false);
+    }
+  }, [load]);
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return items;
@@ -257,12 +481,25 @@ export function AdminRestaurantSettlementsSection({
         item.order_code.toLowerCase().includes(q) ||
         item.restaurant_name.toLowerCase().includes(q) ||
         (item.settlement_utr ?? "").toLowerCase().includes(q) ||
+        (item.gateway_settlement_utr ?? "").toLowerCase().includes(q) ||
+        (item.customer_payu_payment_id ?? "").toLowerCase().includes(q) ||
         (item.payout_upi_id ?? "").toLowerCase().includes(q)
     );
   }, [items, search]);
 
+  const targetCustomerPayuRef =
+    target?.customer_payu_payment_id ?? target?.gateway_payment_id ?? null;
+  const targetGatewayUtr = target?.gateway_settlement_utr ?? null;
+  const utrMatchesCustomerOrGateway = useMemo(() => {
+    const trimmed = utr.trim().toLowerCase();
+    if (!trimmed) return false;
+    return [targetCustomerPayuRef, targetGatewayUtr]
+      .filter((ref): ref is string => Boolean(ref && ref.trim()))
+      .some((ref) => ref.trim().toLowerCase() === trimmed);
+  }, [utr, targetCustomerPayuRef, targetGatewayUtr]);
+
   async function handleMarkSettled() {
-    if (!target || utr.trim().length < 4) return;
+    if (!target || utr.trim().length < 4 || utrMatchesCustomerOrGateway) return;
     setSaving(true);
     setError(null);
     try {
@@ -295,7 +532,7 @@ export function AdminRestaurantSettlementsSection({
             Restaurant Settlements (Pickup QR Queue)
           </h2>
           <p className="text-xs text-[#686B78]">
-            Manual ledger settlements are queued on pickup QR scan and completed here with UTR + settled timestamp. PayU Split phrasing appears only when settlement_mode is payu_split with a recorded payu_split_ref.
+            Manual ledger settlements are queued on pickup QR scan and completed here with outgoing bank payout UTR + settled timestamp. Inbound PayU gateway settlements are tracked separately.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -305,9 +542,9 @@ export function AdminRestaurantSettlementsSection({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search order, kitchen, UTR, UPI..."
+              placeholder="Search order, kitchen, UTR, PayU ID..."
               aria-label="Search restaurant settlements"
-              className="h-8 w-52 rounded-lg border border-[#EAECEF] bg-white pl-8 pr-2.5 text-xs text-[#111827] placeholder:text-[#686B78]"
+              className="h-8 w-56 rounded-lg border border-[#EAECEF] bg-white pl-8 pr-2.5 text-xs text-[#111827] placeholder:text-[#686B78]"
             />
           </div>
           <Link
@@ -345,6 +582,12 @@ export function AdminRestaurantSettlementsSection({
           </button>
         </div>
       </div>
+
+      <PayuSettlementSyncBanner
+        summary={payuSync}
+        syncing={syncing}
+        onSyncNow={() => void handleSyncPayuNow()}
+      />
 
       {error && (
         <div className="rounded-xl border border-[#D32F2F]/25 bg-[#D32F2F]/5 px-3 py-2 text-xs font-semibold text-[#D32F2F]">
@@ -397,6 +640,23 @@ export function AdminRestaurantSettlementsSection({
                   )}
                   <p>{formatPayoutDestination(target)}</p>
                 </div>
+                {(targetCustomerPayuRef || targetGatewayUtr) && (
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                    {targetCustomerPayuRef && (
+                      <p className="font-mono font-bold">
+                        Customer PayU Ref: {targetCustomerPayuRef}
+                      </p>
+                    )}
+                    {targetGatewayUtr && (
+                      <p className="font-mono">
+                        Inbound Gateway UTR: {targetGatewayUtr}
+                      </p>
+                    )}
+                    <p className="mt-0.5 text-[10px]">
+                      Do not reuse these refs — enter the outgoing bank payout UTR sent to the restaurant.
+                    </p>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -412,7 +672,7 @@ export function AdminRestaurantSettlementsSection({
                 htmlFor="settlement-utr-input"
                 className="mb-1 block text-xs font-bold text-[#111827]"
               >
-                UTR / Bank Reference Number
+                Outgoing Bank Payout UTR / Reference Number
               </label>
               <input
                 id="settlement-utr-input"
@@ -421,6 +681,11 @@ export function AdminRestaurantSettlementsSection({
                 placeholder="e.g. UTR1234567890"
                 className="h-10 w-full rounded-xl border border-[#EAECEF] px-3 font-mono text-sm text-[#111827] focus:border-[#00A859] focus:outline-none"
               />
+              {utrMatchesCustomerOrGateway && (
+                <p className="mt-1 text-[11px] font-semibold text-[#D32F2F]">
+                  This matches the customer PayU ref or inbound gateway UTR. Enter the outgoing restaurant payout UTR instead.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button
@@ -433,7 +698,7 @@ export function AdminRestaurantSettlementsSection({
               </button>
               <button
                 type="button"
-                disabled={saving || utr.trim().length < 4}
+                disabled={saving || utr.trim().length < 4 || utrMatchesCustomerOrGateway}
                 onClick={() => void handleMarkSettled()}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A859] px-4 text-xs font-bold text-white hover:bg-[#008F4C] disabled:opacity-50"
               >

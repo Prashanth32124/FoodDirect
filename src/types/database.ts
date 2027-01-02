@@ -223,6 +223,31 @@ export type SettlementSplitDriverStatus =
   | "CREDITED_TO_WALLET"
   | "REFUNDED_REVERSED";
 
+export type PayuSettlementStatus =
+  | "PENDING"
+  | "IN_PROGRESS"
+  | "SETTLED"
+  | "FAILED"
+  | "API_UNAVAILABLE";
+
+export type PayuSettlementSyncSource = "CRON" | "ADMIN" | "WEBHOOK";
+
+export type OutgoingUtrSource =
+  | "MANUAL_ADMIN"
+  | "PAYU_SPLIT_SYNC"
+  | "PAYU_SPLIT_WEBHOOK";
+
+export type PayuSettlementScope =
+  | "GATEWAY_INBOUND"
+  | "MERCHANT_SPLIT_OUTGOING";
+
+export type PayuSettlementSyncRunStatus =
+  | "OK"
+  | "PARTIAL"
+  | "API_UNAVAILABLE"
+  | "SKIPPED_UNCONFIGURED"
+  | "ERROR";
+
 export interface OrderSettlementSplitRow {
   id: string;
   order_id: string;
@@ -243,8 +268,53 @@ export interface OrderSettlementSplitRow {
   payu_release_response: Record<string, unknown> | null;
   settled_at: string | null;
   settlement_utr: string | null;
+  gateway_payment_id?: string | null;
+  gateway_settlement_id?: string | null;
+  gateway_settlement_utr?: string | null;
+  gateway_settlement_status?: PayuSettlementStatus;
+  gateway_settled_at?: string | null;
+  gateway_synced_at?: string | null;
+  gateway_sync_source?: PayuSettlementSyncSource | null;
+  outgoing_utr_source?: OutgoingUtrSource | null;
+  outgoing_utr_matches_customer_ref?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface PayuGatewaySettlementRow {
+  id: string;
+  idempotency_key: string;
+  settlement_scope: PayuSettlementScope;
+  order_id: string | null;
+  split_id: string | null;
+  mihpayid: string | null;
+  txnid: string | null;
+  payu_settlement_id: string | null;
+  utr_number: string | null;
+  merchant_mid: string | null;
+  amount_paise: number | null;
+  settlement_status: PayuSettlementStatus;
+  settled_at: string | null;
+  sync_source: PayuSettlementSyncSource;
+  synced_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PayuSettlementSyncRunRow {
+  id: string;
+  trigger_source: PayuSettlementSyncSource;
+  status: PayuSettlementSyncRunStatus;
+  date_ist: string | null;
+  fetched_count: number;
+  matched_orders_count: number;
+  gateway_utrs_recorded: number;
+  merchant_utrs_recorded: number;
+  http_status: number | null;
+  message: string | null;
+  triggered_by: string | null;
+  started_at: string;
+  finished_at: string;
 }
 
 export interface MenuItemRow {

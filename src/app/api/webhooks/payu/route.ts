@@ -1,31 +1,38 @@
 import { NextResponse } from "next/server";
 import { rupeesToPaise } from "@/lib/money";
 import {
+  normalizePayuSettlementWebhookRecords,
   verifyPayuResponseHash,
+  verifyPayuSettlementWebhookSignature,
   verifyPayuTransaction,
 } from "@/lib/payments/payu";
 import { syncWithdrawalWithPayuStatus } from "@/lib/payments/payu-refund-sync";
+import { runPayuSettlementSync } from "@/lib/payments/payu-settlement-sync";
 import {
   markPayuOrderFailed,
   settlePayuOrderPayment,
   settlePayuTopupPayment,
 } from "@/lib/payments/payu-settlement";
 
-async function parsePayuWebhookBody(
-  request: Request
-): Promise<Record<string, string> | null> {
+async function parsePayuWebhookBody(request: Request): Promise<{
+  rawBody: string;
+  rawPayload: unknown;
+  fields: Record<string, string>;
+} | null> {
   const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
   const rawBody = await request.text();
   if (!rawBody.trim()) return null;
 
   if (contentType.includes("application/json")) {
     try {
-      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+      const parsed = JSON.parse(rawBody) as unknown;
       const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (v !== null && v !== undefined) out[k] = String(v);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (v !== null && v !== undefined) out[k] = String(v);
+        }
       }
-      return out;
+      return { rawBody, rawPayload: parsed, fields: out };
     } catch {
       return null;
     }
@@ -37,24 +44,83 @@ async function parsePayuWebhookBody(
     for (const [k, v] of params.entries()) {
       out[k] = v;
     }
-    return out;
+    return { rawBody, rawPayload: out, fields: out };
   } catch {
     return null;
   }
 }
 
 export async function POST(request: Request) {
-  const fields = await parsePayuWebhookBody(request);
-  if (!fields) {
+  const parsedBody = await parsePayuWebhookBody(request);
+  if (!parsedBody) {
     return NextResponse.json(
       { error: "Invalid PayU webhook payload.", code: "INVALID_PAYLOAD" },
       { status: 400 }
     );
   }
 
-  // Handle PayU Refund status webhook events strictly server-to-server via check_action_status
+  const { rawBody, rawPayload, fields } = parsedBody;
+
+  // Handle PayU Settlement webhook events (strict signature check required)
   const actionField = (fields.action ?? "").trim().toLowerCase();
   const eventField = (fields.event ?? "").trim().toLowerCase();
+  const isSettlementWebhook =
+    eventField.includes("settlement") ||
+    actionField === "settlement" ||
+    Boolean(fields.settlement_id || fields.settlementId || fields.utr_number || fields.UTR_no);
+
+  if (isSettlementWebhook && !fields.productinfo) {
+    const validSettlementSig = verifyPayuSettlementWebhookSignature({
+      rawBody,
+      headers: request.headers,
+      parsedFields:
+        rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+          ? (rawPayload as Record<string, unknown>)
+          : fields,
+    });
+    if (!validSettlementSig) {
+      return NextResponse.json(
+        {
+          error: "Invalid PayU settlement webhook signature.",
+          code: "INVALID_SIGNATURE",
+        },
+        { status: 401 }
+      );
+    }
+
+    const records = normalizePayuSettlementWebhookRecords(rawPayload);
+    if (records.length === 0) {
+      return NextResponse.json(
+        {
+          ok: true,
+          kind: "settlement_webhook",
+          ignored: true,
+        },
+        { status: 200 }
+      );
+    }
+
+    const syncRes = await runPayuSettlementSync({
+      triggerSource: "WEBHOOK",
+      preFetchedRecords: records,
+    });
+
+    return NextResponse.json(
+      {
+        ok: syncRes.ok,
+        kind: "settlement_webhook",
+        status: syncRes.status,
+        fetched_count: syncRes.fetched_count,
+        matched_orders_count: syncRes.matched_orders_count,
+        gateway_utrs_recorded: syncRes.gateway_utrs_recorded,
+        merchant_utrs_recorded: syncRes.merchant_utrs_recorded,
+        message: syncRes.message,
+      },
+      { status: syncRes.ok ? 200 : 500 }
+    );
+  }
+
+  // Handle PayU Refund status webhook events strictly server-to-server via check_action_status
   const refundRequestId = (
     fields.request_id ??
     fields.refund_id ??

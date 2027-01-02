@@ -12,6 +12,10 @@
     {
       "path": "/api/admin/payouts/retry-pending",
       "schedule": "30 2 * * *"
+    },
+    {
+      "path": "/api/admin/settlements/sync-payu",
+      "schedule": "0 3 * * *"
     }
   ]
 }

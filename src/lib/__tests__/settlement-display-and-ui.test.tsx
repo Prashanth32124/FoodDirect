@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   AdminSettlementsTable,
+  PayuSettlementSyncBanner,
   type SettlementSplitItem,
 } from "@/components/admin/AdminRestaurantSettlementsSection";
 import {
@@ -329,5 +330,81 @@ describe("Repo-wide honest settlement copy & post-scan CTA hiding", () => {
     expect(html).toContain("UTR202701018899");
     expect(html).toContain("Settled:");
     expect(html).toContain("Ledger Manual");
+  });
+
+  it("renders PayuSettlementSyncBanner and flags FD-2V6Y8A when outgoing UTR matches customer PayU ref", () => {
+    const bannerHtml = renderToStaticMarkup(
+      <PayuSettlementSyncBanner
+        summary={{
+          api_configured: true,
+          flagged_customer_ref_count: 1,
+          last_run: {
+            id: "run-1",
+            trigger_source: "CRON",
+            status: "API_UNAVAILABLE",
+            date_ist: "2027-01-02",
+            fetched_count: 0,
+            matched_orders_count: 0,
+            gateway_utrs_recorded: 0,
+            merchant_utrs_recorded: 0,
+            http_status: 403,
+            message: "PayU settlement API returned HTTP 403. Manual ledger continues safely.",
+            finished_at: "2027-01-02T03:00:00.000Z",
+          },
+        }}
+        syncing={false}
+        onSyncNow={NOOP}
+      />
+    );
+    expect(bannerHtml).toContain("API_UNAVAILABLE");
+    expect(bannerHtml).toContain("CRON");
+    expect(bannerHtml).toContain("Last synced:");
+    expect(bannerHtml).toContain("Sync PayU Now");
+    expect(bannerHtml).toContain("1 settled row matches customer PayU ref");
+
+    const rows: SettlementSplitItem[] = [
+      {
+        id: "s-2v6y8a",
+        order_id: "o-2v6y8a",
+        order_code: "FD-2V6Y8A",
+        order_status: "DELIVERED",
+        customer_payu_payment_id: "32634312755",
+        restaurant_id: "r-naresh",
+        restaurant_name: "Naresh Pani Puri",
+        restaurant_area: "Benz Circle",
+        settlement_mode: "ledger_manual",
+        has_payu_child_merchant_key: false,
+        payout_upi_id: "pasupuletinaveenkumar@ybl",
+        payout_bank_last4: null,
+        payout_ifsc: null,
+        payout_account_holder: "Naresh",
+        gross_total_paise: 9056,
+        restaurant_amount_paise: 6000,
+        driver_delivery_paise: 2500,
+        driver_tip_paise: 0,
+        platform_fee_paise: 556,
+        restaurant_status: "SETTLED",
+        driver_status: "CREDITED_TO_WALLET",
+        qr_scanned_at: "2027-01-01T14:00:00.000Z",
+        qr_scan_distance_m: 12,
+        qr_proximity_flagged: false,
+        payu_split_ref: null,
+        settled_at: "2027-01-01T15:18:36.654Z",
+        settlement_utr: "32634312755",
+        gateway_payment_id: "32634312755",
+        gateway_settlement_utr: null,
+        gateway_settlement_status: "PENDING",
+        outgoing_utr_source: null,
+        outgoing_utr_matches_customer_ref: true,
+        updated_at: "2027-01-01T15:18:36.654Z",
+      },
+    ];
+    const tableHtml = renderToStaticMarkup(<AdminSettlementsTable items={rows} />);
+    expect(tableHtml).toContain("Customer / Gateway");
+    expect(tableHtml).toContain("Outgoing Payout");
+    expect(tableHtml).toContain("PayU ID: 32634312755");
+    expect(tableHtml).toContain("Inbound UTR pending");
+    expect(tableHtml).toContain('data-testid="outgoing-utr-mismatch-badge"');
+    expect(tableHtml).toContain("Matches Customer PayU Ref — Verify Outgoing Payout UTR");
   });
 });

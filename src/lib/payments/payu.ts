@@ -791,3 +791,550 @@ export async function checkPayuActionStatus(
     raw_msg: rawMsg,
   };
 }
+
+export type PayuSettlementStatusNormalized =
+  | "PENDING"
+  | "IN_PROGRESS"
+  | "SETTLED"
+  | "FAILED"
+  | "API_UNAVAILABLE";
+
+export interface NormalizedPayuSettlementRecord {
+  mihpayid: string | null;
+  txnid: string | null;
+  payu_settlement_id: string | null;
+  utr_number: string | null;
+  merchant_mid: string | null;
+  amount_paise: number | null;
+  settlement_status: PayuSettlementStatusNormalized;
+  settled_at: string | null;
+  raw_status: string;
+}
+
+export interface PayuSettlementFetchResult {
+  ok: boolean;
+  status: "OK" | "API_UNAVAILABLE" | "ERROR";
+  http_status: number | null;
+  records: NormalizedPayuSettlementRecord[];
+  message: string;
+}
+
+function parseAmountToPaiseSafe(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  try {
+    const paise = rupeesToPaise(text);
+    return Number.isSafeInteger(paise) && paise >= 0 ? paise : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePayuSettlementStatus(
+  rawStatus: string,
+  utrNumber: string | null
+): PayuSettlementStatusNormalized {
+  const s = rawStatus.trim().toLowerCase();
+  if (
+    s === "settled" ||
+    s === "success" ||
+    s === "completed" ||
+    s === "complete" ||
+    s === "processed" ||
+    s === "released"
+  ) {
+    return "SETTLED";
+  }
+  if (
+    s === "failed" ||
+    s === "failure" ||
+    s === "rejected" ||
+    s === "bounced" ||
+    s === "cancelled" ||
+    s === "canceled"
+  ) {
+    return "FAILED";
+  }
+  if (
+    s === "in_progress" ||
+    s === "in progress" ||
+    s === "processing" ||
+    s === "initiated" ||
+    s === "queued"
+  ) {
+    return "IN_PROGRESS";
+  }
+  if (!s && utrNumber) {
+    return "SETTLED";
+  }
+  return "PENDING";
+}
+
+function normalizePayuSettledAt(raw: unknown): string | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  // Date-only (YYYY-MM-DD) -> start of IST day
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const parsed = Date.parse(`${text}T00:00:00+05:30`);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+  // Naive timestamp (YYYY-MM-DD HH:mm:ss) -> assume IST (+05:30)
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(text)) {
+    const normalized = text.replace(" ", "T");
+    const parsed = Date.parse(`${normalized}+05:30`);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+  const parsed = Date.parse(text);
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+}
+
+function normalizePayuSettlementRecord(
+  obj: Record<string, unknown>
+): NormalizedPayuSettlementRecord | null {
+  const mihpayid = pickCleanString(obj, [
+    "mihpayid",
+    "payuId",
+    "payuid",
+    "payu_id",
+    "payment_id",
+  ]);
+  const txnid = pickCleanString(obj, [
+    "txnid",
+    "txnId",
+    "merchant_txn_id",
+    "order_id",
+    "orderId",
+  ]);
+  const payuSettlementId = pickCleanString(obj, [
+    "settlement_id",
+    "settlementId",
+    "payu_settlement_id",
+    "settlement_ref",
+    "id",
+  ]);
+  // Never copy bank account numbers; only extract explicit UTR/settlement ref fields.
+  const rawUtr = pickCleanString(obj, [
+    "utr",
+    "utr_number",
+    "utrNumber",
+    "UTR",
+    "UTR_no",
+    "utr_no",
+    "bank_ref_num",
+    "bankRefNum",
+    "reference_id",
+  ]);
+  const utrNumber =
+    rawUtr && rawUtr.length >= 4 && rawUtr !== mihpayid ? rawUtr : null;
+  const merchantMid = pickCleanString(obj, [
+    "merchant_mid",
+    "merchantMid",
+    "childMid",
+    "child_mid",
+    "mid",
+    "sub_merchant_id",
+    "merchant_id",
+  ]);
+  const amountRaw =
+    obj.settlement_amount ??
+    obj.settlementAmount ??
+    obj.net_amount ??
+    obj.netAmount ??
+    obj.merchant_amount ??
+    obj.amount ??
+    obj.amt;
+  const amountPaise = parseAmountToPaiseSafe(amountRaw);
+  const rawStatus =
+    pickCleanString(obj, [
+      "settlement_status",
+      "settlementStatus",
+      "status",
+      "txn_status",
+    ]) ?? "";
+  const settledAt = normalizePayuSettledAt(
+    obj.settlement_date ??
+      obj.settlementDate ??
+      obj.settled_at ??
+      obj.settledAt ??
+      obj.completed_date ??
+      obj.settlement_completed_date
+  );
+
+  if (!mihpayid && !txnid && !payuSettlementId && !utrNumber) {
+    return null;
+  }
+
+  return {
+    mihpayid,
+    txnid,
+    payu_settlement_id: payuSettlementId,
+    utr_number: utrNumber,
+    merchant_mid: merchantMid,
+    amount_paise: amountPaise,
+    settlement_status: normalizePayuSettlementStatus(rawStatus, utrNumber),
+    settled_at: settledAt,
+    raw_status: rawStatus || (utrNumber ? "settled" : "pending"),
+  };
+}
+
+function collectObjectsFromPayuContainer(
+  container: unknown
+): Record<string, unknown>[] {
+  if (Array.isArray(container)) {
+    return container
+      .map((item) => asRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null);
+  }
+  const obj = asRecord(container);
+  if (!obj) return [];
+
+  // Single settlement record directly
+  if (
+    "mihpayid" in obj ||
+    "payuId" in obj ||
+    "txnid" in obj ||
+    "utr" in obj ||
+    "utr_number" in obj ||
+    "UTR_no" in obj ||
+    "settlement_id" in obj ||
+    "settlementId" in obj
+  ) {
+    return [obj];
+  }
+
+  // Map of id -> record
+  return Object.values(obj)
+    .map((item) => asRecord(item))
+    .filter((item): item is Record<string, unknown> => item !== null);
+}
+
+function extractPayuSettlementItems(
+  payload: unknown
+): Record<string, unknown>[] {
+  if (Array.isArray(payload)) {
+    return collectObjectsFromPayuContainer(payload);
+  }
+  const root = asRecord(payload);
+  if (!root) return [];
+
+  const candidateKeys = [
+    "Txn_details",
+    "txn_details",
+    "settlement_details",
+    "settlementDetails",
+    "settlements",
+    "transaction_details",
+    "records",
+    "result",
+    "data",
+  ];
+  for (const key of candidateKeys) {
+    if (key in root && root[key] !== null && root[key] !== undefined) {
+      const items = collectObjectsFromPayuContainer(root[key]);
+      if (items.length > 0) return items;
+    }
+  }
+
+  return collectObjectsFromPayuContainer(root);
+}
+
+function isPayuApiUnavailable(httpStatus: number | null, message: string): boolean {
+  if (httpStatus === 401 || httpStatus === 403) return true;
+  return /not\s+authori[sz]ed|unauthori[sz]ed|forbidden|access\s+denied|permission|not\s+enabled|disabled|not\s+subscribed|api\s+is\s+not\s+active|not\s+allowed\s+to\s+access/i.test(
+    message
+  );
+}
+
+function isPayuNoRecordsMessage(message: string): boolean {
+  return /no\s+(record|settlement|transaction|data)|record.*not.*found|no\s+data\s+found|empty\s+result/i.test(
+    message
+  );
+}
+
+/**
+ * Fetches PayU settlement details for a single IST date (YYYY-MM-DD) using
+ * PayU's `get_settlement_details` postservice command.
+ * Hash formula: sha512(key|get_settlement_details|date|SALT)
+ *
+ * - Retries transient 5xx / network errors up to maxRetries (default 2) with backoff.
+ * - Does NOT retry 400/401/403/404.
+ * - Treats 401/403 and permission-disabled API responses as API_UNAVAILABLE.
+ * - Never logs or returns raw credentials or bank account numbers.
+ */
+export async function fetchPayuSettlementDetails(
+  dateIst: string,
+  options?: { maxRetries?: number; retryDelayMs?: number }
+): Promise<PayuSettlementFetchResult> {
+  const cleanDate = dateIst.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return {
+      ok: false,
+      status: "ERROR",
+      http_status: null,
+      records: [],
+      message: "Invalid date_ist format (expected YYYY-MM-DD).",
+    };
+  }
+
+  let creds: PayuCredentials;
+  try {
+    creds = getPayuCredentials();
+  } catch {
+    return {
+      ok: false,
+      status: "API_UNAVAILABLE",
+      http_status: null,
+      records: [],
+      message:
+        "PayU credentials are not configured on the server; ledger_manual continues safely.",
+    };
+  }
+
+  const { verifyUrl } = getPayuEndpoints();
+  const command = "get_settlement_details";
+  const hash = generatePayuCommandHash(creds.key, command, cleanDate, creds.salt);
+
+  const form = new URLSearchParams();
+  form.set("key", creds.key);
+  form.set("command", command);
+  form.set("var1", cleanDate);
+  form.set("hash", hash);
+
+  const maxRetries = Math.max(0, options?.maxRetries ?? 2);
+  const baseDelayMs = Math.max(0, options?.retryDelayMs ?? 300);
+
+  let lastHttpStatus: number | null = null;
+  let lastError = "PayU settlement details request failed.";
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(verifyUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      lastHttpStatus = response.status;
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        const safeSnippet = errText.replace(/\s+/g, " ").trim().slice(0, 140);
+
+        if (isPayuApiUnavailable(response.status, safeSnippet)) {
+          return {
+            ok: false,
+            status: "API_UNAVAILABLE",
+            http_status: response.status,
+            records: [],
+            message: `PayU settlement API returned HTTP ${response.status} (access unavailable or pending activation). Manual ledger continues safely.`,
+          };
+        }
+
+        if (response.status >= 400 && response.status < 500) {
+          return {
+            ok: false,
+            status: "ERROR",
+            http_status: response.status,
+            records: [],
+            message: `PayU get_settlement_details rejected (${response.status}).`,
+          };
+        }
+
+        lastError = `PayU get_settlement_details server error (${response.status}).`;
+        if (attempt < maxRetries && baseDelayMs > 0) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, baseDelayMs * 2 ** attempt)
+          );
+        }
+        continue;
+      }
+
+      const data = (await response.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!data) {
+        return {
+          ok: false,
+          status: "ERROR",
+          http_status: response.status,
+          records: [],
+          message: "PayU get_settlement_details returned an unreadable payload.",
+        };
+      }
+
+      const msg = String(data.msg ?? data.message ?? "").trim();
+      const statusFlag =
+        typeof data.status === "number"
+          ? data.status
+          : typeof data.status === "string"
+            ? Number(data.status)
+            : null;
+
+      if (statusFlag === 0) {
+        if (isPayuApiUnavailable(response.status, msg)) {
+          return {
+            ok: false,
+            status: "API_UNAVAILABLE",
+            http_status: response.status,
+            records: [],
+            message:
+              "PayU settlement API access is not enabled for this MID yet. Manual ledger continues safely.",
+          };
+        }
+        if (isPayuNoRecordsMessage(msg)) {
+          return {
+            ok: true,
+            status: "OK",
+            http_status: response.status,
+            records: [],
+            message: `No PayU settlements reported for ${cleanDate}.`,
+          };
+        }
+        return {
+          ok: false,
+          status: "ERROR",
+          http_status: response.status,
+          records: [],
+          message: msg
+            ? `PayU get_settlement_details returned: ${msg.slice(0, 140)}`
+            : "PayU get_settlement_details returned status 0.",
+        };
+      }
+
+      const rawItems = extractPayuSettlementItems(data);
+      const records = rawItems
+        .map((item) => normalizePayuSettlementRecord(item))
+        .filter((r): r is NormalizedPayuSettlementRecord => r !== null);
+
+      return {
+        ok: true,
+        status: "OK",
+        http_status: response.status,
+        records,
+        message: `Fetched ${records.length} settlement record(s) for ${cleanDate}.`,
+      };
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? `PayU settlement sync network error: ${err.message.slice(0, 120)}`
+          : "PayU settlement sync network error.";
+      if (attempt < maxRetries && baseDelayMs > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, baseDelayMs * 2 ** attempt)
+        );
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: "ERROR",
+    http_status: lastHttpStatus,
+    records: [],
+    message: lastError,
+  };
+}
+
+/**
+ * Verifies a PayU settlement webhook using:
+ * 1. HMAC-SHA256 header (`x-payu-settlement-signature` or `x-webhook-signature`)
+ *    signed with `PAYU_SETTLEMENT_WEBHOOK_SECRET`, OR
+ * 2. Constant-time shared secret header (`x-payu-settlement-secret`) matching
+ *    `PAYU_SETTLEMENT_WEBHOOK_SECRET`, OR
+ * 3. PayU reverse SHA-512 `hash` field when standard response fields are present.
+ *
+ * Fails closed when no valid signature matches.
+ */
+export function verifyPayuSettlementWebhookSignature(params: {
+  rawBody: string;
+  headers: Headers;
+  parsedFields?: Record<string, unknown> | null;
+}): boolean {
+  const webhookSecret = sanitizeEnvValue(
+    process.env.PAYU_SETTLEMENT_WEBHOOK_SECRET
+  );
+
+  if (webhookSecret) {
+    const providedSigHeader = (
+      params.headers.get("x-payu-settlement-signature") ??
+      params.headers.get("x-webhook-signature") ??
+      ""
+    )
+      .trim()
+      .replace(/^sha256=/i, "");
+    if (providedSigHeader) {
+      const expectedHmac = crypto
+        .createHmac("sha256", webhookSecret)
+        .update(params.rawBody, "utf8")
+        .digest("hex");
+      if (safeTimingEqualHex(expectedHmac, providedSigHeader)) {
+        return true;
+      }
+    }
+
+    const providedSecretHeader = (
+      params.headers.get("x-payu-settlement-secret") ?? ""
+    ).trim();
+    if (providedSecretHeader) {
+      const expectedBuf = Buffer.from(webhookSecret, "utf8");
+      const providedBuf = Buffer.from(providedSecretHeader, "utf8");
+      if (
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  const fields = params.parsedFields ?? null;
+  if (fields) {
+    const hash = pickCleanString(fields, ["hash"]);
+    const key = pickCleanString(fields, ["key"]);
+    const txnid = pickCleanString(fields, ["txnid"]);
+    const amount = pickCleanString(fields, ["amount"]);
+    const status = pickCleanString(fields, ["status"]);
+    if (hash && key && txnid && amount && status) {
+      const valid = verifyPayuResponseHash(
+        {
+          key,
+          txnid,
+          amount,
+          productinfo: pickCleanString(fields, ["productinfo"]) ?? "",
+          firstname: pickCleanString(fields, ["firstname"]) ?? "",
+          email: pickCleanString(fields, ["email"]) ?? "",
+          status,
+          udf1: pickCleanString(fields, ["udf1"]) ?? "",
+          udf2: pickCleanString(fields, ["udf2"]) ?? "",
+          udf3: pickCleanString(fields, ["udf3"]) ?? "",
+          udf4: pickCleanString(fields, ["udf4"]) ?? "",
+          udf5: pickCleanString(fields, ["udf5"]) ?? "",
+          additionalCharges:
+            pickCleanString(fields, ["additionalCharges"]) ?? undefined,
+        },
+        hash
+      );
+      if (valid) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Normalizes a PayU settlement webhook JSON/form payload into safe records
+ * (never retaining bank account numbers or credentials).
+ */
+export function normalizePayuSettlementWebhookRecords(
+  payload: unknown
+): NormalizedPayuSettlementRecord[] {
+  return extractPayuSettlementItems(payload)
+    .map((item) => normalizePayuSettlementRecord(item))
+    .filter((r): r is NormalizedPayuSettlementRecord => r !== null);
+}
