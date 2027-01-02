@@ -819,16 +819,24 @@ export interface PayuSettlementFetchResult {
   message: string;
 }
 
+const NON_NEGATIVE_DECIMAL_REGEX = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+
 function parseAmountToPaiseSafe(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   const text = String(raw).trim();
-  if (!text) return null;
-  try {
-    const paise = rupeesToPaise(text);
-    return Number.isSafeInteger(paise) && paise >= 0 ? paise : null;
-  } catch {
-    return null;
+  if (!text || !NON_NEGATIVE_DECIMAL_REGEX.test(text)) return null;
+
+  const [wholePart = "0", fracPart = ""] = text.split(".");
+  const whole = wholePart.length > 0 ? wholePart : "0";
+  const frac2 = fracPart.slice(0, 2).padEnd(2, "0");
+  let paiseBig = BigInt(whole) * BigInt(100) + BigInt(frac2);
+  // Half-up rounding on the 3rd decimal digit using pure integer math (zero floats).
+  const thirdDigit = fracPart[2];
+  if (thirdDigit && thirdDigit >= "5") {
+    paiseBig += BigInt(1);
   }
+  if (paiseBig > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(paiseBig);
 }
 
 function normalizePayuSettlementStatus(
@@ -910,12 +918,19 @@ function normalizePayuSettlementRecord(
   const payuSettlementId = pickCleanString(obj, [
     "settlement_id",
     "settlementId",
+    "settlementid",
     "payu_settlement_id",
     "settlement_ref",
+    "requestid",
+    "request_id",
     "id",
   ]);
   // Never copy bank account numbers; only extract explicit UTR/settlement ref fields.
   const rawUtr = pickCleanString(obj, [
+    "mer_utr",
+    "merUtr",
+    "merchant_utr",
+    "utrnumber",
     "utr",
     "utr_number",
     "utrNumber",
@@ -937,15 +952,29 @@ function normalizePayuSettlementRecord(
     "sub_merchant_id",
     "merchant_id",
   ]);
-  const amountRaw =
-    obj.settlement_amount ??
-    obj.settlementAmount ??
-    obj.net_amount ??
-    obj.netAmount ??
-    obj.merchant_amount ??
-    obj.amount ??
-    obj.amt;
+  const amountCandidates = [
+    obj.mer_net_amount,
+    obj.merNetAmount,
+    obj.settlement_amount,
+    obj.settlementAmount,
+    obj.net_amount,
+    obj.netAmount,
+    obj.merchant_amount,
+    obj.transaction_amount,
+    obj.amount,
+    obj.amt,
+  ];
+  const amountRaw = amountCandidates.find(
+    (v) => v !== null && v !== undefined && String(v).trim() !== ""
+  );
   const amountPaise = parseAmountToPaiseSafe(amountRaw);
+  const requestAction =
+    pickCleanString(obj, ["requestaction", "request_action", "action"])?.toLowerCase() ??
+    "";
+  const isNonSettlementAction =
+    requestAction === "refund" ||
+    requestAction === "reversal" ||
+    requestAction === "chargeback";
   const rawStatus =
     pickCleanString(obj, [
       "settlement_status",
@@ -959,7 +988,9 @@ function normalizePayuSettlementRecord(
       obj.settled_at ??
       obj.settledAt ??
       obj.completed_date ??
-      obj.settlement_completed_date
+      obj.settlement_completed_date ??
+      obj.requestdate ??
+      obj.request_date
   );
 
   if (!mihpayid && !txnid && !payuSettlementId && !utrNumber) {
@@ -973,9 +1004,15 @@ function normalizePayuSettlementRecord(
     utr_number: utrNumber,
     merchant_mid: merchantMid,
     amount_paise: amountPaise,
-    settlement_status: normalizePayuSettlementStatus(rawStatus, utrNumber),
+    settlement_status: normalizePayuSettlementStatus(
+      rawStatus,
+      isNonSettlementAction ? null : utrNumber
+    ),
     settled_at: settledAt,
-    raw_status: rawStatus || (utrNumber ? "settled" : "pending"),
+    raw_status:
+      rawStatus ||
+      requestAction ||
+      (utrNumber && !isNonSettlementAction ? "settled" : "pending"),
   };
 }
 
@@ -994,6 +1031,8 @@ function collectObjectsFromPayuContainer(
   if (
     "mihpayid" in obj ||
     "payuId" in obj ||
+    "payuid" in obj ||
+    "mer_utr" in obj ||
     "txnid" in obj ||
     "utr" in obj ||
     "utr_number" in obj ||

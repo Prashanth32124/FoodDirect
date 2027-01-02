@@ -655,4 +655,74 @@ describe("Automated PayU settlement/UTR sync, webhook & ref separation", () => {
         ?.customer_payu_payment_id
     ).toBe("32634312755");
   });
+
+  it("maps real PayU get_settlement_details Txn_details fields (mer_utr, mer_net_amount, requestid, requestdate, requestaction)", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        status: 1,
+        Txn_details: [
+          {
+            payuid: "32634312755",
+            txnid: "FD2V6Y8A1c1b1d51d96f",
+            txndate: "2027-01-01 14:00:00",
+            mode: "UPI",
+            amount: "90.56",
+            requestid: "900112233",
+            requestdate: "2027-01-01 18:30:00",
+            requestaction: "capture",
+            mer_utr: "HDFCH01512831554",
+            mer_service_fee: "0.00000",
+            mer_service_tax: "0.00000",
+            mer_net_amount: "90.56000",
+          },
+          {
+            payuid: "32613649368",
+            txnid: "FD36J7EH800598b9e962",
+            txndate: "2027-01-01 10:00:00",
+            mode: "UPI",
+            amount: "61.95",
+            requestid: "900112244",
+            requestdate: "2027-01-01 19:00:00",
+            requestaction: "refund",
+            mer_utr: "HDFCH01512831554",
+            mer_service_fee: "0.00000",
+            mer_service_tax: "0.00000",
+            mer_net_amount: "-61.95000",
+          },
+        ],
+      })
+    );
+
+    const res = await runPayuSettlementSync({
+      triggerSource: "ADMIN",
+      dateIst: "2027-01-01",
+      triggeredBy: ADMIN.id,
+      retryDelayMs: 0,
+    });
+    expect(res.status).toBe("OK");
+    expect(res.fetched_count).toBe(2);
+    expect(res.gateway_utrs_recorded).toBe(1);
+    expect(res.merchant_utrs_recorded).toBe(0);
+
+    const manualSplit = db.order_settlement_splits.get(SPLIT_MANUAL)!;
+    expect(manualSplit.gateway_settlement_utr).toBe("HDFCH01512831554");
+    expect(manualSplit.gateway_settlement_status).toBe("SETTLED");
+    expect(manualSplit.gateway_settlement_id).toBe("900112233");
+    // Outgoing restaurant settlement_utr MUST stay untouched for ledger_manual
+    expect(manualSplit.settlement_utr).toBeNull();
+    expect(manualSplit.restaurant_status).toBe("RELEASED_ON_QR_SCAN");
+
+    const rows = [...db.payu_gateway_settlements.values()];
+    const captureRow = rows.find((r) => r.mihpayid === "32634312755")!;
+    expect(captureRow.payu_settlement_id).toBe("900112233");
+    expect(captureRow.utr_number).toBe("HDFCH01512831554");
+    expect(captureRow.amount_paise).toBe(9056);
+    expect(captureRow.settlement_status).toBe("SETTLED");
+    expect(captureRow.settled_at).toBeTruthy();
+
+    const refundRow = rows.find((r) => r.mihpayid === "32613649368")!;
+    expect(refundRow.payu_settlement_id).toBe("900112244");
+    expect(refundRow.amount_paise).toBeNull();
+    expect(refundRow.settlement_status).not.toBe("SETTLED");
+  });
 });
