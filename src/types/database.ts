@@ -49,7 +49,8 @@ export type PayoutStatus =
   | "SUCCESS"
   | "RETRY"
   | "FAILED"
-  | "MANUAL_PAID";
+  | "MANUAL_PAID"
+  | "VOIDED";
 
 export type HandoverMode =
   | "ALL_ITEMS_CONFIRMED"
@@ -399,6 +400,8 @@ export interface OrderRow {
   otp_verified_at?: string | null;
   doorstep_dispute_json?: DoorstepDisputeJson | null;
   cancel_stage: string | null;
+  is_test_archived?: boolean;
+  test_archive_reason?: string | null;
   client_idempotency_key?: string | null;
   pg_payment_session_id?: string | null;
   pg_payment_id?: string | null;

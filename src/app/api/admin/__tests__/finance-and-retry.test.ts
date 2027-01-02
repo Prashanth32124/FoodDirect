@@ -1006,4 +1006,97 @@ describe("GET /api/admin/finance (IST Reconciliation & Urgent Alerts)", () => {
     expect(driftBody.wallet_integrity.drifted_accounts).toBe(1);
     expect(driftBody.wallet_integrity.total_diff_paise).toBe(1000);
   });
+
+  it("excludes is_test_archived orders and VOIDED payout_transfers from reconciliation & urgent queue, and rejects retry/manual override with 409 TRANSFER_VOIDED", async () => {
+    const archivedOrderId = "e1111111-1111-4111-8111-111111110099";
+    const voidedTransferId = "f1111111-1111-4111-8111-111111110099";
+
+    state.orders.set(archivedOrderId, {
+      id: archivedOrderId,
+      order_code: "FD-ARCH99",
+      restaurant_id: REST_1,
+      driver_id: "33333333-3333-4333-8333-333333333333",
+      status: "CANCELLED_POST_ACCEPT",
+      cancel_stage: "CUSTOMER_STAGE_2_TRAVEL_COMP",
+      is_test_archived: true,
+      test_archive_reason: "Pre-launch synthetic test order",
+      food_base_paise: 8500,
+      food_gst_paise: 425,
+      food_subtotal_paise: 8925,
+      delivery_base_paise: 2500,
+      delivery_gst_paise: 125,
+      delivery_fee_paise: 2625,
+      platform_fee_paise: 0,
+      wallet_used_paise: 0,
+      upi_paid_paise: 11550,
+      total_paise: 11550,
+      created_at: IN_DAY_ISO,
+    });
+    state.payout_transfers.set(voidedTransferId, {
+      id: voidedTransferId,
+      order_id: archivedOrderId,
+      recipient_type: "RESTAURANT",
+      recipient_id: REST_1,
+      amount_paise: 8500,
+      pg_transfer_ref: null,
+      status: "VOIDED",
+      retry_count: 3,
+      last_error: null,
+      idempotency_key: formatCancelPayoutIdempotencyKey(archivedOrderId),
+      created_at: IN_DAY_ISO,
+      updated_at: IN_DAY_ISO,
+    });
+
+    const { GET } = await import("@/app/api/admin/finance/route");
+    const finRes = await GET(
+      new Request(`http://localhost:3000/api/admin/finance?date=${IST_DATE}`, {
+        method: "GET",
+        headers: await authHeader("admin"),
+      })
+    );
+    expect(finRes.status).toBe(200);
+    const finBody = await finRes.json();
+    expect(finBody.reconciliation).toMatchObject({
+      order_counts: { total: 0 },
+      total_inflow_paise: 0,
+      restaurant_payouts_pending_paise: 0,
+      reconciliation_diff_paise: 0,
+      is_reconciled: true,
+    });
+    expect(finBody.urgent_payouts).toHaveLength(0);
+
+    const { POST: retryPost } = await import(
+      "@/app/api/admin/payouts/[transferId]/retry/route"
+    );
+    const retryRes = await retryPost(
+      new Request(
+        `http://localhost:3000/api/admin/payouts/${voidedTransferId}/retry`,
+        { method: "POST", headers: await authHeader("admin") }
+      ),
+      { params: Promise.resolve({ transferId: voidedTransferId }) }
+    );
+    expect(retryRes.status).toBe(409);
+    expect((await retryRes.json()).code).toBe("TRANSFER_VOIDED");
+    expect(disburseMock).not.toHaveBeenCalled();
+
+    const { POST: overridePost } = await import(
+      "@/app/api/admin/payouts/[transferId]/manual-override/route"
+    );
+    const overrideRes = await overridePost(
+      new Request(
+        `http://localhost:3000/api/admin/payouts/${voidedTransferId}/manual-override`,
+        {
+          method: "POST",
+          headers: {
+            ...(await authHeader("admin")),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ external_utr: "UTR_SHOULD_FAIL" }),
+        }
+      ),
+      { params: Promise.resolve({ transferId: voidedTransferId }) }
+    );
+    expect(overrideRes.status).toBe(409);
+    expect((await overrideRes.json()).code).toBe("TRANSFER_VOIDED");
+  });
 });

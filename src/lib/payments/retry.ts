@@ -38,6 +38,7 @@ export type RetryPayoutResult =
       code:
         | "NOT_FOUND"
         | "ALREADY_SETTLED"
+        | "TRANSFER_VOIDED"
         | "PAYOUT_IN_PROGRESS"
         | "ORDER_CANCELLED_NO_PAYOUT"
         | "MAX_RETRIES_REACHED"
@@ -202,6 +203,18 @@ export async function retryPayoutTransfer(
       order_id: transfer.order_id,
       code: "ALREADY_SETTLED",
       error: "This payout transfer has already been settled.",
+      httpStatus: 409,
+      status: transfer.status,
+    };
+  }
+
+  if (transfer.status === "VOIDED") {
+    return {
+      ok: false,
+      transfer_id: transfer.id,
+      order_id: transfer.order_id,
+      code: "TRANSFER_VOIDED",
+      error: "This payout transfer was voided and cannot be retried.",
       httpStatus: 409,
       status: transfer.status,
     };

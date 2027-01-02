@@ -51,7 +51,7 @@ interface PayoutItem {
   recipient_type: string;
   amount_paise: number;
   pg_transfer_ref: string | null;
-  status: "INITIATED" | "SUCCESS" | "RETRY" | "FAILED" | "MANUAL_PAID";
+  status: "INITIATED" | "SUCCESS" | "RETRY" | "FAILED" | "MANUAL_PAID" | "VOIDED";
   retry_count: number;
   last_error: string | null;
   overridden_by?: string | null;

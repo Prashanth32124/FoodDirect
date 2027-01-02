@@ -99,6 +99,7 @@ interface ReconOrderRow {
   driver_id: string | null;
   status: OrderStatus;
   cancel_stage: string | null;
+  is_test_archived?: boolean | null;
   tip_paise?: number | null;
   food_base_paise?: number | null;
   food_gst_paise?: number | null;
@@ -183,7 +184,7 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
   const { data: orderRowsData, error: ordersError } = await admin
     .from("orders")
     .select(
-      "id, order_code, restaurant_id, driver_id, status, cancel_stage, tip_paise, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, created_at"
+      "id, order_code, restaurant_id, driver_id, status, cancel_stage, is_test_archived, tip_paise, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, created_at"
     )
     .gte("created_at", startIso)
     .lt("created_at", endIso);
@@ -192,7 +193,9 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
     throw new Error(`Failed to fetch orders for reconciliation: ${ordersError.message}`);
   }
 
-  const allDayOrders = (orderRowsData ?? []) as ReconOrderRow[];
+  const allDayOrders = ((orderRowsData ?? []) as ReconOrderRow[]).filter(
+    (o) => !o.is_test_archived
+  );
 
   const orderCounts = {
     total: allDayOrders.length,

@@ -104,6 +104,16 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    if (existing.status === "VOIDED") {
+      return NextResponse.json(
+        {
+          error: "This payout transfer was voided and cannot be manually settled.",
+          code: "TRANSFER_VOIDED",
+        },
+        { status: 409 }
+      );
+    }
+
     const nowMs = Date.now();
     const staleInitiated =
       existing.status === "INITIATED" &&
