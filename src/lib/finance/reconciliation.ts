@@ -99,6 +99,7 @@ interface ReconOrderRow {
   driver_id: string | null;
   status: OrderStatus;
   cancel_stage: string | null;
+  tip_paise?: number | null;
   food_base_paise?: number | null;
   food_gst_paise?: number | null;
   food_subtotal_paise: number;
@@ -182,7 +183,7 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
   const { data: orderRowsData, error: ordersError } = await admin
     .from("orders")
     .select(
-      "id, order_code, restaurant_id, driver_id, status, cancel_stage, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, created_at"
+      "id, order_code, restaurant_id, driver_id, status, cancel_stage, tip_paise, food_base_paise, food_gst_paise, food_subtotal_paise, delivery_base_paise, delivery_gst_paise, delivery_fee_paise, platform_fee_paise, wallet_used_paise, upi_paid_paise, total_paise, created_at"
     )
     .gte("created_at", startIso)
     .lt("created_at", endIso);
@@ -220,12 +221,13 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
     fundedOrders.map((o) => [o.id, o])
   );
 
+  let splits: { order_id: string; restaurant_amount_paise: number; restaurant_status: string }[] = [];
   let transfers: ReconTransferRow[] = [];
   let ledgerRows: ReconLedgerRow[] = [];
   const restaurantNameMap = new Map<string, string>();
 
   if (fundedOrderIds.length > 0) {
-    const [{ data: transferData }, { data: ledgerData }] = await Promise.all([
+    const [transferResult, ledgerResult, splitResult] = await Promise.all([
       admin
         .from("payout_transfers")
         .select(
@@ -237,9 +239,16 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
         .from("wallet_ledger")
         .select("order_id, entry_type, amount_paise")
         .in("order_id", fundedOrderIds),
+      admin.from("order_settlement_splits")
+        .select("order_id, restaurant_amount_paise, restaurant_status")
+        .in("order_id", fundedOrderIds),
     ]);
-
-    transfers = (transferData ?? []) as ReconTransferRow[];
+    for (const result of [transferResult, ledgerResult, splitResult]) {
+      if (result.error) throw new Error(result.error.message);
+    }
+    splits = splitResult.data ?? [];
+    const ledgerData = ledgerResult.data;
+    transfers = (transferResult.data ?? []) as ReconTransferRow[];
     // Defensive filter ensuring non-order seed/promo credits never skew refunds
     ledgerRows = ((ledgerData ?? []) as ReconLedgerRow[]).filter(
       (row) => row.order_id !== null && fundedOrderIdSet.has(row.order_id)
@@ -279,6 +288,17 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
     ) {
       restaurantPayoutsPendingPaise += t.amount_paise;
     }
+  }
+
+  // A legacy transfer already accounts for the same restaurant obligation.
+  for (const split of splits) {
+    if (ordersWithRestaurantTransfer.has(split.order_id)) continue;
+    if (split.restaurant_status === "SETTLED") {
+      restaurantPayoutsSettledPaise += split.restaurant_amount_paise;
+    } else if (["RELEASED_ON_QR_SCAN", "PAYU_RELEASE_REQUESTED"].includes(split.restaurant_status)) {
+      restaurantPayoutsPendingPaise += split.restaurant_amount_paise;
+    } else continue;
+    ordersWithRestaurantTransfer.add(split.order_id);
   }
 
   for (const order of fundedOrders) {
@@ -324,7 +344,7 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
     ) {
       foodGstPayablePaise += foodGst;
       deliveryGstPayablePaise += deliveryGst;
-      activeEscrowHeldPaise += deliveryBase;
+      activeEscrowHeldPaise += deliveryBase + (order.tip_paise ?? 0);
       // Safeguard #1: avoid double-counting food base if a restaurant transfer row already exists
       if (!ordersWithRestaurantTransfer.has(order.id)) {
         activeEscrowHeldPaise += foodBase;
@@ -336,7 +356,7 @@ export async function computeDailyReconciliation(dateIst: string): Promise<{
       foodGstPayablePaise += foodGst;
       deliveryGstPayablePaise += deliveryGst;
       // Delivery base awaiting OTP completion; food base must be in payout_transfers
-      activeEscrowHeldPaise += deliveryBase;
+      activeEscrowHeldPaise += deliveryBase + (order.tip_paise ?? 0);
       // Guard the narrow window between locking QR_SCANNED_PAID and inserting payout_transfers
       if (
         order.status === "QR_SCANNED_PAID" &&

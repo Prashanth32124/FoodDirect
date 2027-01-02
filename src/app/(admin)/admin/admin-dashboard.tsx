@@ -38,6 +38,7 @@ interface FinanceKpiSnapshot {
     restaurant_payouts_pending_paise: number;
   };
   urgent_payouts: Array<{ id: string }>;
+  urgent_total_paise?: number;
 }
 
 export function AdminDashboard() {
@@ -276,8 +277,9 @@ export function AdminDashboard() {
           <p className="mt-0.5 text-[11px] text-[#686B78] tabular-nums">
             {kpis
               ? `${formatINR(
-                  kpis.reconciliation.restaurant_payouts_pending_paise
-                )} pending`
+                  kpis.urgent_total_paise ??
+                    kpis.reconciliation.restaurant_payouts_pending_paise
+                )} across all dates`
               : "View Finance →"}
           </p>
         </Link>

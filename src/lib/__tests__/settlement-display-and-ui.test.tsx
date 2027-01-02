@@ -115,7 +115,7 @@ describe("Repo-wide honest settlement copy & post-scan CTA hiding", () => {
   });
 
   it("shows PayU Split release wording ONLY when settlement_mode === payu_split, child key is present, AND payu_split_ref is present", () => {
-    // Missing payu_split_ref => still queued manual copy
+    // Missing payu_split_ref => verify with PayU before paying
     const withoutRef = getSettlementStatusCopy({
       settlement_mode: "payu_split",
       has_payu_child_merchant_key: true,
@@ -124,10 +124,10 @@ describe("Repo-wide honest settlement copy & post-scan CTA hiding", () => {
       payout_upi_id: "kitchen@upi",
     });
     expect(withoutRef.isSplitReleaseConfirmed).toBe(false);
-    expect(withoutRef.detail).toContain("Queued for manual settlement");
-    expect(withoutRef.detail).toContain("UTR pending");
+    expect(withoutRef.detail).toContain("Release unconfirmed");
+    expect(withoutRef.isPendingUtr).toBe(false);
 
-    // Empty/whitespace payu_split_ref => still queued manual copy
+    // Empty/whitespace payu_split_ref => verify with PayU before paying
     const emptyRef = getSettlementStatusCopy({
       settlement_mode: "payu_split",
       has_payu_child_merchant_key: true,
@@ -218,6 +218,8 @@ describe("Repo-wide honest settlement copy & post-scan CTA hiding", () => {
         if (variant.settlement_split?.restaurant_status === "SETTLED") {
           expect(html).toContain("UTR99887766");
           expect(html).toContain("Settled");
+        } else if (variant.settlement_split?.restaurant_status === "PAYU_RELEASE_REQUESTED") {
+          expect(html).toContain("PayU verification required");
         } else {
           expect(html).toContain("UTR pending");
           expect(html).toContain("/admin/finance");

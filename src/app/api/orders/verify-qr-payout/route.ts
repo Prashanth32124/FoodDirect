@@ -147,6 +147,9 @@ export async function POST(request: Request) {
       );
     }
 
+    if (restaurant.settlement_mode === "payu_split") {
+      return NextResponse.json({ error: "Use the signed pickup QR for PayU settlement." }, { status: 409 });
+    }
     const restaurantSettlementMeta = {
       settlement_mode: resolveEffectiveSettlementMode(restaurant),
       has_payu_child_merchant_key: Boolean(

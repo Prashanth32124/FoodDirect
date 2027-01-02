@@ -48,6 +48,7 @@ const db = {
   orders: new Map<string, Row>(),
   order_delivery_otps: new Map<string, Row>(),
   order_items: new Map<string, Row>(),
+  order_settlement_splits: new Map<string, Row>(),
   payout_transfers: new Map<string, Row>(),
   wallet_accounts: new Map<
     string,
@@ -102,6 +103,7 @@ function resetDb() {
   db.orders.clear();
   db.order_delivery_otps.clear();
   db.order_items.clear();
+  db.order_settlement_splits.clear();
   db.payout_transfers.clear();
   db.wallet_accounts.clear();
   db.wallet_ledger.clear();
@@ -227,6 +229,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         if (table === "orders") return db.orders;
         if (table === "order_delivery_otps") return db.order_delivery_otps;
         if (table === "order_items") return db.order_items;
+        if (table === "order_settlement_splits") return db.order_settlement_splits;
         if (table === "payout_transfers") return db.payout_transfers;
         if (table === "wallet_accounts")
           return db.wallet_accounts as unknown as Map<string, Row>;

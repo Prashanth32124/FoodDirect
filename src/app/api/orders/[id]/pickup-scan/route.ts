@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
+import { haversineDistanceMeters } from "@/lib/geo";
+import { getMaxRestaurantDistanceMeters } from "@/lib/orders/driver-arrival";
+import { getPaymentMode, getPaymentProvider } from "@/lib/payments/provider";
+import { verifyPayuTransaction, getPayuMode } from "@/lib/payments/payu";
 import { z } from "zod";
 import { authErrorResponse, PartnerApprovalError, requireRole } from "@/lib/auth";
 import { isAdminRole } from "@/lib/partner-access";
 import {
-  computeOrderSettlementSplit,
+  computeOrderSettlementSplit, getPayuChildMid, canExecutePayuSplit, isPayuSplitEnabled,
   triggerPayuSplitReleaseIfEnabled,
 } from "@/lib/payments/payu-split";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
@@ -100,7 +104,7 @@ export async function POST(request: Request, context: RouteContext) {
     const { data: orderData, error: orderErr } = await admin
       .from("orders")
       .select(
-        "id, order_code, restaurant_id, driver_id, status, food_base_paise, food_subtotal_paise, delivery_base_paise, delivery_fee_paise, platform_fee_paise, tip_paise, total_paise, pg_payment_id, pickup_bill_photo_url"
+        "id, order_code, restaurant_id, driver_id, status, food_base_paise, food_subtotal_paise, delivery_base_paise, delivery_fee_paise, platform_fee_paise, tip_paise, total_paise, pg_payment_id, pg_payment_session_id, upi_paid_paise, pickup_bill_photo_url"
       )
       .eq("id", validOrderId.data)
       .maybeSingle();
@@ -262,86 +266,97 @@ export async function POST(request: Request, context: RouteContext) {
     const nowIso = new Date().toISOString();
     const effectiveDriverId = orderData.driver_id ?? (isAdmin ? null : user.id);
 
-    const { data: upsertedSplit, error: splitErr } = await admin
-      .from("order_settlement_splits")
-      .upsert(
-        {
-          order_id: orderData.id,
-          restaurant_id: orderData.restaurant_id,
-          driver_id: effectiveDriverId,
-          ...computedSplit,
-          restaurant_status: "RELEASED_ON_QR_SCAN",
-          driver_status: "HELD_PENDING_DELIVERY",
-          qr_scanned_at: nowIso,
-          qr_scanned_by: user.id,
-          qr_scan_distance_m: proximity.distanceM,
-          qr_proximity_flagged: proximity.flagged,
-        },
-        { onConflict: "order_id" }
-      )
-      .select("*")
-      .single();
-
-    if (splitErr || !upsertedSplit) {
-      return NextResponse.json(
-        {
-          error: splitErr?.message ?? "Failed to persist settlement split.",
-          code: "DB_ERROR",
-        },
-        { status: 500 }
-      );
-    }
-
+    const automatic = restData.settlement_mode === "payu_split" && orderData.upi_paid_paise !== 0;
     let finalRestStatus = "RELEASED_ON_QR_SCAN";
     let confirmedPayuSplitRef: string | null = null;
-    const payuRelease = await triggerPayuSplitReleaseIfEnabled({
-      orderCode: orderData.order_code,
-      settlementMode: effectiveSettlementMode,
-      childMerchantKey: restData.payu_child_merchant_key,
-      mihpayid: orderData.pg_payment_id,
-      restaurantAmountPaise: computedSplit.restaurant_amount_paise,
-    });
-
-    if (payuRelease.triggered) {
-      const refCandidate = payuRelease.ref?.trim() || null;
-      if (payuRelease.ok && refCandidate) {
-        finalRestStatus = "PAYU_RELEASE_REQUESTED";
-        confirmedPayuSplitRef = refCandidate;
-        await admin
-          .from("order_settlement_splits")
-          .update({
-            restaurant_status: finalRestStatus,
-            payu_split_ref: confirmedPayuSplitRef,
-            payu_release_response: payuRelease.response ?? null,
-          })
-          .eq("order_id", orderData.id);
-      } else {
-        // Keep honestly queued for manual settlement when PayU release fails or returns no ref
-        await admin
-          .from("order_settlement_splits")
-          .update({
-            restaurant_status: "RELEASED_ON_QR_SCAN",
-            payu_split_ref: null,
-            payu_release_response:
-              payuRelease.response ??
-              (payuRelease.error ? { error: payuRelease.error } : null),
-          })
-          .eq("order_id", orderData.id);
+    if (automatic) {
+      const key = restData.payu_child_merchant_key?.trim() ?? "";
+      const paid = orderData.upi_paid_paise;
+      const amount = computedSplit.restaurant_amount_paise;
+      const txnid = orderData.pg_payment_session_id;
+      const payment = orderData.pg_payment_id;
+      const limit = getMaxRestaurantDistanceMeters();
+      const mode = getPaymentMode();
+      if (orderData.driver_id !== user.id || orderData.status !== "DRIVER_AT_RESTAURANT" ||
+          proximity.distanceM == null || proximity.flagged ||
+          haversineDistanceMeters(parsed.data.lat!, parsed.data.lng!, Number(restData.lat), Number(restData.lng)) > limit) {
+        return NextResponse.json({ error: "Assigned driver must scan at the restaurant with GPS." }, { status: 409 });
       }
-    } else if (!payuRelease.ok && payuRelease.error) {
-      await admin
+      if (!canExecutePayuSplit({ settlementMode: effectiveSettlementMode, childMerchantKey: key }).allowed ||
+          !getPayuChildMid(key) || !txnid || !payment || !/^\d+$/.test(payment) ||
+          getPaymentProvider() !== "payu" || mode === "mock" ||
+          getPayuMode() !== (mode === "live" ? "live" : "test") ||
+          !Number.isSafeInteger(paid) || paid < amount || amount <= 0) {
+        return NextResponse.json({ error: "PayU split configuration or funding requires review." }, { status: 409 });
+      }
+      const capture = await verifyPayuTransaction(txnid);
+      if (capture.order_status !== "PAID" || capture.order_id !== txnid ||
+          capture.cf_order_id !== payment || capture.order_amount_paise !== paid ||
+          capture.unmappedstatus?.toLowerCase() !== "captured") {
+        return NextResponse.json({ error: "PayU capture not verified." }, { status: 409 });
+      }
+      const claim = await admin.rpc("claim_payu_pickup", {
+        p_order: orderData.id, p_driver: user.id, p_restaurant: orderData.restaurant_id,
+        p_version: activeVersion, p_child_key: key, p_payment: payment, p_txnid: txnid,
+        p_paid: paid, p_amount: amount, p_distance: proximity.distanceM, p_limit: Math.floor(limit),
+      });
+      if (claim.error || claim.data !== true) {
+        return NextResponse.json({ error: "Could not reserve PayU pickup." }, { status: claim.error ? 500 : 409 });
+      }
+      finalRestStatus = "PAYU_RELEASE_REQUESTED";
+      const release = await triggerPayuSplitReleaseIfEnabled({
+        orderCode: orderData.order_code, settlementMode: effectiveSettlementMode,
+        childMerchantKey: key, mihpayid: payment, restaurantAmountPaise: amount, paidPaise: paid,
+      });
+      confirmedPayuSplitRef = release.ok ? release.ref ?? null : null;
+      const saved = await admin.from("order_settlement_splits").update({
+        payu_split_ref: confirmedPayuSplitRef,
+        payu_release_response: release.response ?? { review_required: true },
+      }).eq("order_id", orderData.id).eq("restaurant_status", finalRestStatus).select("id").maybeSingle();
+      if (saved.error || !saved.data) {
+        return NextResponse.json({ error: "Check PayU before any further settlement." }, { status: 500 });
+      }
+      if (orderData.pickup_bill_photo_url) {
+        await admin.from("orders").update({ status: "OUT_FOR_DELIVERY" })
+          .eq("id", orderData.id).eq("status", "QR_SCANNED_PAID");
+      }
+    } else {
+      const { data: upsertedSplit, error: splitErr } = await admin
         .from("order_settlement_splits")
-        .update({
-          payu_release_response: { error: payuRelease.error },
-        })
-        .eq("order_id", orderData.id);
+        .upsert(
+          {
+            order_id: orderData.id,
+            restaurant_id: orderData.restaurant_id,
+            driver_id: effectiveDriverId,
+            ...computedSplit,
+            restaurant_status: "RELEASED_ON_QR_SCAN",
+            driver_status: "HELD_PENDING_DELIVERY",
+            qr_scanned_at: nowIso,
+            qr_scanned_by: user.id,
+            qr_scan_distance_m: proximity.distanceM,
+            qr_proximity_flagged: proximity.flagged,
+          },
+          { onConflict: "order_id" }
+        )
+        .select("*")
+        .single();
+
+      if (splitErr || !upsertedSplit) {
+        return NextResponse.json(
+          {
+            error: splitErr?.message ?? "Failed to persist settlement split.",
+            code: "DB_ERROR",
+          },
+          { status: 500 }
+        );
+      }
     }
 
-    // Advance order status cleanly if driver is at pickup stage
-    if (
+    // The automatic path advanced the order in the claim transaction.
+    if (!automatic && (
       orderData.status === "DRIVER_ASSIGNED" ||
       orderData.status === "DRIVER_AT_RESTAURANT"
-    ) {
+    )) {
       const nextStatus: OrderStatus = orderData.pickup_bill_photo_url
         ? "OUT_FOR_DELIVERY"
         : "QR_SCANNED_PAID";
@@ -371,7 +386,7 @@ export async function POST(request: Request, context: RouteContext) {
         settled_at: null,
         qr_scan_distance_m: proximity.distanceM,
         qr_proximity_flagged: proximity.flagged,
-        payu_split_enabled: payuRelease.enabled,
+        payu_split_enabled: isPayuSplitEnabled(),
         payu_split_triggered: Boolean(confirmedPayuSplitRef),
         split: {
           ...computedSplit,

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { paiseToRupees } from "@/lib/money";
+import { paiseToRupees, rupeesToPaise } from "@/lib/money";
 
 export interface OrderForSplitCalculation {
   food_base_paise?: number | null;
@@ -137,6 +137,9 @@ export function canExecutePayuSplit(params: {
         "A valid payu_child_merchant_key (4-120 alphanumeric, hyphen, or underscore characters) is required for payu_split.",
     };
   }
+  if (!getPayuChildMid(params.childMerchantKey!)) {
+    return { allowed: false, reason: "Configure the verified PayU child MID for this child key." };
+  }
   if (params.requireMihpayid && !params.mihpayid?.trim()) {
     return {
       allowed: false,
@@ -201,22 +204,21 @@ export interface PayuReleaseSettlementPayload {
 }
 
 /**
- * Builds PayU `release_payment` (Split Settlement release) POST payload & SHA-512 hash.
+ * Builds PayU `release_settlement` (Split Settlement release) POST payload & SHA-512 hash.
  * Hash formula: sha512(key|command|var1|SALT)
  */
 export function buildPayuReleaseSettlementPayload(params: {
   key: string;
   salt: string;
   mihpayid: string;
-  splitTxnid: string;
-  amountPaise: number;
+  childMid: string;
   mode?: "live" | "test";
 }): PayuReleaseSettlementPayload {
   const key = params.key.trim();
   const salt = params.salt.trim();
-  const command = "release_payment";
+  const command = "release_settlement";
   const var1 = params.mihpayid.trim();
-  const mode = params.mode ?? (process.env.PAYU_MODE === "test" ? "test" : "live");
+  const mode = params.mode ?? (process.env.PAYU_MODE?.trim().toLowerCase() === "test" ? "test" : "live");
   const url =
     mode === "test"
       ? "https://test.payu.in/merchant/postservice?form=2"
@@ -232,8 +234,7 @@ export function buildPayuReleaseSettlementPayload(params: {
       key,
       command,
       var1,
-      var2: params.splitTxnid.trim(),
-      var3: paiseToRupees(params.amountPaise),
+      var2: params.childMid.trim(),
       hash,
     },
   };
@@ -259,6 +260,7 @@ export async function triggerPayuSplitReleaseIfEnabled(params: {
   childMerchantKey: string | null | undefined;
   mihpayid: string | null | undefined;
   restaurantAmountPaise: number;
+  paidPaise?: number;
 }): Promise<PayuSplitReleaseResult> {
   const enabled = isPayuSplitEnabled();
   if (!enabled) {
@@ -286,43 +288,68 @@ export async function triggerPayuSplitReleaseIfEnabled(params: {
   const key = process.env.PAYU_MERCHANT_KEY!.trim();
   const salt = process.env.PAYU_MERCHANT_SALT!.trim();
 
-  const splitTxnid = `${params.orderCode}_REST`;
-  const payload = buildPayuReleaseSettlementPayload({
-    key,
-    salt,
-    mihpayid,
-    splitTxnid,
-    amountPaise: params.restaurantAmountPaise,
-  });
 
-  try {
-    const res = await fetch(payload.url, {
-      method: "POST",
+  const childKey = params.childMerchantKey!.trim();
+  const childMid = getPayuChildMid(childKey);
+  const paid = params.paidPaise ?? 0;
+  if (!childMid || !/^\d+$/.test(mihpayid) || !Number.isSafeInteger(paid) ||
+      !Number.isSafeInteger(params.restaurantAmountPaise) ||
+      params.restaurantAmountPaise <= 0 || paid < params.restaurantAmountPaise) {
+    return { enabled, triggered: false, ok: false, error: "Invalid child MID, PayU ID or captured amount." };
+  }
+
+  const { splitRequest } = buildPayuPaymentSplitRequest({
+    childMerchantKey: childKey,
+    orderCode: params.orderCode,
+    restaurantAmountPaise: params.restaurantAmountPaise,
+    platformAmountPaise: paid - params.restaurantAmountPaise,
+  });
+  const ref = splitRequest.splitInfo[childKey].aggregatorSubTxnId;
+  const release = buildPayuReleaseSettlementPayload({ key, salt, mihpayid, childMid });
+  const command = "payment_split";
+  const var1 = JSON.stringify({ type: "absolute", payuId: mihpayid, splitInfo: splitRequest.splitInfo });
+  const hash = crypto.createHash("sha512").update([key, command, var1, salt].join("|")).digest("hex");
+
+  async function post(url: string, form: Record<string, string>) {
+    const response = await fetch(url, {
+      method: "POST", redirect: "error",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(payload.form).toString(),
-      signal: AbortSignal.timeout(10_000),
+      body: new URLSearchParams(form).toString(),
+      signal: AbortSignal.timeout(10000),
     });
-    const text = await res.text();
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      parsed = { raw: text.slice(0, 300), http_status: res.status };
+    if (!response.ok) throw new Error("PayU HTTP failure");
+    return await response.json();
+  }
+
+  let stage = "payment_split";
+  try {
+    const split = await post(release.url.replace("postservice?", "postservice.php?"), { key, command, var1, hash });
+    const segment = split?.splitSegments?.[0];
+    if (split.status !== 1 || split.splitStatus !== "success" ||
+        !Array.isArray(split.splitSegments) || split.splitSegments.length !== 1 ||
+        segment?.merchantKey !== childKey || segment.txnId !== ref ||
+        rupeesToPaise(String(segment.amount)) !== params.restaurantAmountPaise) {
+      throw new Error("Unconfirmed split");
     }
-    return {
-      enabled: true,
-      triggered: true,
-      ok: res.ok && parsed.status === 1,
-      ref: splitTxnid,
-      response: parsed,
-    };
-  } catch (err) {
-    return {
-      enabled: true,
-      triggered: true,
-      ok: false,
-      ref: splitTxnid,
-      error: err instanceof Error ? err.message : "PayU split release failed.",
-    };
+    stage = "release_settlement";
+    const result = await post(release.url, release.form);
+    const accepted = (result.status === 0 && result.msg === "Release request is accepted") ||
+      (result.status === 1 && result.msg === "Release request is already accepted");
+    if (!accepted) throw new Error("Unconfirmed release");
+    return { enabled, triggered: true, ok: true, ref,
+      response: { stage, status: result.status, accepted: true } };
+  } catch {
+    // Never store raw gateway responses or retry an uncertain transfer as manual.
+    return { enabled, triggered: true, ok: false,
+      response: { stage, attempted_ref: ref, review_required: true } };
+  }
+}
+
+export function getPayuChildMid(key: string): string | null {
+  try {
+    const mid = JSON.parse(process.env.PAYU_CHILD_MIDS ?? "{}")?.[key.trim()];
+    return typeof mid === "string" && /^[1-9]\d*$/.test(mid) ? mid : null;
+  } catch {
+    return null;
   }
 }

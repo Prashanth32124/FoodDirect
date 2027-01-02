@@ -236,6 +236,15 @@ export function getSettlementStatusCopy(
     };
   }
 
+  if (restaurantStatus === "PAYU_RELEASE_REQUESTED" && !splitRef) {
+    return {
+      effectiveMode, isSplitReleaseConfirmed: false, destination,
+      badgeLabel: "PayU verification required", headline: "Check PayU status",
+      detail: "Release unconfirmed. Check the parent transaction in PayU before moving funds.",
+      refLabel: null, isPendingUtr: false,
+    };
+  }
+
   if (splitReleaseConfirmed && splitRef) {
     return {
       effectiveMode,

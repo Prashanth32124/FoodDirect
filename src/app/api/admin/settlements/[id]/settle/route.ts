@@ -53,7 +53,7 @@ export async function POST(request: Request, context: RouteContext) {
     const admin = createAdminClient();
     const { data: existing, error: fetchErr } = await admin
       .from("order_settlement_splits")
-      .select("id, restaurant_status")
+      .select("id, restaurant_status, payu_split_ref")
       .eq("id", validId.data)
       .maybeSingle();
 
@@ -76,7 +76,7 @@ export async function POST(request: Request, context: RouteContext) {
 
     if (
       existing.restaurant_status !== "RELEASED_ON_QR_SCAN" &&
-      existing.restaurant_status !== "PAYU_RELEASE_REQUESTED"
+      (existing.restaurant_status !== "PAYU_RELEASE_REQUESTED" || !existing.payu_split_ref)
     ) {
       return NextResponse.json(
         {

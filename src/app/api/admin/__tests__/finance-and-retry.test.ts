@@ -40,6 +40,7 @@ interface Row extends Record<string, unknown> {
 
 const state = {
   restaurants: new Map<string, Row>(),
+  order_settlement_splits: new Map<string, Row>(),
   orders: new Map<string, Row>(),
   payout_transfers: new Map<string, Row>(),
   wallet_accounts: new Map<string, Row>(),
@@ -56,6 +57,7 @@ function resetState() {
   });
 
   state.restaurants.clear();
+  state.order_settlement_splits.clear();
   state.orders.clear();
   state.payout_transfers.clear();
   state.wallet_accounts.clear();
@@ -250,6 +252,7 @@ vi.mock("@/lib/supabase/admin", () => ({
       let orderAsc = true;
 
       const getMap = (): Map<string, Row> => {
+        if (table === "order_settlement_splits") return state.order_settlement_splits;
         if (table === "orders") return state.orders;
         if (table === "restaurants") return state.restaurants;
         if (table === "payout_transfers") return state.payout_transfers;
@@ -603,6 +606,26 @@ describe("POST /api/admin/payouts/[transferId]/manual-override", () => {
 });
 
 describe("GET /api/admin/finance (IST Reconciliation & Urgent Alerts)", () => {
+  it.each(["SETTLED", "PAYU_RELEASE_REQUESTED", "RELEASED_ON_QR_SCAN"])(
+    "includes %s QR settlements once, even alongside legacy records", async (status) => {
+      seedBalancedIstDay();
+      const { GET } = await import("@/app/api/admin/finance/route");
+      state.order_settlement_splits.set("qr", {
+        id: "qr", order_id: ORDER_DELIVERED, restaurant_status: status, restaurant_amount_paise: 18000,
+      });
+      for (const legacy of [true, false]) {
+        if (!legacy) state.payout_transfers.delete(TRANSFER_SETTLED);
+        const res = await GET(new Request("http://localhost/api/admin/finance?date=" + IST_DATE,
+          { headers: await authHeader("admin") }));
+        expect((await res.json()).reconciliation).toMatchObject({
+          restaurant_payouts_settled_paise: legacy || status === "SETTLED" ? 18000 : 0,
+          restaurant_payouts_pending_paise: legacy || status === "SETTLED" ? 35000 : 53000,
+          reconciliation_diff_paise: 0,
+        });
+      }
+    }
+  );
+
   it("computes exact balanced integer-paise IST day reconciliation and cross-date urgent payouts", async () => {
     seedBalancedIstDay();
     const { GET } = await import("@/app/api/admin/finance/route");

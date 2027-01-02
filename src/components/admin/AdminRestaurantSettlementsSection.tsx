@@ -92,7 +92,7 @@ export function AdminSettlementsTable({
             });
             const canSettle =
               item.restaurant_status === "RELEASED_ON_QR_SCAN" ||
-              item.restaurant_status === "PAYU_RELEASE_REQUESTED";
+              (item.restaurant_status === "PAYU_RELEASE_REQUESTED" && Boolean(item.payu_split_ref));
 
             return (
               <tr key={item.id}>

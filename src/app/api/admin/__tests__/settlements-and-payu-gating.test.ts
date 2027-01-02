@@ -161,6 +161,7 @@ function resetDb() {
     platform_fee_paise: 0,
     tip_paise: 0,
     total_paise: 23625,
+    upi_paid_paise: 23625, pg_payment_session_id: "testorder",
     pg_payment_id: "403993715500009999",
     pickup_bill_photo_url: null,
   });
@@ -220,6 +221,11 @@ function resetDb() {
 
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
+    async rpc(name: string) {
+      if (name !== "claim_payu_pickup") throw new Error(name);
+      db.order_settlement_splits.get(SPLIT_HELD)!.restaurant_status = "PAYU_RELEASE_REQUESTED";
+      return { data: true, error: null };
+    },
     from(table: keyof typeof db) {
       const targetMap = db[table] as Map<string, Row>;
       const filters: Array<(row: Row) => boolean> = [];
@@ -403,6 +409,7 @@ describe("Global PayU Split gating & /admin/finance UTR settlement recording", (
       "PAYU_SPLIT_NOT_READY"
     );
 
+    vi.stubEnv("PAYU_CHILD_MIDS", '{"CHILD_KEY_SYNTH_01":"1234"}');
     // 3. Enable server config, but omit child key -> still 400
     vi.stubEnv("PAYU_SPLIT_ENABLED", "true");
     vi.stubEnv("PAYU_MERCHANT_KEY", "SYNTH_KEY");
@@ -458,7 +465,13 @@ describe("Global PayU Split gating & /admin/finance UTR settlement recording", (
     expect(db.restaurants.get(REST_A_ID)?.settlement_mode).toBe("ledger_manual");
   });
 
-  it("keeps pickup-scan in RELEASED_ON_QR_SCAN with null payu_split_ref when PayU Split call fails", async () => {
+  it.each(["accepted", "split_failed", "invalid_mid", "wrong_amount", "timeout"])(
+    "reserves automatic pickup and validates PayU response: %s", async (scenario) => {
+    const success = scenario === "accepted";
+    vi.stubEnv("PAYMENT_MODE", "sandbox");
+    vi.stubEnv("PAYU_MODE", "test");
+    vi.stubEnv("PAYMENT_GATEWAY", "payu");
+    vi.stubEnv("PAYU_CHILD_MIDS", '{"CHILD_KEY_VALID_01":"7890"}');
     vi.stubEnv("PAYU_SPLIT_ENABLED", "true");
     vi.stubEnv("PAYU_MERCHANT_KEY", "SYNTH_KEY");
     vi.stubEnv("PAYU_MERCHANT_SALT", "SYNTH_SALT");
@@ -474,12 +487,19 @@ describe("Global PayU Split gating & /admin/finance UTR settlement recording", (
 
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ status: 0, msg: "Split failed" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      );
+      .mockResolvedValueOnce(Response.json({ status: 1, transaction_details: {
+        testorder: { txnid: "testorder", status: "success", unmappedstatus: "captured",
+          mihpayid: "403993715500009999", amt: "236.25", amount: "236.25" },
+      }}))
+      .mockResolvedValueOnce(Response.json(scenario !== "split_failed" ? {
+        status: 1, splitStatus: "success", splitSegments: [
+          { merchantKey: "CHILD_KEY_VALID_01", txnId: "FD-SETC03_REST", amount: scenario === "wrong_amount" ? 199 : 200 },
+        ],
+      } : { status: 0 }));
+    if (scenario === "timeout") fetchSpy.mockRejectedValueOnce(new Error("timeout"));
+    else fetchSpy.mockResolvedValueOnce(Response.json(scenario === "invalid_mid"
+      ? { status: 1, msg: "Invalid childMid and payuId" }
+      : { status: 0, msg: "Release request is accepted" }));
 
     const noCall = await triggerPayuSplitReleaseIfEnabled({
       orderCode: "FD-NOCALL",
@@ -514,11 +534,19 @@ describe("Global PayU Split gating & /admin/finance UTR settlement recording", (
       payu_split_triggered: boolean;
       split: { restaurant_status: string; payu_split_ref: string | null };
     };
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(json.payu_split_triggered).toBe(false);
-    expect(json.payu_split_ref).toBeNull();
-    expect(json.split.restaurant_status).toBe("RELEASED_ON_QR_SCAN");
-    expect(json.split.payu_split_ref).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(["split_failed", "wrong_amount"].includes(scenario) ? 2 : 3);
+    const forms = fetchSpy.mock.calls.map(([, options]) => new URLSearchParams(String(options?.body)));
+    expect(forms[1].get("command")).toBe("payment_split");
+    expect(JSON.parse(forms[1].get("var1")!).splitInfo.CHILD_KEY_VALID_01).toMatchObject({
+      aggregatorSubAmt: "200.00", aggregatorCharges: "36.25",
+    });
+    if (success) {
+      expect(forms[2].get("command")).toBe("release_settlement");
+      expect(forms[2].get("var2")).toBe("7890");
+    }
+    expect(json.payu_split_triggered).toBe(success);
+    expect(json.split.restaurant_status).toBe("PAYU_RELEASE_REQUESTED");
+    expect(json.split.payu_split_ref).toBe(success ? "FD-SETC03_REST" : null);
   });
 
   it("lists settlements without leaking raw child key and records settlement_utr + settled_at for every restaurant", async () => {

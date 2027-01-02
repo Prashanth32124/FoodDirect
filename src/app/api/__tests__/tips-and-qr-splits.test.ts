@@ -372,15 +372,14 @@ describe("Tips, Individual Restaurant QRs & Atomic 3-Way Splits", () => {
       key: "SYNTH_KEY",
       salt: "SYNTH_SALT",
       mihpayid: "123456",
-      splitTxnid: "FD-SPLIT1_REST",
-      amountPaise: 10000,
+      childMid: "778899",
       mode: "test",
     });
     expect(rel.url).toBe("https://test.payu.in/merchant/postservice?form=2");
     expect(rel.form.hash).toBe(
       crypto
         .createHash("sha512")
-        .update("SYNTH_KEY|release_payment|123456|SYNTH_SALT", "utf8")
+        .update("SYNTH_KEY|release_settlement|123456|SYNTH_SALT", "utf8")
         .digest("hex")
     );
   });
